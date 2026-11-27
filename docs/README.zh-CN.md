@@ -33,6 +33,7 @@
 
 工作台将科学文件访问、命令执行和证据边界明确分开：
 
+- **源码仓库即 Agent 工作台。** 克隆仓库并用你习惯的编码 Agent 直接打开项目目录即可开展工作——确定性解析、类型化 Schema 与路径守卫固化在代码中，`AGENTS.md`、`skills/` 与本地 MCP/CLI 工具让 Agent 成为自适应科研交互层。
 - **原始计算目录只读。** VASP 读取器只检查已登记的计算目录；派生文件写入受配置约束的输出根目录。
 - **三种入口共用一条命令总线。** CLI、Python `Workbench` 与 MCP stdio 共用 `Runtime.call` 实现。
 - **科学状态彼此区分。** `converged`、`not_converged`、`not_applicable` 和 `unknown` 不能互换。
@@ -120,6 +121,32 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 
 <a id="quick-start"></a>
 ## 快速开始
+
+### 用 Agent 打开项目目录直接开始（Repo-as-Workbench）
+
+使用 DFT Workbench 无需死记每一条命令行参数。直接克隆源码，并用你常用的编码 Agent（如 OpenAI Codex、Claude Code、DSH、Cursor 等）打开项目文件夹即可开始：
+
+```powershell
+git clone https://github.com/dlam12138/DFT-Workbench.git
+cd DFT-Workbench
+```
+
+在项目目录中，三层结构会直接协同配合 Agent 工作：
+
+1. **规则与真实边界**：[AGENTS.md](../AGENTS.md)（及 `CLAUDE.md`）负责把 Agent 路由到对应模块约束、接口契约与 [P0_STATUS.md](P0_STATUS.md) 中的真实已验证范围。
+2. **类型化受限工具面**：`dftw mcp serve`、`dftw --json call` 与 Python `Workbench` 共用同一命令总线，让 Agent 只读检查输入、产出经 manifest 回读核验的结果。
+3. **可复用科研方法**：[skills/](../skills/README.md) 与本地 `knowledge` 资料库沉淀了绘图工作流和可引用知识卡。
+
+打开目录后，可以直接发给 Agent 这样一段开场提示词：
+
+```text
+请先阅读 AGENTS.md 和 docs/P0_STATUS.md。帮我配置好本机 Windows Python 3.13 开发环境
+（.[vasp,mcp,dev]），给出我本机登记 VASP 目录为只读 workspace 的命令；登记完成后，
+检查 calc-001 的电子与离子收敛状态，并将 ionic_energy 序列导出为带 manifest 校验的 CSV。
+```
+
+> [!TIP]
+> 并非所有 Agent 宿主都会自动加载仓库指令文件，首轮显式让 Agent 先读 `AGENTS.md` 在任意客户端都可靠生效（详见 [Agent 兼容性](AGENT_COMPATIBILITY.md)）。登记工作区（`dftw workspace add`）与批准 Slurm 作业（`dftw compute approve`）仍由本机用户亲自确认执行。
 
 ### 独立 Wheel 与本地 Starter
 

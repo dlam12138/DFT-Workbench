@@ -32,6 +32,7 @@ First engine: VASP.</p>
 
 DFT Workbench keeps scientific file access, command execution, and evidence boundaries explicit:
 
+- **Repo-as-Workbench for Agents.** Clone the repository and open the folder with your coding Agent—deterministic parsing, typed schemas, and path guards live in code, while `AGENTS.md`, `skills/`, and local MCP/CLI tools let the Agent act as an adaptive research interface.
 - **Raw calculations stay read-only.** VASP readers inspect registered calculation folders; derived files go under the configured output root.
 - **One command bus serves three interfaces.** CLI, Python `Workbench`, and MCP stdio call the same `Runtime.call` implementation.
 - **Scientific states stay distinct.** `converged`, `not_converged`, `not_applicable`, and `unknown` are not interchangeable.
@@ -116,6 +117,33 @@ With the default `vasp` and `data_export` plugins, the model tool catalog has **
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
 
 ## Quick Start
+
+### Open with Your Agent (Repo-as-Workbench)
+
+You do not need to memorize every CLI flag to use DFT Workbench. Clone the repository and open the folder directly in your preferred coding Agent (such as OpenAI Codex, Claude Code, DSH, or Cursor):
+
+```powershell
+git clone https://github.com/dlam12138/DFT-Workbench.git
+cd DFT-Workbench
+```
+
+Once opened in the project directory, three layers work together for the Agent:
+
+1. **Instructions & truth boundary:** [AGENTS.md](AGENTS.md) (and `CLAUDE.md`) routes the Agent to module rules, contracts, and the verified scope in [docs/P0_STATUS.md](docs/P0_STATUS.md).
+2. **Typed, guarded execution:** `dftw mcp serve`, `dftw --json call`, and Python `Workbench` expose the same bounded tools so the Agent inspects read-only inputs and verifies derived outputs.
+3. **Reusable domain workflows:** [skills/](skills/README.md) and the local `knowledge` corpus provide plotting workflows and cited reference cards.
+
+Paste a starter prompt like this after opening the folder:
+
+```text
+Read AGENTS.md and docs/P0_STATUS.md first. Help me set up the Windows Python 3.13
+environment (.[vasp,mcp,dev]), show me the local command to register my VASP directory
+as a read-only workspace, then inspect calc-001 for electronic/ionic convergence and
+export its ionic_energy series to CSV with manifest verification.
+```
+
+> [!TIP]
+> Repository instruction files are not assumed to auto-load in every host—explicitly asking your Agent to read `AGENTS.md` works across any client (see [Agent compatibility](docs/AGENT_COMPATIBILITY.md)). Workspace registration (`dftw workspace add`) and Slurm job approval (`dftw compute approve`) remain trusted local user actions.
 
 ### Standalone Wheel & Local Starter
 
