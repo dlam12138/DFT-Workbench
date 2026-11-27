@@ -1,0 +1,314 @@
+schema_version = "1.0"
+
+[tools."sumo.plot"]
+title = "Plot VASP electronic structure with Sumo"
+description = "Render and validate the original five VASP XML figure types with a shared energy reference. Spin-polarized, SOC, noncollinear and hybrid requests route through the fixed typed Sumo operations with explicit interpretation warnings. See sumo.capabilities for the six upstream operations and their per-input evidence limits."
+read_only = false
+required = ["workspace_id", "plot_types"]
+
+[tools."sumo.plot".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+max_length = 64
+
+[tools."sumo.plot".parameters.plot_types]
+type = "array"
+description = "Unique figure kinds to produce."
+min_items = 1
+max_items = 5
+items = {type = "string", enum = ["band", "dos", "element_pdos", "orbital_pdos", "band_dos"]}
+
+[tools."sumo.plot".parameters.band_path]
+type = "string"
+description = "Relative band calculation directory, containing vasprun.xml and line-mode KPOINTS."
+min_length = 1
+max_length = 512
+
+[tools."sumo.plot".parameters.dos_path]
+type = "string"
+description = "Relative regular-grid DOS calculation directory containing vasprun.xml."
+min_length = 1
+max_length = 512
+
+[tools."sumo.plot".parameters.scf_path]
+type = "string"
+description = "Relative regular-grid SCF directory with OUTCAR and vasprun.xml; required for scf_fermi."
+min_length = 1
+max_length = 512
+
+[tools."sumo.plot".parameters.energy_reference]
+type = "string"
+description = "Use SCF XML Fermi energy crosschecked against OUTCAR, or a supplied absolute energy zero. Never silently use VBM."
+enum = ["scf_fermi", "explicit"]
+default = "scf_fermi"
+
+[tools."sumo.plot".parameters.energy_zero_ev]
+type = "number"
+description = "Absolute energy zero in eV, required only with explicit reference."
+minimum = -10000
+maximum = 10000
+
+[tools."sumo.plot".parameters.energy_min_ev]
+type = "number"
+description = "Lower E minus reference limit in eV."
+minimum = -100
+maximum = 100
+default = -4
+
+[tools."sumo.plot".parameters.energy_max_ev]
+type = "number"
+description = "Upper E minus reference limit in eV."
+minimum = -100
+maximum = 100
+default = 4
+
+[tools."sumo.plot".parameters.style]
+type = "string"
+description = "Fixed local style; standalone figures are landscape."
+enum = ["color", "monochrome"]
+default = "color"
+
+[tools."sumo.plot".parameters.formats]
+type = "array"
+description = "Unique export formats. PNG is 600 dpi; PDF/SVG are vector."
+min_items = 1
+max_items = 3
+items = {type = "string", enum = ["png", "pdf", "svg"]}
+default = ["png", "pdf", "svg"]
+
+[tools."sumo.plot".parameters.run_id]
+type = "string"
+description = "Optional new run name; existing directories are never overwritten."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+max_length = 64
+
+[tools."sumo.validate"]
+title = "Validate Sumo plotting output"
+description = "Recheck plotting manifest, output sizes and SHA256, CSV schema and recorded numerical readback. This does not establish scientific correctness or visual acceptance."
+read_only = true
+required = ["manifest_path"]
+
+[tools."sumo.validate".parameters.manifest_path]
+type = "string"
+description = "Plot manifest relative to security.output_root."
+min_length = 1
+max_length = 512
+
+[tools."sumo.capabilities"]
+title = "Discover Sumo operation capabilities"
+description = "Return the six fixed Sumo 3 operation APIs, their registered parameter schema, input roles, configured backend availability, upstream exclusions and current evidence limits. Discovery does not inspect calculation files or establish scientific validity."
+read_only = true
+required = []
+
+[tools."sumo.capabilities".parameters.operation]
+type = "string"
+description = "Optionally return one operation instead of the full capability matrix."
+enum = ["bandplot", "dosplot", "phonon_bandplot", "optplot", "bandstats", "kgen"]
+
+[tools."sumo.bandplot"]
+title = "Plot bands and projections with Sumo"
+description = "Run the installed Sumo bandplot API for VASP, CASTEP or Questaal files. Inputs are explicit workspace files; VASP needs adjacent or supplied line-mode KPOINTS. Supports ordinary and projected bands, spin selection, DOS combination, safe plot styles and bounded image output."
+read_only = false
+required = ["workspace_id", "filenames"]
+
+[tools."sumo.bandplot".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filenames = {type = "array", description = "Band input paths: VASP vasprun.xml[.gz], CASTEP seed.bands, or Questaal bnds.ext.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+kpoints_files = {type = "array", description = "Optional one-per-VASP-band KPOINTS paths; otherwise the exact adjacent KPOINTS name is checked through WorkspaceRegistry.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+companion_files = {type = "array", description = "Optional explicit CASTEP/Questaal companion files. Only .cell, .pdos_bin, site.ext, syml.ext, tdos.ext and safe KPOINTS/structure files are accepted.", max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+code = {type = "string", description = "Input calculator; all files in this band operation must use this format.", enum = ["vasp", "castep", "questaal"], default = "vasp"}
+vbm_cbm_marker = {type = "boolean", description = "Mark valence and conduction band edges.", default = false}
+projection_selection = {type = "array", description = "Ordered projection selectors such as Bi.s, Bi:p,d, or S; RGB accepts at most three selectors.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+mode = {type = "string", description = "Projection rendering mode.", enum = ["rgb", "stacked"], default = "rgb"}
+normalise = {type = "string", description = "Projection normalization; none maps to the upstream None value.", enum = ["all", "select", "none"], default = "all"}
+interpolate_factor = {type = "integer", description = "Projection interpolation factor.", minimum = 1, maximum = 20, default = 4}
+color1 = {type = "string", description = "First RGB projection color in #RRGGBB form.", pattern = "^#[0-9A-Fa-f]{6}$", default = "#FF0000"}
+color2 = {type = "string", description = "Second RGB projection color in #RRGGBB form.", pattern = "^#[0-9A-Fa-f]{6}$", default = "#0000FF"}
+color3 = {type = "string", description = "Third RGB projection color in #RRGGBB form.", pattern = "^#[0-9A-Fa-f]{6}$", default = "#00FF00"}
+colorspace = {type = "string", description = "Color interpolation space used by RGB projections.", enum = ["rgb", "hsv", "lab", "luvlc", "lablch", "xyz"], default = "lab"}
+circle_size = {type = "number", description = "Positive area scaling for stacked projection circles.", minimum = 0, maximum = 1000, default = 150}
+dos_file = {type = "string", description = "Optional matching DOS input path for the band+DOS layout.", min_length = 1, max_length = 512}
+cart_coords = {type = "boolean", description = "Interpret Questaal k-points as Cartesian coordinates.", default = false}
+scissor = {type = "number", description = "Rigid conduction-band scissor shift in eV.", minimum = 0, maximum = 20}
+ylabel = {type = "string", description = "Energy-axis label.", max_length = 160, default = "Energy (eV)"}
+dos_label = {type = "string", description = "Optional DOS panel label.", max_length = 160}
+zero_line = {type = "boolean", description = "Draw a horizontal line at the selected energy zero.", default = false}
+zero_energy = {type = "number", nullable = true, description = "Explicit energy reference in eV; otherwise the Sumo upstream default applies.", minimum = -10000, maximum = 10000}
+elements = {type = "array", description = "PDOS selector strings such as Bi:s,p or O; element names are checked by the selected input parser.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+lm_orbitals = {type = "array", description = "lm decomposition selectors such as O:p,d.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+atoms = {type = "array", description = "Element-local zero-based site selectors such as Sn:0,1,2; Sn:* means all sites of that element.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+spin = {type = "string", description = "Select a spin channel. Omit to retain all channels supported by the input and Sumo.", enum = ["up", "down", "1", "-1"]}
+total_only = {type = "boolean", description = "Request only total DOS when a DOS panel is present.", default = false}
+plot_total = {type = "boolean", description = "Include the total DOS line when available.", default = true}
+legend_cutoff = {type = "number", description = "PDOS legend threshold as a percentage.", minimum = 0, maximum = 100, default = 3}
+gaussian = {type = "number", description = "Positive DOS Gaussian broadening sigma in eV.", minimum = 0, maximum = 2}
+height = {type = "number", description = "Figure height in inches, at most 12.", minimum = 1, maximum = 12}
+width = {type = "number", description = "Figure width in inches, at most 12.", minimum = 1, maximum = 12}
+ymin = {type = "number", description = "Lower energy-axis limit in eV.", minimum = -200, maximum = 200, default = -6}
+ymax = {type = "number", description = "Upper energy-axis limit in eV.", minimum = -200, maximum = 200, default = 6}
+colours = {type = "array", description = "Optional element/orbital color selectors such as Sn:s=#FF0000.", max_items = 64, items = {type = "string", pattern = "^[A-Z][a-z]?[0-9]*[.:][A-Za-z0-9-]+=#[0-9A-Fa-f]{6}$"}}
+yscale = {type = "number", description = "Positive divisor of the DOS axis upper/lower limits; density values are unchanged (upstream yscale semantics).", minimum = 0, maximum = 100, default = 1}
+style = {type = "array", description = "Optional allowlisted Matplotlib styles; file paths and URLs are not accepted.", max_items = 4, items = {type = "string", enum = ["classic", "default", "ggplot", "dark_background", "bmh", "fast", "seaborn-v0_8-whitegrid"]}}
+no_base_style = {type = "boolean", description = "Skip Sumo's base Matplotlib style.", default = false}
+image_format = {type = "string", description = "Primary bounded output image format.", enum = ["png", "pdf", "svg", "jpg"], default = "pdf"}
+image_formats = {type = "array", description = "Optional unique output formats; overrides image_format when supplied.", min_items = 1, max_items = 4, items = {type = "string", enum = ["png", "pdf", "svg", "jpg"]}}
+dpi = {type = "integer", description = "Raster density; width, height and dpi are capped by a 25 megapixel limit.", minimum = 72, maximum = 600, default = 400}
+fonts = {type = "array", description = "Optional allowlisted font families; font file paths are not accepted.", max_items = 4, items = {type = "string", enum = ["DejaVu Sans", "Liberation Sans", "Arial", "serif", "sans-serif", "monospace"]}}
+title = {type = "string", description = "Optional figure title.", max_length = 160}
+
+[tools."sumo.dosplot"]
+title = "Plot total and projected DOS with Sumo"
+description = "Run Sumo dosplot for VASP, CASTEP or Questaal input. Select elements, orbitals, lm contributions, element-local atom indices, spin, energy zero, layout and safe colors through declared parameters."
+read_only = false
+required = ["workspace_id", "filename"]
+
+[tools."sumo.dosplot".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filename = {type = "string", description = "VASP vasprun.xml[.gz], CASTEP seed.bands or Questaal dos.ext path.", min_length = 1, max_length = 512}
+companion_files = {type = "array", description = "Optional explicit CASTEP/Questaal companions from the same input directory.", max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+code = {type = "string", description = "Input calculator.", enum = ["vasp", "castep", "questaal"], default = "vasp"}
+elements = {type = "array", description = "Element/orbital selectors such as Ru:d or O; omit to allow all available projections.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+lm_orbitals = {type = "array", description = "lm decomposition selectors such as O:p,d.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+atoms = {type = "array", description = "Element-local zero-based site selectors such as Sn:0,1,2; Sn:* means all sites.", max_items = 32, items = {type = "string", min_length = 1, max_length = 160}}
+spin = {type = "string", description = "Select one spin channel; omit to retain supported channels.", enum = ["up", "down", "1", "-1"]}
+subplot = {type = "boolean", description = "Place each selected element on a separate subplot.", default = false}
+shift = {type = "boolean", description = "Use the upstream VBM/metal Fermi reference when zero_energy is omitted.", default = true}
+total_only = {type = "boolean", description = "Extract only the total density of states.", default = false}
+plot_total = {type = "boolean", description = "Plot the total DOS line.", default = true}
+legend_on = {type = "boolean", description = "Show a legend when projections are selected.", default = true}
+legend_frame_on = {type = "boolean", description = "Draw a frame around the legend.", default = false}
+legend_cutoff = {type = "number", description = "Projection legend threshold as a percentage.", minimum = 0, maximum = 100, default = 3}
+gaussian = {type = "number", description = "Positive Gaussian broadening sigma in eV.", minimum = 0, maximum = 2}
+colours = {type = "array", description = "Optional element/orbital color selectors such as Sn:s=#FF0000.", max_items = 64, items = {type = "string", pattern = "^[A-Z][a-z]?[0-9]*[.:][A-Za-z0-9-]+=#[0-9A-Fa-f]{6}$"}}
+height = {type = "number", description = "Figure height in inches, at most 12.", minimum = 1, maximum = 12, default = 6}
+width = {type = "number", description = "Figure width in inches, at most 12.", minimum = 1, maximum = 12, default = 8}
+xmin = {type = "number", description = "Lower energy-axis limit in eV.", minimum = -200, maximum = 200, default = -6}
+xmax = {type = "number", description = "Upper energy-axis limit in eV.", minimum = -200, maximum = 200, default = 6}
+num_columns = {type = "integer", description = "Number of legend columns.", minimum = 1, maximum = 20, default = 2}
+xlabel = {type = "string", description = "Energy-axis label.", max_length = 160, default = "Energy (eV)"}
+ylabel = {type = "string", description = "DOS-axis label.", max_length = 160, default = "DOS"}
+yscale = {type = "number", description = "Positive divisor of the DOS axis upper/lower limits; density values are unchanged (upstream yscale semantics).", minimum = 0, maximum = 100, default = 1}
+zero_energy = {type = "number", nullable = true, description = "Explicit energy reference in eV; otherwise shift controls the Sumo default.", minimum = -10000, maximum = 10000}
+zero_line = {type = "boolean", description = "Draw a vertical line at zero energy.", default = false}
+style = {type = "array", description = "Optional allowlisted Matplotlib styles; no paths or URLs.", max_items = 4, items = {type = "string", enum = ["classic", "default", "ggplot", "dark_background", "bmh", "fast", "seaborn-v0_8-whitegrid"]}}
+no_base_style = {type = "boolean", description = "Skip Sumo's base Matplotlib style.", default = false}
+image_format = {type = "string", description = "Primary bounded output image format.", enum = ["png", "pdf", "svg", "jpg"], default = "pdf"}
+image_formats = {type = "array", description = "Optional unique output formats; overrides image_format when supplied.", min_items = 1, max_items = 4, items = {type = "string", enum = ["png", "pdf", "svg", "jpg"]}}
+dpi = {type = "integer", description = "Raster density within the 25 megapixel output limit.", minimum = 72, maximum = 600, default = 400}
+fonts = {type = "array", description = "Optional allowlisted font families; no font files.", max_items = 4, items = {type = "string", enum = ["DejaVu Sans", "Liberation Sans", "Arial", "serif", "sans-serif", "monospace"]}}
+
+[tools."sumo.phonon_bandplot"]
+title = "Plot phonon bands with Sumo"
+description = "Run Sumo phonon_bandplot from guarded phonopy FORCE_SETS/FORCE_CONSTANTS/HDF5 or safe band.yaml inputs, or CASTEP .phonon data. Supports custom paths, unit conversion, DOS and JSON overlays."
+read_only = false
+required = ["workspace_id"]
+
+[tools."sumo.phonon_bandplot".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filename = {type = "string", description = "Optional FORCE_SETS, FORCE_CONSTANTS, HDF5, band.yaml or CASTEP .phonon input.", nullable = true, max_length = 512}
+poscar = {type = "string", description = "Optional explicit unit-cell structure for force-derived phonons; otherwise the exact adjacent POSCAR is guarded and staged.", max_length = 512}
+companion_files = {type = "array", description = "Optional explicit .cell, SPOSCAR, or safe structure companions.", max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+dim = {type = "array", description = "Phonopy supercell as 3 positive diagonal integers or a flattened finite 3x3 integer matrix; adapter reshapes it for Sumo.", min_items = 3, max_items = 9, items = {type = "integer", minimum = -20, maximum = 20}}
+born = {type = "string", description = "Optional guarded BORN file for non-analytic correction.", max_length = 512}
+qmesh = {type = "array", description = "Three positive integers for a computed phonon DOS mesh.", min_items = 3, max_items = 3, items = {type = "integer", minimum = 1, maximum = 100}}
+spg = {type = "string", description = "Optional space group number or symbol; numbers are converted to integers.", max_length = 32}
+primitive_axis = {type = "array", description = "Flattened finite 3x3 conventional-to-primitive matrix.", min_items = 9, max_items = 9, items = {type = "number", minimum = -10, maximum = 10}}
+primitive_auto = {type = "boolean", description = "Ask the upstream phonon adapter to choose primitive_axis='auto'; mutually exclusive with primitive_axis.", default = false}
+line_density = {type = "integer", description = "Path density for generated symmetry lines.", minimum = 1, maximum = 200, default = 60}
+units = {type = "string", description = "Phonon frequency unit.", enum = ["THz", "cm-1", "eV", "meV"], default = "THz"}
+symprec = {type = "number", description = "Positive symmetry tolerance.", minimum = 0, maximum = 1, default = 0.01}
+mode = {type = "string", description = "High-symmetry path method.", enum = ["bradcrack", "pymatgen", "seekpath"], default = "bradcrack"}
+kpt_list = {type = "string", description = "Custom fractional path: '0 0 0, 0.5 0 0 | 0.5 0 0, 0.5 0.5 0'; vertical bars separate branches.", max_length = 16000}
+eigenvectors = {type = "boolean", description = "Write eigenvectors in the upstream phonon data export; omitted lets Sumo enable them for web export.", nullable = true}
+labels = {type = "string", description = "Comma-separated labels using the same branch separators as kpt_list.", max_length = 4000}
+height = {type = "number", description = "Figure height in inches, at most 12.", minimum = 1, maximum = 12, default = 6}
+width = {type = "number", description = "Figure width in inches, at most 12.", minimum = 1, maximum = 12, default = 6}
+style = {type = "array", description = "Optional allowlisted Matplotlib styles; no paths or URLs.", max_items = 4, items = {type = "string", enum = ["classic", "default", "ggplot", "dark_background", "bmh", "fast", "seaborn-v0_8-whitegrid"]}}
+no_base_style = {type = "boolean", description = "Skip Sumo's base Matplotlib style.", default = false}
+ymin = {type = "number", description = "Optional lower frequency-axis limit.", minimum = -1000, maximum = 1000}
+ymax = {type = "number", description = "Optional upper frequency-axis limit.", minimum = -1000, maximum = 1000}
+image_format = {type = "string", description = "Primary bounded output image format.", enum = ["png", "pdf", "svg", "jpg"], default = "pdf"}
+image_formats = {type = "array", description = "Optional unique output formats; overrides image_format when supplied.", min_items = 1, max_items = 4, items = {type = "string", enum = ["png", "pdf", "svg", "jpg"]}}
+dpi = {type = "integer", description = "Raster density within the 25 megapixel output limit.", minimum = 72, maximum = 600, default = 400}
+dos_mode = {type = "string", description = "none, computed phonopy DOS, or a supplied guarded .dat file.", enum = ["none", "compute", "file"], default = "none"}
+dos_file = {type = "string", description = "Required guarded .dat file when dos_mode='file'.", max_length = 512}
+export_json = {type = "boolean", description = "Write the phonon band data JSON to a server-chosen path inside the run.", default = false}
+from_json = {type = "array", description = "Guarded JSON phonon-band overlays using the fixed Pymatgen phonon MSON class allowlist.", max_items = 8, items = {type = "string", min_length = 1, max_length = 512}}
+export_web_json = {type = "boolean", description = "Write Sumo's web visualization JSON to a server-chosen path inside the run.", default = false}
+legend = {type = "array", description = "Legend labels for imported and current phonon branches.", max_items = 16, items = {type = "string", min_length = 1, max_length = 120}}
+fonts = {type = "array", description = "Optional allowlisted font families; no font files.", max_items = 4, items = {type = "string", enum = ["DejaVu Sans", "Liberation Sans", "Arial", "serif", "sans-serif", "monospace"]}}
+
+[tools."sumo.optplot"]
+title = "Plot optical response with Sumo"
+description = "Run Sumo optplot for VASP dielectric XML or Questaal optical data. Select all six upstream modes, average/trace response, units, labels, per-input band gaps, broadening, colors and safe plot styles."
+read_only = false
+required = ["workspace_id", "filenames"]
+
+[tools."sumo.optplot".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filenames = {type = "array", description = "VASP vasprun.xml[.gz] or Questaal opt.ext/eps_BSE.out paths.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+codes = {type = "array", description = "One code for all inputs or one per file.", min_items = 1, max_items = 16, items = {type = "string", enum = ["vasp", "questaal"]}, default = ["vasp"]}
+modes = {type = "array", description = "Ordered optical response modes.", min_items = 1, max_items = 6, items = {type = "string", enum = ["absorption", "loss", "eps_real", "eps_imag", "n_real", "n_imag"]}, default = ["absorption"]}
+gaussian = {type = "number", description = "Positive Gaussian broadening sigma in eV.", minimum = 0, maximum = 10}
+band_gaps = {type = "array", nullable = true, description = "Per-input decimal eV strings, null (no marker), auto (read that input VASP gap), or registered-workspace XML paths. [] or ['auto'] selects all available input VASP gaps; omitted/null draws no markers. Paths are guarded, hashed and snapshotted.", max_items = 16, items = {type = "string", nullable = true, min_length = 1, max_length = 512}}
+band_gap_values = {type = "array", nullable = true, description = "Typed numeric equivalent of band_gaps, one finite eV value or null per input. [] selects automatic input gaps. Mutually exclusive with band_gaps.", max_items = 16, items = {type = "number", nullable = true, minimum = -100, maximum = 100}}
+labels = {type = "array", description = "One label per optical input.", max_items = 16, items = {type = "string", min_length = 1, max_length = 120}}
+average = {type = "boolean", description = "Average diagonal response; false requests the upstream trace mode.", default = true}
+height = {type = "number", description = "Figure height in inches, at most 12.", minimum = 1, maximum = 12, default = 6}
+width = {type = "number", description = "Figure width in inches, at most 12.", minimum = 1, maximum = 12, default = 6}
+xmin = {type = "number", description = "Lower photon energy in eV or wavelength in nm.", minimum = 0, maximum = 10000, default = 0}
+xmax = {type = "number", description = "Optional upper photon-axis limit.", minimum = 0, maximum = 10000}
+ymin = {type = "number", nullable = true, description = "Shared lower optical response limit; null selects upstream automatic limits.", minimum = -1000000, maximum = 1000000, default = 0}
+ymax = {type = "number", nullable = true, description = "Shared upper optical response limit; null selects upstream automatic limits.", minimum = -1000000, maximum = 1000000, default = 100000}
+ymin_series = {type = "array", description = "One decimal string, null or auto per selected mode; overrides shared ymin.", min_items = 1, max_items = 6, items = {type = "string", nullable = true, min_length = 1, max_length = 32}}
+ymax_series = {type = "array", description = "One decimal string, null or auto per selected mode; overrides shared ymax.", min_items = 1, max_items = 6, items = {type = "string", nullable = true, min_length = 1, max_length = 32}}
+colours = {type = "array", description = "One #RRGGBB color per sample or plot series.", max_items = 64, items = {type = "string", pattern = "^#[0-9A-Fa-f]{6}$"}}
+style = {type = "array", description = "Optional allowlisted Matplotlib styles; no paths or URLs.", max_items = 4, items = {type = "string", enum = ["classic", "default", "ggplot", "dark_background", "bmh", "fast", "seaborn-v0_8-whitegrid"]}}
+no_base_style = {type = "boolean", description = "Skip Sumo's base Matplotlib style.", default = false}
+image_format = {type = "string", description = "Primary bounded output image format.", enum = ["png", "pdf", "svg", "jpg"], default = "pdf"}
+image_formats = {type = "array", description = "Optional unique output formats; overrides image_format when supplied.", min_items = 1, max_items = 4, items = {type = "string", enum = ["png", "pdf", "svg", "jpg"]}}
+dpi = {type = "integer", description = "Raster density within the 25 megapixel output limit.", minimum = 72, maximum = 600, default = 400}
+fonts = {type = "array", description = "Optional allowlisted font families; no font files.", max_items = 4, items = {type = "string", enum = ["DejaVu Sans", "Liberation Sans", "Arial", "serif", "sans-serif", "monospace"]}}
+units = {type = "string", description = "Photon axis unit.", enum = ["eV", "nm"], default = "eV"}
+
+[tools."sumo.bandstats"]
+title = "Analyze band edges and effective masses with Sumo"
+description = "Run Sumo bandstats on one or more VASP line-mode XML files. Returns gap and effective-mass fitting data with spin, band, k-point, energy, distance and model metadata. The upstream temperature option is not implemented and is not exposed."
+read_only = false
+required = ["workspace_id", "filenames"]
+
+[tools."sumo.bandstats".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filenames = {type = "array", description = "One or more VASP band vasprun.xml[.gz] files from a continuous or split path.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+kpoints_files = {type = "array", description = "Optional one-per-file line-mode KPOINTS paths; otherwise exact adjacent KPOINTS names are guarded and staged.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+num_sample_points = {type = "integer", description = "Number of nearby k-points used by the upstream mass fit.", minimum = 2, maximum = 50, default = 3}
+degeneracy_tol = {type = "number", description = "Tolerance for band-edge degeneracy.", minimum = 0, maximum = 1, default = 0.0001}
+parabolic = {type = "boolean", description = "Use a parabolic fit; false requests Sumo's nonparabolic fit.", default = true}
+
+[tools."sumo.kgen"]
+title = "Generate band or phonon k-point inputs with Sumo"
+description = "Run Sumo kgen using an explicit VASP structure, CASTEP .cell or Questaal structure input. Writes new derived KPOINTS files only under a unique output run; hybrid IBZKPT inputs are guarded and never trigger interactive prompts or calculation-file copying."
+read_only = false
+required = ["workspace_id", "filename"]
+
+[tools."sumo.kgen".parameters]
+workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
+filename = {type = "string", description = "VASP POSCAR/CONTCAR, CASTEP .cell, or Questaal site/init structure path.", min_length = 1, max_length = 512}
+ibzkpt = {type = "string", description = "Optional guarded VASP IBZKPT path for hybrid points.", max_length = 512}
+code = {type = "string", description = "Input calculator.", enum = ["vasp", "castep", "questaal"], default = "vasp"}
+symprec = {type = "number", description = "Positive symmetry tolerance.", minimum = 0, maximum = 1, default = 0.01}
+kpts_per_split = {type = "integer", description = "Optional maximum path points per generated split file; a high internal value avoids prompts when omitted with IBZKPT.", minimum = 1, maximum = 10000}
+spg = {type = "string", description = "Optional space group number or symbol; numbers are converted to integers.", max_length = 32}
+density = {type = "integer", description = "Generated path density.", minimum = 1, maximum = 200, default = 60}
+phonon = {type = "boolean", description = "Write a phonon path when the selected calculator supports it (CASTEP in Sumo 3.0.0).", default = false}
+mode = {type = "string", description = "Path-generation algorithm.", enum = ["bradcrack", "pymatgen", "seekpath", "latimer-munro"], default = "bradcrack"}
+cart_coords = {type = "boolean", description = "Use Cartesian reciprocal coordinates where supported.", default = false}
+kpt_list = {type = "string", description = "Custom fractional path: '0 0 0, 0.5 0 0 | 0.5 0 0, 0.5 0.5 0'; vertical bars separate branches.", max_length = 16000}
+labels = {type = "string", description = "Comma-separated labels using the same branch separators as kpt_list.", max_length = 4000}

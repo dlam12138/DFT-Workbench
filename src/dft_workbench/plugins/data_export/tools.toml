@@ -1,0 +1,169 @@
+schema_version = "1.0"
+
+[tools."data_export.export"]
+title = "Export VASP series"
+description = "Export one VASP P0 series (ionic energy, SCF energy, or force summary) to CSV or JSON under the configured output root, with a manifest and read-back verification."
+read_only = false
+required = ["workspace_id", "series_name", "format"]
+
+[tools."data_export.export".parameters]
+
+[tools."data_export.export".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."data_export.export".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."data_export.export".parameters.series_name]
+type = "string"
+description = "VASP series to export."
+enum = ["ionic_energy", "scf_energy", "force_summary"]
+
+[tools."data_export.export".parameters.format]
+type = "string"
+description = "Output format."
+enum = ["csv", "json"]
+
+[tools."data_export.export".parameters.output_path]
+type = "string"
+description = "Optional path relative to security.output_root. Defaults to exports/<workspace>/<calculation>/<series>.<format>."
+min_length = 1
+max_length = 512
+
+[tools."data_export.validate"]
+title = "Validate dataset manifest"
+description = "Read a dataset manifest from the configured output root and verify declared output sizes and SHA256 hashes."
+read_only = true
+required = ["manifest_path"]
+
+[tools."data_export.validate".parameters]
+
+[tools."data_export.validate".parameters.manifest_path]
+type = "string"
+description = "Manifest path relative to security.output_root."
+min_length = 1
+max_length = 512
+
+[tools."data_export.export_electronic"]
+title = "Export electronic analysis"
+description = "Publish DOS, PDOS, bands, or d-band-center analysis as a bounded CSV or JSON dataset with a strict V2 manifest and independent read-back. Enable electronic_structure first."
+read_only = false
+required = ["workspace_id", "dataset", "format"]
+
+[tools."data_export.export_electronic".parameters]
+
+[tools."data_export.export_electronic".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."data_export.export_electronic".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."data_export.export_electronic".parameters.dataset]
+type = "string"
+description = "Electronic dataset kind."
+enum = ["dos", "pdos", "bands", "d_band_center_summary"]
+
+[tools."data_export.export_electronic".parameters.format]
+type = "string"
+description = "Output format."
+enum = ["csv", "json"]
+
+[tools."data_export.export_electronic".parameters.output_path]
+type = "string"
+description = "Optional path relative to security.output_root; the default is exports/<workspace>/<calculation>/<dataset>.<format>."
+min_length = 1
+max_length = 512
+
+[tools."data_export.export_electronic".parameters.energy_reference]
+type = "string"
+description = "Energy zero used by DOS, PDOS, bands, or d-band-center analysis."
+enum = ["file", "calculation_fermi", "scf_fermi"]
+
+[tools."data_export.export_electronic".parameters.scf_path]
+type = "string"
+description = "Compatible static SCF path required with scf_fermi."
+min_length = 1
+max_length = 512
+nullable = true
+
+[tools."data_export.export_electronic".parameters.spin]
+type = "string"
+description = "Source channels or a requested collinear spin channel/sum."
+enum = ["channels", "up", "down", "sum"]
+
+[tools."data_export.export_electronic".parameters.e_min]
+type = "number"
+description = "Optional DOS window bound; required together for DOS/PDOS or required for d-band center."
+nullable = true
+
+[tools."data_export.export_electronic".parameters.e_max]
+type = "number"
+description = "Optional DOS window bound; required together for DOS/PDOS or required for d-band center."
+nullable = true
+
+[tools."data_export.export_electronic".parameters.elements]
+type = "array"
+description = "Optional element selector for PDOS, projections, or d-band center."
+items = { type = "string", min_length = 1, max_length = 2 }
+max_items = 16
+
+[tools."data_export.export_electronic".parameters.atom_indices]
+type = "array"
+description = "Optional one-based site selector."
+items = { type = "integer", minimum = 1, maximum = 4096 }
+max_items = 128
+
+[tools."data_export.export_electronic".parameters.orbitals]
+type = "array"
+description = "Optional PDOS or projected-band orbital selectors."
+items = { type = "string", enum = ["s", "p", "d", "px", "py", "pz", "dxy", "dyz", "dz2", "dxz", "dx2-y2", "x2-y2"] }
+max_items = 16
+
+[tools."data_export.export_electronic".parameters.group_by]
+type = "string"
+description = "Optional dataset grouping."
+enum = ["selection", "element", "atom", "orbital"]
+
+[tools."data_export.export_electronic".parameters.with_projections]
+type = "boolean"
+description = "Read and align PROCAR for bands only when true."
+
+[tools."data_export.export_electronic".parameters.k_first]
+type = "integer"
+description = "Optional first one-based k index in a closed band range."
+minimum = 1
+maximum = 50000
+
+[tools."data_export.export_electronic".parameters.k_last]
+type = "integer"
+description = "Optional last one-based k index in a closed band range."
+minimum = 1
+maximum = 50000
+
+[tools."data_export.export_electronic".parameters.band_first]
+type = "integer"
+description = "Optional first one-based band index in a closed range."
+minimum = 1
+maximum = 8192
+
+[tools."data_export.export_electronic".parameters.band_last]
+type = "integer"
+description = "Optional last one-based band index in a closed range."
+minimum = 1
+maximum = 8192

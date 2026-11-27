@@ -1,0 +1,167 @@
+# 插件 API
+
+## 1. 目录
+
+```text
+plugins/<name>/
+├── __init__.py
+├── plugin.py          # 必须暴露 register(registry, context)
+├── plugin.toml        # 身份/版本/API/依赖/权限
+├── tools.toml         # 模型可见工具的唯一参数声明
+├── agent.md           # 面向 Agent 的职责和边界
+├── parser/            # 可选
+├── services.py        # 可选
+└── tests/             # 可选
+```
+
+## 2. `plugin.toml`
+
+```toml
+schema_version = "1.0"
+name = "vasp"
+version = "0.1.0"
+api_version = "1"
+kind = "engine"          # engine | analysis | data | integration
+description = "..."
+entrypoint = "dft_workbench.plugins.vasp.plugin:register"
+depends = []
+optional_dependencies = ["pymatgen"]
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false
+```
+
+`output_write` is a declaration only in P0; exporters still route every write through
+`security.output_root` and the Core output guard.
+
+规则：
+
+- `name` 必须等于目录名，且匹配 `[a-z][a-z0-9_]{0,63}`。
+- `api_version` 必须是 `1`，否则插件拒绝加载。
+- `entrypoint` 只允许包内路径；Phase 0 不开放第三方动态加载。
+- `depends` 中的插件必须同时启用并成功加载。
+- `optional_dependencies` 只记录，不自动安装。
+
+## 3. `plugin.py`
+
+```python
+def register(registry, context):
+    registry.command(
+        "vasp.inspect_calculation",
+        inspect_calculation,
+        description="Read P0 VASP files without modifying them.",
+    )
+```
+
+- `registry.command()` 的 owner 由当前加载器作用域自动绑定。
+- 命令必须位于插件命名空间。
+- 插件间调用使用 `context.call("other.command", ...)`，不得 import 其他插件内部模块。
+- 插件失败时，加载器回滚该插件注册的命令和工具。
+- `context.log()` 兼容接受文本，但自由文本只会产生固定 `plugin_diagnostic_omitted` 审计事件，不记录参数或消息正文。内置加载事件使用登记事件码；插件失败审计只含稳定错误码、固定异常类别和随机 `event_id`，状态/错误详情可用该 id 关联日志。
+
+## 4. `tools.toml`
+
+```toml
+schema_version = "1.0"
+
+[tools."vasp.inspect_calculation"]
+title = "Inspect one VASP calculation"
+description = "Read OUTCAR, OSZICAR, vasprun.xml, INCAR, KPOINTS, POSCAR, and CONTCAR."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.inspect_calculation".parameters]
+
+[tools."vasp.inspect_calculation".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+```
+
+参数类型支持 `string`、`integer`、`number`、`boolean`、`array`（标量元素）。
+支持 `enum`、`pattern`、`minimum/maximum`、`min_length/max_length`、
+`min_items/max_items`、`nullable`、`default`。不支持任意嵌套对象。
+`number` 在 Python 调用中接受精确的内建 `int` 或 `float` 类型，浮点值必须有限；
+数组元素沿用其 item 类型规则。NaN 和正负无穷作为调用参数返回
+`ARGUMENT_INVALID`；工具声明中的非有限 default/enum 使声明无效并返回
+`TOOL_DECLARATION_INVALID`。有限性检查不改变 MCP 所公布的 JSON Schema 形状。
+
+## 5. 启停
+
+```powershell
+dftw plugins list
+dftw plugins disable vasp
+dftw plugins enable vasp
+```
+
+`core.enabled_plugins` 是唯一权威启停列表；插件 section 只保存选项，不重复维护
+一个 `enabled` 布尔值。禁用插件后其命令和 MCP 工具同时消失。
+
+### 5.1 内置 `data_export`
+
+`data_export` 依赖 `vasp`，当前提供：
+
+- `data_export.export`：把 `ionic_energy` / `scf_energy` / `force_summary` 导出为 CSV 或 JSON。
+- `data_export.export_electronic`：把 `dos` / `pdos` / `bands` / `d_band_center_summary` 导出为 CSV 或 JSON。它按需调用 `electronic_structure`，不是该插件的硬依赖；插件关闭时在 staging 前报 `PLUGIN_DEPENDENCY_MISSING`。
+- `data_export.validate`：重新校验 manifest 与输出文件的 size/SHA256。
+
+导出只写 `security.output_root`，保持现有数据文件名和 JSON 数据 schema `1.0`，并在成功前回读数据逐值核对。新 manifest 使用严格 schema `2.0`；V1 旧 manifest 可验证并标记 `legacy_untracked`。新发布先独占 staging、再以同卷 hard-link no-replace 发布数据，最后发布 manifest 作为 commit 点。该两文件序列不是原子事务；失败时最终文件不自动删除，验证/恢复边界见 [DATA_SCHEMA](DATA_SCHEMA.md) 与 [SECURITY](SECURITY.md)。
+
+电子导出使用四种严格固定列和强类型 `analysis` 元数据；每个数据集最多 50,000 行、数据文件最多 16 MiB、manifest 最多 192 KiB，均进一步受 `security.max_file_size_bytes` 限制。独立 validate 会核对行覆盖、组/段映射、参考能量关系和有效 d-band center 的 M₁/M₀，不重新读取原始 VASP 计算。
+
+### 5.2 内置 `electronic_structure`
+
+这是可选 analysis 插件，硬依赖仅为 `vasp`。它提供只读 `dos`、`bands`、`band_gap`、`d_band_center`，只通过 `PluginContext.call("vasp.…")` 消费 VASP 的有界公共页和上下文；不 import VASP 私有模块，也不读写文件或访问网络。它不要求 `data_export` 启用。选择器、参考态、line-mode、占据判据和积分定义见 [ADR 0015](adr/0015-electronic-structure-phase3.md) 与 [API](API.md)。
+
+## 6. `agent.md`
+
+小写 `agent.md` 是显式打包的插件能力/使用说明；加载插件不代表 Coding Agent 自动读了它。开发任务由[根 AGENTS](../AGENTS.md) 的路径表显式要求读取 `docs/agents/` 模块指南，再由指南引用本文件及 agent.md。不要直接向源码插件目录新增开发 Markdown：当前资源白名单会拒绝它，见 [ADR 0011](adr/0011-agent-native-documentation.md)。
+
+内置可选 `sumo` 独立于 `vasp` 内部模块，通过固定 Worker 使用本机配置的 Sumo Python
+环境。兼容入口为 `sumo.plot` / `sumo.validate`；六个固定上游操作为
+`sumo.bandplot`、`sumo.dosplot`、`sumo.phonon_bandplot`、`sumo.optplot`、
+`sumo.bandstats` 和 `sumo.kgen`，能力发现为 `sumo.capabilities`。模型只见
+`tools.toml` 中的类型化有界参数。服务逐文件解析 workspace 输入、验证 companion、
+制作新隔离快照，并写 manifest；不接受任意代码/CLI、路径或 kwargs。Sumo 不需要
+Origin，也不会自动安装 optional dependencies。上游参数覆盖、输入组合和当前证据见
+[Sumo 工作流](SUMO_WORKFLOW.md) 与 [P0_STATUS](P0_STATUS.md)。
+
+内置可选 `knowledge` 提供 `knowledge.search` / `knowledge.read` 两个只读模型工具，
+以及只在本机 CLI/Python 中注册的维护命令（`fetch`、`rebuild`、`tombstone`、`verify`、
+`bench`、`status`、`sources`）。来源、术语表和六专题知识卡在仓库 `knowledge/`；
+原始快照、规范化文本与 SQLite 在 `security.output_root/knowledge`。维护命令只读取目录中
+已登记的 URL/本地路径，模型工具不接受 URL、SQL、shell、代码或任意绝对路径。
+starter init 只启用 knowledge，最小 MCP 工具为 core.echo、knowledge.search/read；不等于生产四插件配置。显式资源和交付边界见 [DELIVERY](DELIVERY.md)。
+文本 PDF 优先原生抽取，缺失页可选离线 OCR（固定 worker + 本地模型清单）；OCR 段落带
+提取方式与置信度，并在检索结果中显式警告公式/下标可能误读。
+存储、版本与失败语义见 [ADR 0009](adr/0009-knowledge-corpus.md)、
+[知识库使用说明](KNOWLEDGE.md) 和 [OCR 后端](../knowledge/OCR_BACKEND.md)。
+
+内置可选 `compute_jobs` 提供 `profiles`、`prepare` 和 `status`。模型通过配置别名选择站点和已备输入，按固定资源字段生成本地 Slurm 脚本，也可选择附带 DOSCAR 的取回计划。受信本机执行器使用独立配置和账本，处理用户批准的 SSH 和 Slurm 操作。[Slurm 作业工作流](COMPUTE_JOBS.md)
+
+VASP 另外公开四个只读原生电子结构命令：`read_electronic_context`、`read_doscar`、`read_eigenval` 和 `read_procar`。它们使用 VASP owner 的固定文件 allowlist、逐文件 Workspace 守卫、有界流式解析和完整行分页。该层只返回原始数值、执行上下文及来源身份；PR 2 的 `electronic_structure` 分析和电子导出位于独立插件，通过公共 `PluginContext.call` 消费这些页，见 [ADR 0015](adr/0015-electronic-structure-phase3.md)。
+
+每个插件必须说明：
+
+- 职责和当前实现边界；
+- 不能做什么；
+- 依赖和可选依赖；
+- 失败时应如何向用户报告；
+- 不得伪造的能力。
+
+## 7. 新增插件检查清单
+
+- [ ] 目录名/Manifest 名/命令前缀一致。
+- [ ] `api_version = "1"`。
+- [ ] 没有重复命令或跨插件工具声明。
+- [ ] 所有文件访问通过 Workspace/PATH guard。
+- [ ] `tools.toml` 参数有界、有描述。
+- [ ] 不读取或输出 POTCAR 正文。
+- [ ] 有成功、缺失、非法参数和路径越界测试。
+
+当前能力/验证范围统一见 [P0_STATUS](P0_STATUS.md)，不从 optional_dependencies 声明推断外部环境已安装。

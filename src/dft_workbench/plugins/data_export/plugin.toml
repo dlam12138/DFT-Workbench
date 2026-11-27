@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "data_export"
+version = "0.1.0"
+api_version = "1"
+kind = "data"
+description = "CSV/JSON dataset export for VASP P0 series, with a dataset manifest and read-back verification."
+entrypoint = "dft_workbench.plugins.data_export.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = true
+network = false

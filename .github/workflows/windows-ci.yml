@@ -1,0 +1,135 @@
+name: Windows CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13.3'
+          architecture: x64
+
+      - name: Verify runner and install test dependencies
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $checkout = git rev-parse HEAD
+          $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+          Write-Output "Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID (attempt $env:GITHUB_RUN_ATTEMPT)"
+          Write-Output "Image: $env:ImageOS $env:ImageVersion; runner: $env:RUNNER_OS $env:RUNNER_ARCH"
+          Write-Output "Checkout: $checkout"
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            Write-Output "PR head: $($event.pull_request.head.sha); PR base: $($event.pull_request.base.sha)"
+          }
+          python -I -c "import platform, sys, sysconfig; assert platform.python_implementation() == 'CPython' and sys.version_info[:3] == (3, 13, 3) and sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'; print(sys.version)"
+          python -m pip install -e ".[vasp,mcp,dev]"
+
+      - name: Lint public source and tests
+        timeout-minutes: 3
+        run: python -m ruff check --no-cache src tests
+
+      - name: Run public suite
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # MCP fixtures require a checkout-relative evidence path. Keep it short for Windows.
+          New-Item -ItemType Directory -Path output -Force | Out-Null
+          python -m pytest -q -ra --ignore=tests/test_slurm_transport.py --basetemp=output/t "--junitxml=$env:RUNNER_TEMP/public.xml"
+
+      - name: Run synthetic Slurm transport suite
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gitUsrBin = Join-Path $env:ProgramFiles 'Git/usr/bin'
+          $gitSh = Join-Path $gitUsrBin 'sh.exe'
+          if (-not (Test-Path -LiteralPath $gitSh -PathType Leaf)) {
+            throw 'Git for Windows sh.exe is missing'
+          }
+          $env:Path = "$gitUsrBin;$env:Path"
+          python -I -c "import pathlib, shutil, sys; assert pathlib.Path(shutil.which('sh')).samefile(sys.argv[1])" $gitSh
+          $report = Join-Path $env:RUNNER_TEMP 'slurm.xml'
+          python -m pytest -q -ra tests/test_slurm_transport.py "--basetemp=$env:RUNNER_TEMP/s" "--junitxml=$report"
+          [xml]$junit = Get-Content -Raw -LiteralPath $report
+          if ($junit.SelectNodes('//testcase[starts-with(@name,"test_local_")]').Count -eq 0 -or
+              $junit.SelectNodes('//testcase/skipped').Count -ne 0) {
+            throw 'Synthetic Slurm coverage is incomplete'
+          }
+
+      - name: Download locked build and smoke wheels
+        timeout-minutes: 5
+        run: |
+          python -m pip --isolated download --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --dest "$env:RUNNER_TEMP/w" -r requirements-build.lock -r requirements-smoke.lock
+
+      - name: Build reproducibly and smoke-test two independent installations
+        timeout-minutes: 15
+        run: |
+          python -I scripts/build_delivery.py --wheelhouse "$env:RUNNER_TEMP/w" --output "$env:RUNNER_TEMP/r"
+
+      - name: Verify wheel tags and installed smoke reports
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import json
+          import sys
+          from email.parser import BytesParser
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          from packaging.tags import Tag
+          from packaging.utils import parse_wheel_filename
+
+          release = Path(sys.argv[1])
+          expected = Tag("py3", "none", "win_amd64")
+          for label in ("wheel-a", "wheel-b", "wheel-source"):
+              wheels = list((release / label).glob("*.whl"))
+              assert len(wheels) == 1, (label, wheels)
+              wheel = wheels[0]
+              assert parse_wheel_filename(wheel.name)[3] == {expected}, wheel.name
+              with ZipFile(wheel) as archive:
+                  metadata, = (name for name in archive.namelist() if name.endswith(".dist-info/WHEEL"))
+                  headers = BytesParser().parsebytes(archive.read(metadata))
+                  assert headers.get_all("Tag") == [str(expected)], (wheel, headers.get_all("Tag"))
+              print(f"{label}: {wheel.name} (Tag: {expected})")
+
+          for name in ("smoke-a.json", "smoke-b.json"):
+              report = json.loads((release / name).read_text(encoding="utf-8"))
+              assert report["ok"] is True and report["isolated"] is True, name
+              assert report["mcp_version"] == "2.3.0", name
+              print(f"{name}: isolated MCP {report['mcp_version']} smoke passed")
+          '@ | python -I - "$env:RUNNER_TEMP/r"
+
+      - name: Upload CI reports
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-ci-reports
+          path: |
+            ${{ runner.temp }}/public.xml
+            ${{ runner.temp }}/slurm.xml
+            ${{ runner.temp }}/r/manifest.json
+            ${{ runner.temp }}/r/inventory.json
+            ${{ runner.temp }}/r/smoke-a.json
+            ${{ runner.temp }}/r/smoke-b.json

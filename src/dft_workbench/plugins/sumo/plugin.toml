@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "sumo"
+version = "0.1.0"
+api_version = "1"
+kind = "integration"
+description = "Six fixed Sumo plotting, band-statistics and k-point operations through an isolated optional backend; legacy VASP figures remain available."
+entrypoint = "dft_workbench.plugins.sumo.plugin:register"
+depends = []
+optional_dependencies = ["sumo"]
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = true
+network = false

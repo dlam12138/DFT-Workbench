@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "electronic_structure"
+version = "0.1.0"
+api_version = "1"
+kind = "analysis"
+description = "Bounded DOS, PDOS, band, band-edge, and d-band-center analysis from public VASP readers."
+entrypoint = "dft_workbench.plugins.electronic_structure.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

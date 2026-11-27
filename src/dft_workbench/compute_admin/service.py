@@ -1,0 +1,685 @@
+"""Trusted local orchestration for site checks and Slurm jobs.
+
+No function in this module is registered as a model tool. The ``compute_jobs``
+plugin uses only :mod:`plans` and :mod:`ledger` for offline reads. Site checks use
+the registered profile and input set. Remote operations on a job re-validate
+the exact plan/script bytes and the current profile digest before sending.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal, Protocol
+from uuid import uuid4
+
+from pydantic import Field, ValidationError, model_validator
+
+from ..core.config import Config
+from ..core.errors import ErrorCode, WorkbenchError
+from ..core.runtime import WORKBENCH_VERSION
+from ..core.security import sha256_file
+from .config import (
+    ID_PATTERN,
+    ComputeProfile,
+    StrictModel,
+    config_digest,
+    input_set_or_error,
+    load_compute_config,
+    load_compute_config_snapshot,
+    profile_or_error,
+)
+from .ledger import ApprovalRecord, ComputeLedger, JobRecord, utc_now
+from .paths import (
+    is_link_like,
+    plan_relative_path,
+    reject_link_chain,
+    result_relative_path,
+    results_root,
+    staging_root,
+)
+from .plans import (
+    DOS_RESULT_FILES,
+    RESULT_FILES,
+    RUN_ID_PATTERN,
+    TRANSPORT_MAX_FILE_BYTES,
+    PlanArtifact,
+    load_plan,
+    render_script,
+    sha256_bytes,
+    validate_resources,
+)
+
+_SHA_RE = r"^[0-9a-f]{64}$"
+_JOB_ID_RE = re.compile(r"^[0-9]{1,20}$")
+_CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_EXIT_CODE_RE = re.compile(r"^[0-9]{1,3}:[0-9]{1,3}$")
+_SCHEDULER_STATES = {"queued", "running", "completed", "failed", "unknown"}
+_TERMINAL_STATES = {"completed", "failed"}
+_PLAN_CHANGED = "The compute plan is invalid or has changed."
+_MANIFEST_MAX_BYTES = 65_536
+
+
+class SlurmAdapter(Protocol):
+    def check(self, input_dir: str, vasp_executable: str, partition: str) -> dict[str, str]: ...
+
+    def submit(self, run_id: str, input_dir: str, script: bytes) -> dict[str, Any]: ...
+
+    def recover(self, run_id: str) -> dict[str, Any] | None: ...
+
+    def status(self, run_id: str, receipt: dict[str, Any]) -> dict[str, Any]: ...
+
+    def fetch(self, run_id: str, name: str, limit: int) -> bytes | None: ...
+
+
+def default_adapter_factory(profile: ComputeProfile) -> SlurmAdapter:
+    from .slurm import SlurmSSH
+
+    return SlurmSSH(profile)
+
+
+class ResultFile(StrictModel):
+    name: str
+    sha256: str = Field(pattern=_SHA_RE)
+    size_bytes: int = Field(ge=0)
+
+
+class ResultManifest(StrictModel):
+    schema_version: Literal["1.0", "2.0"] = "1.0"
+    run_id: str = Field(pattern=RUN_ID_PATTERN)
+    profile_id: str = Field(pattern=ID_PATTERN)
+    input_set_id: str = Field(pattern=ID_PATTERN)
+    job_id: str = Field(pattern=r"^[0-9]{1,32}$")
+    cluster: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    state: Literal["completed", "failed"]
+    slurm_state: str | None = None
+    exit_code: str | None = Field(default=None, pattern=r"^[0-9]{1,3}:[0-9]{1,3}$")
+    observed_at: str = Field(min_length=20, max_length=40)
+    fetched_at: str = Field(min_length=20, max_length=40)
+    status: Literal["complete", "partial"]
+    plan_sha256: str = Field(pattern=_SHA_RE)
+    config_digest: str = Field(pattern=_SHA_RE)
+    workbench_version: str
+    files: list[ResultFile]
+    missing_files: list[str]
+    unfetched_files: list[str] = Field(default_factory=list)
+    total_bytes: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _consistent_file_set(self) -> ResultManifest:
+        names = [item.name for item in self.files]
+        groups = (names, self.missing_files, self.unfetched_files)
+        if any(len(group) != len(set(group)) for group in groups):
+            raise ValueError("duplicate result file")
+        if (
+            set(names) & set(self.missing_files)
+            or set(names) & set(self.unfetched_files)
+            or set(self.missing_files) & set(self.unfetched_files)
+        ):
+            raise ValueError("a result file is in more than one state")
+        expected = RESULT_FILES if self.schema_version == "1.0" else DOS_RESULT_FILES
+        if set(names) | set(self.missing_files) | set(self.unfetched_files) != set(expected):
+            raise ValueError("result file set does not match the manifest schema")
+        if self.status == "complete" and (self.missing_files or self.unfetched_files):
+            raise ValueError("complete result has unretrieved files")
+        if self.status == "partial" and not (self.missing_files or self.unfetched_files):
+            raise ValueError("partial result has no unretrieved files")
+        if self.total_bytes != sum(item.size_bytes for item in self.files):
+            raise ValueError("result byte total is inconsistent")
+        return self
+
+
+def _validate_receipt(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) - {"job_id", "cluster"}:
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
+    job_id = value.get("job_id")
+    cluster = value.get("cluster")
+    if not isinstance(job_id, str) or _JOB_ID_RE.fullmatch(job_id) is None:
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
+    if cluster is not None and (not isinstance(cluster, str) or _CLUSTER_RE.fullmatch(cluster) is None):
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
+    return {"job_id": job_id, "cluster": cluster}
+
+
+def _validate_scheduler_state(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not 1 <= len(value) <= 64 or any(ord(char) < 32 or ord(char) > 126 for char in value):
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
+    return value
+
+
+def _validate_status(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != {"state", "slurm_state", "exit_code"}:
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
+    state = value.get("state")
+    if state not in _SCHEDULER_STATES:
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
+    slurm_state = _validate_scheduler_state(value.get("slurm_state"))
+    exit_code = value.get("exit_code")
+    if exit_code is not None and (not isinstance(exit_code, str) or _EXIT_CODE_RE.fullmatch(exit_code) is None):
+        raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
+    return {"state": state, "slurm_state": slurm_state, "exit_code": exit_code}
+
+
+def _read_bounded(path: Path, limit: int) -> bytes:
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is unreadable.") from None
+    if len(data) > limit:
+        raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is invalid.")
+    return data
+
+
+class ComputeService:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        adapter_factory: Callable[[ComputeProfile], SlurmAdapter] | None = None,
+    ) -> None:
+        self.config = config
+        self._adapter_factory = adapter_factory or default_adapter_factory
+        self._ledger: ComputeLedger | None = None
+
+    @property
+    def ledger(self) -> ComputeLedger:
+        if self._ledger is None:
+            self._ledger = ComputeLedger(self.config.home)
+        return self._ledger
+
+    def _compute_config(self):
+        return load_compute_config(self.config.home)
+
+    def check(
+        self, profile_id: str, input_set_id: str, *, expected_revision: str | None = None
+    ) -> dict[str, Any]:
+        snapshot = load_compute_config_snapshot(self.config.home)
+        if expected_revision is not None:
+            snapshot.require_revision(expected_revision)
+        profile = profile_or_error(snapshot.config, profile_id)
+        input_dir = input_set_or_error(profile, input_set_id)
+        self._ensure_identity_files(profile)
+        try:
+            checks = self._adapter(profile).check(input_dir, profile.vasp_executable, profile.partition)
+        except WorkbenchError as exc:
+            if exc.code == ErrorCode.COMPUTE_SSH_FAILED:
+                raise WorkbenchError(exc.code, "Could not check the configured Slurm site over SSH.") from None
+            raise
+        return {
+            "ok": all(outcome == "ok" for outcome in checks.values()),
+            "profile_id": profile_id,
+            "input_set_id": input_set_id,
+            "checks": checks,
+        }
+
+    def _plan_context(self, run_id: str) -> tuple[PlanArtifact, ComputeProfile, str]:
+        artifact = load_plan(self.config.security.output_root, run_id)
+        compute_config = self._compute_config()
+        profile = compute_config.profiles.get(artifact.plan.profile_id)
+        if profile is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        try:
+            input_path = input_set_or_error(profile, artifact.plan.input_set_id)
+            if config_digest(profile, artifact.plan.input_set_id) != artifact.plan.config_digest:
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            if sha256_bytes(input_path.encode("utf-8")) != artifact.plan.input_set_path_sha256:
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            validate_resources(profile, artifact.plan.resources)
+        except WorkbenchError as exc:
+            if exc.code == ErrorCode.COMPUTE_PLAN_CHANGED:
+                raise
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED) from None
+        expected_script = render_script(profile, artifact.plan.resources, run_id)
+        if expected_script != artifact.script_bytes:
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        return artifact, profile, input_path
+
+    def approval_preview(self, run_id: str) -> dict[str, Any]:
+        artifact, _profile, _input_path = self._plan_context(run_id)
+        try:
+            script = artifact.script_bytes.decode("utf-8")
+        except UnicodeError:
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED) from None
+        return {
+            "run_id": artifact.run_id,
+            "profile_id": artifact.plan.profile_id,
+            "input_set_id": artifact.plan.input_set_id,
+            "result_files": list(artifact.plan.result_files),
+            "resources": artifact.plan.resources.model_dump(mode="json"),
+            "job_name": artifact.plan.job_name,
+            "plan_path": plan_relative_path(artifact.run_id, "plan.json"),
+            "script_path": plan_relative_path(artifact.run_id, "run.sh"),
+            "plan_sha256": artifact.plan_sha256,
+            "script_sha256": artifact.script_sha256,
+            "config_digest": artifact.plan.config_digest,
+            "script": script,
+        }
+
+    def approve(
+        self,
+        run_id: str,
+        *,
+        expected_plan_sha256: str,
+        expected_script_sha256: str,
+    ) -> dict[str, Any]:
+        artifact, _profile, _input_path = self._plan_context(run_id)
+        if (
+            artifact.plan_sha256 != expected_plan_sha256
+            or artifact.script_sha256 != expected_script_sha256
+        ):
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        approved_at = utc_now()
+        record = ApprovalRecord(
+            run_id=artifact.run_id,
+            profile_id=artifact.plan.profile_id,
+            input_set_id=artifact.plan.input_set_id,
+            script_sha256=artifact.script_sha256,
+            plan_sha256=artifact.plan_sha256,
+            config_digest=artifact.plan.config_digest,
+            resources=artifact.plan.resources,
+            approved_at=approved_at,
+        )
+        if not self.ledger.record_approval(record):
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_APPROVAL_REQUIRED,
+                "This run already has a consumed approval and cannot be approved again.",
+            )
+        return {
+            "run_id": artifact.run_id,
+            "approved_at": approved_at,
+            "plan_sha256": artifact.plan_sha256,
+            "script_sha256": artifact.script_sha256,
+        }
+
+    def _verify_approval(self, approval: ApprovalRecord, artifact: PlanArtifact) -> None:
+        if (
+            approval.run_id != artifact.run_id
+            or approval.profile_id != artifact.plan.profile_id
+            or approval.input_set_id != artifact.plan.input_set_id
+            or approval.script_sha256 != artifact.script_sha256
+            or approval.plan_sha256 != artifact.plan_sha256
+            or approval.config_digest != artifact.plan.config_digest
+            or approval.resources != artifact.plan.resources
+        ):
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+
+    def _ensure_identity_files(self, profile: ComputeProfile) -> None:
+        for path, label in (
+            (profile.known_hosts, "known-hosts"),
+            (profile.identity_file, "identity"),
+        ):
+            if path is None:
+                continue
+            try:
+                available = path.is_file()
+            except OSError:
+                available = False
+            if not available:
+                raise WorkbenchError(
+                    ErrorCode.CONFIG_INVALID, f"The configured SSH {label} file is unavailable."
+                )
+
+    def _adapter(self, profile: ComputeProfile) -> SlurmAdapter:
+        try:
+            return self._adapter_factory(profile)
+        except WorkbenchError:
+            raise
+        except Exception:
+            raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The SSH adapter is unavailable.") from None
+
+    @staticmethod
+    def _status_summary(job: JobRecord) -> dict[str, Any]:
+        return {
+            "run_id": job.run_id,
+            "state": job.state,
+            "slurm_state": job.slurm_state,
+            "exit_code": job.exit_code,
+            "observed_at": job.observed_at,
+        }
+
+    @staticmethod
+    def _submit_summary(job: JobRecord) -> dict[str, Any]:
+        receipt = job.receipt or {}
+        return {
+            "run_id": job.run_id,
+            "state": job.state,
+            "job_id": receipt.get("job_id"),
+            "cluster": receipt.get("cluster"),
+            "slurm_state": job.slurm_state,
+            "exit_code": job.exit_code,
+            "observed_at": job.observed_at,
+        }
+
+    def submit(self, run_id: str) -> dict[str, Any]:
+        artifact, profile, input_path = self._plan_context(run_id)
+        stored = self.ledger.get_approval(run_id)
+        if stored is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run requires a local approval.")
+        approval, consumed = stored
+        if consumed:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run was already submitted.")
+        job = self.ledger.get_job(run_id)
+        if job is not None and job.state != "approved":
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run was already submitted.")
+        self._verify_approval(approval, artifact)
+        self._ensure_identity_files(profile)
+        adapter = self._adapter(profile)
+        if self.ledger.claim_submission(run_id, approval) is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run was already submitted.")
+        try:
+            receipt_value = adapter.submit(run_id, input_path, artifact.script_bytes)
+            receipt = _validate_receipt(receipt_value)
+        except Exception:
+            job = self.ledger.mark_unknown(run_id, ErrorCode.COMPUTE_SSH_FAILED, utc_now())
+            if job.state in _TERMINAL_STATES:
+                return self._submit_summary(job)
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_SSH_FAILED,
+                "The submission outcome is unknown; no automatic retry will occur. Run sync to recover.",
+            ) from None
+        job = self.ledger.mark_submitted(run_id, receipt, utc_now())
+        return self._submit_summary(job)
+
+    def sync(self, run_id: str) -> dict[str, Any]:
+        _artifact, profile, _input_path = self._plan_context(run_id)
+        job = self.ledger.get_job(run_id)
+        if job is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run has no recorded submission.")
+        if job.state == "approved" and job.receipt is None:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "This run has not been submitted.")
+        if job.state in _TERMINAL_STATES and job.receipt is not None:
+            return self._status_summary(job)
+        self._ensure_identity_files(profile)
+        adapter = self._adapter(profile)
+        receipt = job.receipt
+        if receipt is None:
+            if job.state not in {"submitting", "unknown", "submitted"}:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "This run is not awaiting scheduler recovery.")
+            try:
+                recovered = adapter.recover(run_id)
+            except Exception:
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_SSH_FAILED, "The SSH query failed; the recorded state is preserved."
+                ) from None
+            if recovered is None:
+                job = self.ledger.mark_unknown(run_id, None, utc_now())
+                return self._status_summary(job)
+            try:
+                receipt = _validate_receipt(recovered)
+            except WorkbenchError:
+                job = self.ledger.mark_unknown(run_id, ErrorCode.COMPUTE_SSH_FAILED, utc_now())
+                if job.state in _TERMINAL_STATES:
+                    return self._status_summary(job)
+                raise
+            job = self.ledger.mark_submitted(run_id, receipt, utc_now())
+            if job.state in _TERMINAL_STATES:
+                return self._status_summary(job)
+        try:
+            status = _validate_status(adapter.status(run_id, receipt))
+        except WorkbenchError:
+            raise
+        except Exception:
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_SSH_FAILED, "The SSH query failed; the recorded state is preserved."
+            ) from None
+        job = self.ledger.update_status(
+            run_id,
+            status["state"],
+            status["slurm_state"],
+            status["exit_code"],
+            utc_now(),
+        )
+        return self._status_summary(job)
+
+    def fetch(self, run_id: str) -> dict[str, Any]:
+        artifact, profile, _input_path = self._plan_context(run_id)
+        job = self.ledger.get_job(run_id)
+        if job is None or job.receipt is None or job.state not in _TERMINAL_STATES:
+            raise WorkbenchError(
+                ErrorCode.ARGUMENT_INVALID, "fetch requires a confirmed terminal job state."
+            )
+        stored = self.ledger.get_approval(run_id)
+        if stored is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run has no recorded approval.")
+        approval, consumed = stored
+        if not consumed:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run has not consumed its approval.")
+        self._verify_approval(approval, artifact)
+        root = results_root(self.config.security.output_root)
+        target = root / run_id
+        if target.exists():
+            summary = self._verify_result(root, target, artifact, job)
+            # A prior publication may have failed after the artifacts were
+            # verified but before the ledger was updated. Re-verifying an
+            # existing result makes the local status converge without network.
+            self.ledger.record_result(job.run_id, summary, utc_now())
+            return summary
+        self._ensure_identity_files(profile)
+        adapter = self._adapter(profile)
+        return self._download(adapter, profile, artifact, job)
+
+    def _download(
+        self,
+        adapter: SlurmAdapter,
+        profile: ComputeProfile,
+        artifact: PlanArtifact,
+        job: JobRecord,
+    ) -> dict[str, Any]:
+        root = staging_root(self.config.security.output_root)
+        staging = root / f"{job.run_id}-{uuid4().hex}"
+        try:
+            staging.mkdir()
+        except FileExistsError:
+            raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not create a result staging directory.") from None
+        except OSError:
+            raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not create a result staging directory.") from None
+        try:
+            files: list[ResultFile] = []
+            missing: list[str] = []
+            unfetched: list[str] = []
+            remaining = profile.max_result_bytes
+            result_files = artifact.plan.result_files
+            for index, name in enumerate(result_files):
+                if remaining <= 0:
+                    # The aggregate quota is exhausted, so these files were
+                    # never probed. They are distinct from confirmed absence
+                    # and must not be recorded as missing remote files.
+                    unfetched.extend(result_files[index:])
+                    break
+                request_limit = min(remaining, TRANSPORT_MAX_FILE_BYTES)
+                try:
+                    data = adapter.fetch(job.run_id, name, request_limit)
+                except WorkbenchError:
+                    raise
+                except Exception:
+                    raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The result transfer failed.") from None
+                if data is None:
+                    missing.append(name)
+                    continue
+                if not isinstance(data, bytes) or len(data) > request_limit:
+                    raise WorkbenchError(
+                        ErrorCode.COMPUTE_RESULT_INVALID,
+                        "The transferred result is invalid or exceeds the configured limit.",
+                    )
+                target = staging / name
+                try:
+                    with target.open("xb") as handle:
+                        handle.write(data)
+                except OSError:
+                    raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not write a result file.") from None
+                digest = sha256_bytes(data)
+                try:
+                    readback = sha256_file(target)
+                except WorkbenchError:
+                    raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result read-back failed.") from None
+                if readback != digest or target.stat().st_size != len(data):
+                    raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result read-back failed.")
+                files.append(ResultFile(name=name, sha256=digest, size_bytes=len(data)))
+                remaining -= len(data)
+            if not files:
+                raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "No allowed result files were available.")
+            manifest = ResultManifest(
+                schema_version=artifact.plan.schema_version,
+                run_id=job.run_id,
+                profile_id=artifact.plan.profile_id,
+                input_set_id=artifact.plan.input_set_id,
+                job_id=job.receipt["job_id"],
+                cluster=job.receipt.get("cluster"),
+                state=job.state,
+                slurm_state=job.slurm_state,
+                exit_code=job.exit_code,
+                observed_at=job.observed_at or utc_now(),
+                fetched_at=utc_now(),
+                status="partial" if (missing or unfetched) else "complete",
+                plan_sha256=artifact.plan_sha256,
+                config_digest=artifact.plan.config_digest,
+                workbench_version=WORKBENCH_VERSION,
+                files=files,
+                missing_files=missing,
+                unfetched_files=unfetched,
+                total_bytes=sum(item.size_bytes for item in files),
+            )
+            manifest_bytes = (
+                json.dumps(manifest.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            ).encode("utf-8")
+            manifest_path = staging / "manifest.json"
+            try:
+                with manifest_path.open("xb") as handle:
+                    handle.write(manifest_bytes)
+            except OSError:
+                raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not write the result manifest.") from None
+            try:
+                if sha256_file(manifest_path) != sha256_bytes(manifest_bytes):
+                    raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest read-back failed.")
+            except WorkbenchError:
+                raise
+            self._verify_result(root, staging, artifact, job, manifest=manifest)
+            destination_root = results_root(self.config.security.output_root)
+            destination = destination_root / job.run_id
+            return self._publish_verified_directory(
+                staging, destination_root, destination, artifact, job
+            )
+        except BaseException:
+            self._cleanup(staging)
+            raise
+
+    def _publish_verified_directory(
+        self,
+        staging: Path,
+        destination_root: Path,
+        destination: Path,
+        artifact: PlanArtifact,
+        job: JobRecord,
+    ) -> dict[str, Any]:
+        """Publish the verified staging directory with one no-replace rename.
+
+        The destination contains a complete manifest before it becomes visible.
+        A process stop before the rename cannot leave an incomplete final
+        directory; it leaves only an unreferenced staging directory.
+        """
+        try:
+            os.rename(staging, destination)
+        except FileExistsError:
+            self._cleanup(staging)
+            summary = self._verify_result(destination_root, destination, artifact, job)
+            self.ledger.record_result(job.run_id, summary, utc_now())
+            return summary
+        except OSError:
+            raise WorkbenchError(
+                ErrorCode.CONFIG_WRITE_FAILED, "Could not publish the result directory."
+            ) from None
+        summary = self._verify_result(destination_root, destination, artifact, job)
+        self.ledger.record_result(job.run_id, summary, utc_now())
+        return summary
+
+    @staticmethod
+    def _cleanup(path: Path) -> None:
+        if is_link_like(path):
+            return
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+    def _verify_result(
+        self,
+        root: Path,
+        directory: Path,
+        artifact: PlanArtifact,
+        job: JobRecord,
+        *,
+        manifest: ResultManifest | None = None,
+    ) -> dict[str, Any]:
+        if is_link_like(directory):
+            raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Result paths must not use links.")
+        if not directory.is_dir():
+            raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result directory is invalid.")
+        reject_link_chain(root, directory)
+        if manifest is None:
+            manifest_path = directory / "manifest.json"
+            if is_link_like(manifest_path):
+                raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Result paths must not use links.")
+            if not manifest_path.is_file():
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_RESULT_INVALID, "The published result has no verifiable manifest."
+                )
+            raw = _read_bounded(manifest_path, _MANIFEST_MAX_BYTES)
+            try:
+                manifest = ResultManifest.model_validate_json(raw)
+            except ValidationError:
+                raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is invalid.") from None
+        if (
+            manifest.run_id != job.run_id
+            or manifest.schema_version != artifact.plan.schema_version
+            or (
+                set(item.name for item in manifest.files)
+                | set(manifest.missing_files)
+                | set(manifest.unfetched_files)
+            )
+            != set(artifact.plan.result_files)
+            or manifest.job_id != job.receipt["job_id"]
+            or manifest.cluster != job.receipt.get("cluster")
+            or manifest.plan_sha256 != artifact.plan_sha256
+            or manifest.config_digest != artifact.plan.config_digest
+            or manifest.profile_id != artifact.plan.profile_id
+            or manifest.input_set_id != artifact.plan.input_set_id
+            or manifest.state != job.state
+        ):
+            raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is not bound to this job.")
+        for item in manifest.files:
+            path = directory / item.name
+            if is_link_like(path):
+                raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Result paths must not use links.")
+            if not path.is_file():
+                raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "A published result file is missing.")
+            try:
+                if path.stat().st_size != item.size_bytes or sha256_file(path) != item.sha256:
+                    raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "A published result file failed verification.")
+            except WorkbenchError:
+                raise
+            except OSError:
+                raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "A published result file is unreadable.") from None
+        return {
+            "run_id": manifest.run_id,
+            "result_path": result_relative_path(manifest.run_id),
+            "manifest_path": result_relative_path(manifest.run_id, "manifest.json"),
+            "status": manifest.status,
+            "state": manifest.state,
+            "slurm_state": manifest.slurm_state,
+            "exit_code": manifest.exit_code,
+            "observed_at": manifest.observed_at,
+            "total_bytes": manifest.total_bytes,
+            "files": [
+                {"name": item.name, "sha256": item.sha256, "size_bytes": item.size_bytes}
+                for item in manifest.files
+            ],
+            "missing_files": list(manifest.missing_files),
+            "unfetched_files": list(manifest.unfetched_files),
+        }

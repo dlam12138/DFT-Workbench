@@ -1,0 +1,1929 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import tomli_w
+
+from dft_workbench import Workbench
+from dft_workbench.core.config import Config
+from dft_workbench.core.workspace import WorkspaceRegistry
+from dft_workbench.interfaces import cli
+
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+
+
+def test_python_api_calls_registry(dftw_home: Path) -> None:
+    workbench = Workbench.from_config(home=dftw_home)
+    result = workbench.call("core.echo", message="python")
+    assert result.status.value == "ok"
+    assert result.data["message"] == "python"
+    result = workbench.call("vasp.plugin_info")
+    assert result.status.value == "ok"
+    assert "inspect_calculation" in result.data["capabilities"]
+
+
+def test_python_api_same_error_shape(dftw_home: Path) -> None:
+    result = Workbench.from_config(home=dftw_home).call("core.echo", message="")
+    assert result.status.value == "invalid"
+    assert result.errors[0].code == "ARGUMENT_INVALID"
+
+
+def test_cli_calls_same_command(dftw_home: Path) -> None:
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "core.echo",
+            "--params",
+            '{"message":"cli"}',
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["status"] == "ok"
+    assert payload["data"]["message"] == "cli"
+
+
+def test_cli_json_is_utf8_under_gbk_console_encoding(
+    dftw_home: Path, tmp_path: Path
+) -> None:
+    temporary_root = tmp_path / "temporary"
+    temporary_root.mkdir()
+    capture_root = tmp_path / "cli-gbk-captures"
+    env = os.environ.copy()
+    env.update(
+        {
+            "DFTW_HOME": str(dftw_home),
+            "DFTW_CONFIG": "",
+            "TEMP": str(temporary_root),
+            "TMP": str(temporary_root),
+            "PYTHONUTF8": "0",
+            "PYTHONIOENCODING": "gbk:strict",
+        }
+    )
+
+    def run_capture(name: str, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+        case_root = capture_root / name
+        case_root.mkdir(parents=True, exist_ok=True)
+        stdout_path = case_root / "stdout.bin"
+        stderr_path = case_root / "stderr.bin"
+        stdout_path.write_bytes(completed.stdout)
+        stderr_path.write_bytes(completed.stderr)
+        result = {
+            "argv": argv,
+            "cwd": str(Path.cwd()),
+            "exit_code": completed.returncode,
+            "environment": {
+                key: env[key]
+                for key in (
+                    "DFTW_HOME",
+                    "DFTW_CONFIG",
+                    "TEMP",
+                    "TMP",
+                    "PYTHONUTF8",
+                    "PYTHONIOENCODING",
+                )
+            },
+            "stdout": {
+                "path": str(stdout_path),
+                "bytes": len(completed.stdout),
+                "sha256": hashlib.sha256(completed.stdout).hexdigest(),
+            },
+            "stderr": {
+                "path": str(stderr_path),
+                "bytes": len(completed.stderr),
+                "sha256": hashlib.sha256(completed.stderr).hexdigest(),
+            },
+        }
+        (case_root / "command-result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return completed
+
+    encoding_probe = run_capture(
+        "encoding-probe",
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; print(sys.flags.utf8_mode); print(sys.stdout.encoding); print(sys.stdout.errors)",
+        ],
+    )
+    assert encoding_probe.returncode == 0
+    assert encoding_probe.stderr == b""
+    probe_lines = encoding_probe.stdout.decode("ascii", errors="strict").splitlines()
+    assert probe_lines[0] == "0"
+    assert probe_lines[1].lower().replace("-", "") in {"gbk", "cp936"}
+    assert probe_lines[2] == "strict"
+
+    message = "F04_CLI_UTF8_BODY_CANARY Ω 中文材料 🧬"
+    try:
+        message.encode("gbk", errors="strict")
+    except UnicodeEncodeError:
+        pass
+    else:
+        raise AssertionError("the synthetic emoji must not be representable in GBK")
+    positive = run_capture(
+        "positive-json",
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "core.echo",
+            "--params",
+            json.dumps({"message": message}, ensure_ascii=False),
+        ],
+    )
+    assert positive.returncode == 0
+    assert positive.stderr == b""
+    assert all(byte < 128 for byte in positive.stdout)
+    positive_text = positive.stdout.decode("utf-8", errors="strict")
+    positive_payload = json.loads(positive_text)
+    assert positive_payload["status"] == "ok"
+    assert positive_payload["data"]["message"] == message
+
+    unknown_command_canary = "F04_UNKNOWN_COMMAND_UTF8_CANARY"
+    unknown_command = run_capture(
+        "unknown-command",
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            f"unregistered_{unknown_command_canary}",
+            "--params",
+            "{}",
+        ],
+    )
+    assert unknown_command.returncode == 2
+    assert unknown_command.stderr == b""
+    unknown_command_text = unknown_command.stdout.decode("utf-8", errors="strict")
+    unknown_command_payload = json.loads(unknown_command_text)
+    assert unknown_command_payload["command"] == "unregistered"
+    assert unknown_command_payload["errors"][0]["code"] == "COMMAND_UNKNOWN"
+    assert unknown_command_payload["errors"][0]["message"] == "Unknown command."
+    assert unknown_command_payload["errors"][0]["details"]["event_id"]
+    assert unknown_command_canary not in unknown_command_text
+
+    unknown_argument_canary = "F04_UNKNOWN_ARGUMENT_UTF8_CANARY"
+    unknown_argument = run_capture(
+        "unknown-argument",
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "core.echo",
+            "--params",
+            json.dumps(
+                {"message": "safe", f"unknown_{unknown_argument_canary}": "synthetic"}
+            ),
+        ],
+    )
+    assert unknown_argument.returncode == 2
+    assert unknown_argument.stderr == b""
+    unknown_argument_text = unknown_argument.stdout.decode("utf-8", errors="strict")
+    unknown_argument_payload = json.loads(unknown_argument_text)
+    assert unknown_argument_payload["errors"][0]["code"] == "ARGUMENT_INVALID"
+    assert unknown_argument_payload["errors"][0]["message"] == "Unknown argument(s)."
+    assert unknown_argument_payload["errors"][0]["details"]["event_id"]
+    assert unknown_argument_canary not in unknown_argument_text
+
+    raw_log = (dftw_home / "logs" / "workbench.jsonl").read_bytes()
+    assert raw_log
+    audit_text = raw_log.decode("utf-8", errors="strict")
+    audit_records = [json.loads(line) for line in audit_text.splitlines()]
+    assert audit_records
+    assert all("message" not in record for record in audit_records)
+    assert message not in audit_text
+    for marker in (
+        "F04_CLI_UTF8_BODY_CANARY",
+        unknown_command_canary,
+        unknown_argument_canary,
+    ):
+        assert marker.encode("ascii") not in raw_log
+    logged_event_ids = {record["event_id"] for record in audit_records}
+    expected_event_ids = {
+        unknown_command_payload["errors"][0]["details"]["event_id"],
+        unknown_argument_payload["errors"][0]["details"]["event_id"],
+    }
+    assert expected_event_ids <= logged_event_ids
+
+
+def test_cli_treats_unknown_as_a_result_not_an_error(dftw_home: Path, tmp_path: Path) -> None:
+    root = tmp_path / "empty-workspace"
+    root.mkdir()
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    added = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "workspace",
+            "add",
+            "--name",
+            "empty",
+            "--id",
+            "empty",
+            "--path",
+            str(root),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert added.returncode == 0, added.stderr
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "vasp.scan_workspace",
+            "--params",
+            '{"workspace_id":"empty"}',
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["status"] == "unknown"
+
+
+def test_cli_failure_envelopes_do_not_echo_unregistered_names(dftw_home: Path) -> None:
+    canary = "F04-CLI-NAME-CANARY"
+    unknown_command = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            f"unregistered_{canary}",
+            "--params",
+            "{}",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert unknown_command.returncode == 2
+    unknown_payload = json.loads(unknown_command.stdout)
+    assert unknown_payload["command"] == "unregistered"
+    assert unknown_payload["errors"][0]["message"] == "Unknown command."
+    assert unknown_payload["errors"][0]["details"]["event_id"]
+    assert canary not in unknown_command.stdout + unknown_command.stderr
+
+    unknown_argument = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "core.echo",
+            "--params",
+            json.dumps({"message": "safe", f"unknown_{canary}": "synthetic"}),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert unknown_argument.returncode == 2
+    argument_payload = json.loads(unknown_argument.stdout)
+    assert argument_payload["errors"][0]["message"] == "Unknown argument(s)."
+    assert argument_payload["errors"][0]["details"]["event_id"]
+    assert canary not in unknown_argument.stdout + unknown_argument.stderr
+    raw_log = (dftw_home / "logs" / "workbench.jsonl").read_bytes()
+    assert canary.encode() not in raw_log
+    event_ids = {
+        unknown_payload["errors"][0]["details"]["event_id"],
+        argument_payload["errors"][0]["details"]["event_id"],
+    }
+    assert event_ids <= {json.loads(line)["event_id"] for line in raw_log.splitlines()}
+
+
+def _read_message(proc: subprocess.Popen[str]) -> dict:
+    assert proc.stdout is not None
+    line = proc.stdout.readline()
+    assert line, "MCP server closed stdout"
+    return json.loads(line)
+
+
+def _mcp_tool_result(dftw_home: Path, name: str, arguments_json: str) -> dict:
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "pytest", "version": "1"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        _read_message(proc)
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+        proc.stdin.write(
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":'
+            + json.dumps(name)
+            + ',"arguments":'
+            + arguments_json
+            + "}}\n"
+        )
+        proc.stdin.flush()
+        return _read_message(proc)["result"]
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def _mcp_tool_payload(dftw_home: Path, name: str, arguments: dict) -> dict:
+    result = _mcp_tool_result(dftw_home, name, json.dumps(arguments))
+    assert result["isError"] is False
+    return json.loads(result["content"][0]["text"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="The local compute workflow is Windows-host only.")
+def test_compute_prepare_result_sets_match_through_all_three_entries(
+    dftw_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["compute_jobs"])
+    known_hosts = dftw_home / "known_hosts"
+    identity = dftw_home / "id_ed25519"
+    known_hosts.write_text("example.invalid ssh-ed25519 AAAA\n", encoding="utf-8")
+    identity.write_text("synthetic identity placeholder\n", encoding="utf-8")
+    profile = {
+        "host": "cluster.example.edu",
+        "port": 22,
+        "user": "researcher",
+        "known_hosts": str(known_hosts),
+        "identity_file": str(identity),
+        "remote_run_root": "/scratch/researcher/dftw",
+        "partition": "compute",
+        "account": "project-123",
+        "vasp_executable": "/opt/vasp/6.5/bin/vasp_std",
+        "timeout_seconds": 30,
+        "max_result_mib": 256,
+        "max_nodes": 8,
+        "max_mpi_ranks": 64,
+        "max_threads_per_rank": 8,
+        "max_memory_mib_per_node": 64_000,
+        "max_walltime_min": 1440,
+        "input_sets": {"static": "/scratch/researcher/inputs/static"},
+    }
+    (dftw_home / "compute.toml").write_text(
+        tomli_w.dumps({"schema_version": "1.0", "profiles": {"site": profile}}),
+        encoding="utf-8",
+    )
+    common = {
+        "profile_id": "site",
+        "input_set_id": "static",
+        "memory_mib_per_node": 4096,
+        "walltime_min": 30,
+    }
+
+    def assert_prepared(data: dict, result_set: str) -> None:
+        expected_files = [
+            "INCAR", "POSCAR", "KPOINTS", "CONTCAR", "OUTCAR", "OSZICAR", "vasprun.xml"
+        ]
+        if result_set == "dos":
+            expected_files.append("DOSCAR")
+        assert data["result_set"] == result_set
+        assert data["result_files"] == expected_files
+        plan_path = config.security.output_root / data["plan_path"]
+        plan = json.loads(plan_path.read_bytes())
+        assert plan["schema_version"] == ("1.0" if result_set == "basic" else "2.0")
+        assert plan["result_files"] == expected_files
+
+    monkeypatch.setattr(cli, "require_windows_platform", lambda: None)
+    for result_set in ("basic", "dos"):
+        arguments = dict(common)
+        if result_set == "dos":
+            arguments["result_set"] = result_set
+
+        python_result = Workbench(config).call("compute_jobs.prepare", **arguments)
+        assert python_result.status.value == "ok", python_result.to_jsonable()
+        assert_prepared(python_result.data, result_set)
+
+        argv = ["--home", str(dftw_home), "--json", "call", "compute_jobs.prepare", "--params", json.dumps(arguments)]
+        assert cli.main(argv) == 0
+        cli_payload = json.loads(capsys.readouterr().out)
+        assert cli_payload["status"] == "ok"
+        assert_prepared(cli_payload["data"], result_set)
+
+        mcp_payload = _mcp_tool_payload(dftw_home, "compute_jobs_prepare", arguments)
+        assert mcp_payload["status"] == "ok"
+        assert_prepared(mcp_payload["data"], result_set)
+
+
+def _mcp_tool_payload_with_capture(
+    dftw_home: Path, name: str, arguments: dict, capture_dir: Path
+) -> dict:
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = capture_dir / "temp"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    env["DFTW_CONFIG"] = ""
+    env["TEMP"] = str(temp_dir)
+    env["TMP"] = str(temp_dir)
+    init = (
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-f01-zero-readable", "version": "1"},
+                },
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    notification = (json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n").encode("utf-8")
+    call = (
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    try:
+        proc.stdin.write(init)
+        proc.stdin.flush()
+        init_response = proc.stdout.readline()
+        assert init_response
+        proc.stdin.write(notification + call)
+        proc.stdin.flush()
+        call_response = proc.stdout.readline()
+        assert call_response
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+    stderr = proc.stderr.read()
+    proc.stdout.close()
+    proc.stderr.close()
+    input_path = capture_dir / "input.wire"
+    stdout_path = capture_dir / "stdout.wire"
+    stderr_path = capture_dir / "stderr.bin"
+    input_path.write_bytes(init + notification + call)
+    stdout_path.write_bytes(init_response + call_response)
+    stderr_path.write_bytes(stderr)
+    (capture_dir / "command-result.json").write_text(
+        json.dumps(
+            {
+                "argv": [sys.executable, "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+                "cwd": str(Path.cwd()),
+                "environment": {
+                    key: env[key]
+                    for key in ("DFTW_HOME", "DFTW_CONFIG", "TEMP", "TMP")
+                },
+                "exit_code": proc.returncode,
+                "input_wire": {
+                    "path": str(input_path),
+                    "bytes": input_path.stat().st_size,
+                    "sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
+                },
+                "stdout": {
+                    "path": str(stdout_path),
+                    "bytes": stdout_path.stat().st_size,
+                    "sha256": hashlib.sha256(stdout_path.read_bytes()).hexdigest(),
+                },
+                "stderr": {
+                    "path": str(stderr_path),
+                    "bytes": stderr_path.stat().st_size,
+                    "sha256": hashlib.sha256(stderr_path.read_bytes()).hexdigest(),
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return json.loads(call_response)["result"]
+
+
+def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "pytest", "version": "1"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        initialized = _read_message(proc)
+        assert initialized["result"]["serverInfo"]["name"] == "dft-workbench"
+
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+        proc.stdin.flush()
+        listed = _read_message(proc)
+        names = {tool["name"] for tool in listed["result"]["tools"]}
+        assert {"core_echo", "vasp_plugin_info", "data_export_export", "data_export_validate"} <= names
+        assert "data_export_export_electronic" in names
+        assert len(names) == 14
+        assert not any(name.startswith("electronic_structure_") for name in names)
+
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "core_echo", "arguments": {"message": "mcp"}},
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        called = _read_message(proc)
+        assert called["result"]["isError"] is False
+        payload = json.loads(called["result"]["content"][0]["text"])
+        assert payload["data"]["message"] == "mcp"
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp"])
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "pytest", "version": "1"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        _read_message(proc)
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+        proc.stdin.flush()
+        names = {tool["name"] for tool in _read_message(proc)["result"]["tools"]}
+        assert len(names) == 11
+        assert "vasp_plugin_info" in names
+        assert "data_export_export" not in names
+        assert "data_export_validate" not in names
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def test_vasp_scan_workspace_is_identical_through_all_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    calc = root / "calc-001"
+    calc.mkdir(parents=True)
+    payload_text = "synthetic interface-parity fixture\n"
+    for name in ("OUTCAR", "OSZICAR", "vasprun.xml", "INCAR", "KPOINTS", "POSCAR", "CONTCAR"):
+        (calc / name).write_text(payload_text, encoding="utf-8")
+
+    WorkspaceRegistry(Config.load(home=dftw_home)).add(name="project", path=root, workspace_id="project")
+
+    python_payload = Workbench.from_config(home=dftw_home).call(
+        "vasp.scan_workspace", workspace_id="project"
+    ).to_jsonable()
+    assert python_payload["status"] == "ok"
+
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "vasp.scan_workspace",
+            "--params",
+            '{"workspace_id":"project"}',
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    cli_payload = json.loads(completed.stdout)
+
+    mcp_payload = _mcp_tool_payload(dftw_home, "vasp_scan_workspace", {"workspace_id": "project"})
+
+    assert cli_payload == python_payload
+    assert mcp_payload == python_payload
+
+
+def test_non_finite_number_is_rejected_through_all_three_entries(dftw_home: Path) -> None:
+    Config.load(home=dftw_home).set_enabled_plugins(["vasp", "data_export", "sumo"])
+
+    python_result = Workbench.from_config(home=dftw_home).call(
+        "sumo.bandstats",
+        workspace_id="unused",
+        filenames=["unused.xml"],
+        degeneracy_tol=float("inf"),
+    ).to_jsonable()
+
+    env = os.environ.copy()
+    env["DFTW_HOME"] = str(dftw_home)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "sumo.bandstats",
+            "--params",
+            '{"workspace_id":"unused","filenames":["unused.xml"],"degeneracy_tol":1e999}',
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 2, completed.stderr
+    cli_result = json.loads(completed.stdout)
+
+    mcp_result = _mcp_tool_result(
+        dftw_home,
+        "sumo_bandstats",
+        '{"workspace_id":"unused","filenames":["unused.xml"],"degeneracy_tol":1e999}',
+    )
+    assert mcp_result["isError"] is True
+    mcp_payload = json.loads(mcp_result["content"][0]["text"])
+
+    for payload in (python_result, cli_result, mcp_payload):
+        assert payload["status"] == "invalid"
+        assert payload["errors"][0]["code"] == "ARGUMENT_INVALID"
+        assert payload["errors"][0]["message"] == "Parameter 'degeneracy_tol' must be finite."
+
+
+def _comparison_fixture(root: Path, name: str, *, encut: int, energy: float) -> None:
+    calc = root / name
+    calc.mkdir(parents=True)
+    poscar = """Si
+1.0
+5.43 0 0
+0 5.43 0
+0 0 5.43
+Si
+2
+Direct
+0 0 0
+0.25 0.25 0.25
+"""
+    incar = f"""ENCUT = {encut}
+GGA = PE
+METAGGA = SCAN
+LHFCALC = .FALSE.
+LDAU = .FALSE.
+NELECT = 8
+ISPIN = 1
+LSORBIT = .FALSE.
+LNONCOLLINEAR = .FALSE.
+SAXIS = 0 0 1
+NUPDOWN = 0
+ISMEAR = 0
+SIGMA = 0.05
+ICHARG = 2
+NELM = 60
+EDIFF = 1e-6
+PREC = Accurate
+LREAL = .FALSE.
+ALGO = Normal
+ADDGRID = .TRUE.
+LASPH = .TRUE.
+LMAXMIX = 4
+NSW = 0
+IBRION = -1
+ISIF = 2
+"""
+    outcar = f""" vasp.6.5.0
+ NIONS = 2
+ aborting loop because EDIFF is reached
+ Elapsed time (sec): 1.0
+ General timing and accounting informations for this job:
+ free  energy   TOTEN  =      {energy:.8f} eV
+ energy  without entropy=    {energy:.8f}  energy(sigma->0) =    {energy:.8f}
+"""
+    (calc / "POSCAR").write_text(poscar, encoding="utf-8")
+    (calc / "CONTCAR").write_text(poscar, encoding="utf-8")
+    (calc / "INCAR").write_text(incar, encoding="utf-8")
+    (calc / "KPOINTS").write_text("Synthetic mesh\n0\nGamma\n2 2 2\n0 0 0\n", encoding="utf-8")
+    (calc / "OUTCAR").write_text(outcar, encoding="utf-8")
+    (calc / "OSZICAR").write_text(f" 1 F= {energy:.8f} E0= {energy:.8f}\n", encoding="utf-8")
+    (calc / "POTCAR").write_text(
+        "TITEL = PAW_PBE Si 05Jan2001\nENMAX = 245.345; ENMIN = 180.0\n",
+        encoding="utf-8",
+    )
+
+
+def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
+    dftw_home: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "synthetic-workspace"
+    root.mkdir()
+    _comparison_fixture(root, "calc-400", encut=400, energy=-10.0)
+    _comparison_fixture(root, "calc-520", encut=520, energy=-10.1)
+    WorkspaceRegistry(Config.load(home=dftw_home)).add(name="project", path=root, workspace_id="project")
+    arguments = {
+        "workspace_id": "project",
+        "calculation_paths": ["calc-400", "calc-520"],
+        "purpose": "encut_convergence",
+        "energy_quantity": "free_energy_TOTEN_eV",
+        "scan_protocol": "uniform_fixed_fractional",
+    }
+
+    python_payload = Workbench.from_config(home=dftw_home).call(
+        "vasp.compare_calculations", **arguments
+    ).to_jsonable()
+    assert python_payload["status"] == "partial"
+    assert python_payload["data"]["comparability"] == "partially_comparable"
+    assert python_payload["data"]["evidence_grade"] == "CONDITIONALLY_USABLE"
+
+    env = os.environ.copy()
+    env.pop("DFTW_CONFIG", None)
+    env["DFTW_HOME"] = str(dftw_home)
+    cli = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--json",
+            "call",
+            "vasp.compare_calculations",
+            "--params",
+            json.dumps(arguments),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert cli.returncode == 0, cli.stderr
+    cli_payload = json.loads(cli.stdout)
+
+    mcp_payload = _mcp_tool_payload(
+        dftw_home,
+        "vasp_compare_calculations",
+        arguments,
+    )
+    assert python_payload == cli_payload == mcp_payload
+    assert mcp_payload["data"]["scan_points"][1]["energy_eV"] == -10.1
+
+
+def test_compare_version_delimiters_match_python_cli_and_response_first_mcp(
+    dftw_home: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "synthetic-version-workspace"
+    workspace.mkdir()
+    cases = {
+        "clean": {
+            "marker": " VASP.6.5.0 24Sep2024",
+            "status": "partial",
+            "version_status": "observed_supported",
+            "versions": ["6.5.0"],
+            "unrecognized": 0,
+            "comparability": "partially_comparable",
+        },
+        "colon": {
+            "marker": "vasp.6.5.0:F01_V4_COLON_PRIVATE_CANARY /synthetic/private/path",
+            "status": "unknown",
+            "version_status": "unrecognized",
+            "versions": [],
+            "unrecognized": 1,
+            "comparability": "unknown",
+        },
+        "mixed": {
+            "marker": (
+                "vasp.6.5.0 24Sep2024\n"
+                "vasp.6.5.0::F01_V4_COLON_PRIVATE_CANARY /synthetic/private/path"
+            ),
+            "status": "unknown",
+            "version_status": "unrecognized",
+            "versions": ["6.5.0"],
+            "unrecognized": 1,
+            "comparability": "unknown",
+        },
+    }
+    arguments_by_case: dict[str, dict] = {}
+    for case_name, expected in cases.items():
+        calculation_paths = [f"{case_name}-400", f"{case_name}-520"]
+        for calculation_path, encut, energy in zip(calculation_paths, (400, 520), (-10.0, -10.1), strict=True):
+            _comparison_fixture(workspace, calculation_path, encut=encut, energy=energy)
+            outcar_path = workspace / calculation_path / "OUTCAR"
+            original_lines = [
+                line
+                for line in outcar_path.read_text(encoding="utf-8").splitlines()
+                if "vasp." not in line.lower()
+            ]
+            outcar_path.write_text(expected["marker"] + "\n" + "\n".join(original_lines) + "\n", encoding="utf-8")
+        arguments_by_case[case_name] = {
+            "workspace_id": "project",
+            "calculation_paths": calculation_paths,
+            "purpose": "encut_convergence",
+            "energy_quantity": "free_energy_TOTEN_eV",
+            "scan_protocol": "uniform_fixed_fractional",
+        }
+
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp"])
+    WorkspaceRegistry(config).add(name="synthetic-version", path=workspace, workspace_id="project")
+
+    capture_root = tmp_path / "F01-v4-version-boundary-evidence"
+    capture_root.mkdir()
+    selected_env_keys = (
+        "DFTW_CONFIG",
+        "DFTW_HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "VASP_PP_PATH",
+        "PMG_VASP_PSP_DIR",
+    )
+
+    def isolated_env(temp_dir: Path) -> dict[str, str]:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        for key in list(env):
+            upper = key.upper()
+            if upper.startswith(("DFTW_", "VASP_", "PMG_")) or upper in {
+                "PYTHONHOME",
+                "PYTHONPATH",
+                "PYTHONSTARTUP",
+                "PYTHONUSERBASE",
+            }:
+                env.pop(key, None)
+        env.update(
+            {
+                "DFTW_CONFIG": "",
+                "DFTW_HOME": str(dftw_home),
+                "TEMP": str(temp_dir),
+                "TMP": str(temp_dir),
+                "TMPDIR": str(temp_dir),
+                "PYTHONPATH": str(SOURCE_ROOT),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+        )
+        return env
+
+    def digest(raw: bytes) -> str:
+        return hashlib.sha256(raw).hexdigest()
+
+    python_payloads: dict[str, dict] = {}
+    python_records = []
+    with Workbench.from_config(home=dftw_home) as workbench:
+        for case_name, arguments in arguments_by_case.items():
+            started = time.perf_counter()
+            payload = workbench.call("vasp.compare_calculations", **arguments).to_jsonable()
+            duration = time.perf_counter() - started
+            result_path = capture_root / f"python-{case_name}.json"
+            result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            raw_result = result_path.read_bytes()
+            python_payloads[case_name] = payload
+            python_records.append(
+                {
+                    "entry": "Python Workbench.call",
+                    "case": case_name,
+                    "cwd": str(Path.cwd()),
+                    "environment": {key: os.environ.get(key) for key in selected_env_keys},
+                    "duration_seconds": duration,
+                    "status": payload["status"],
+                    "response": {"path": str(result_path), "bytes": len(raw_result), "sha256": digest(raw_result)},
+                }
+            )
+
+    for case_name, arguments in arguments_by_case.items():
+        cli_dir = capture_root / "cli" / case_name
+        cli_dir.mkdir(parents=True)
+        env = isolated_env(cli_dir / "temp")
+        argv = [
+            sys.executable,
+            "-B",
+            "-m",
+            "dft_workbench",
+            "--home",
+            str(dftw_home),
+            "--config",
+            str(dftw_home / "config.toml"),
+            "--json",
+            "call",
+            "vasp.compare_calculations",
+            "--params",
+            json.dumps(arguments, ensure_ascii=False),
+        ]
+        started = time.perf_counter()
+        completed = subprocess.run(argv, cwd=Path.cwd(), env=env, capture_output=True, timeout=60, check=False)
+        duration = time.perf_counter() - started
+        stdout_path, stderr_path = cli_dir / "stdout.bin", cli_dir / "stderr.bin"
+        stdout_path.write_bytes(completed.stdout)
+        stderr_path.write_bytes(completed.stderr)
+        assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
+        cli_payload = json.loads(completed.stdout.decode("utf-8", errors="strict"))
+        assert cli_payload == python_payloads[case_name]
+        command_record = {
+            "entry": "CLI subprocess",
+            "case": case_name,
+            "argv": argv,
+            "cwd": str(Path.cwd()),
+            "environment": {key: env.get(key) for key in selected_env_keys},
+            "duration_seconds": duration,
+            "exit_code": completed.returncode,
+            "stdout": {"path": str(stdout_path), "bytes": len(completed.stdout), "sha256": digest(completed.stdout)},
+            "stderr": {"path": str(stderr_path), "bytes": len(completed.stderr), "sha256": digest(completed.stderr)},
+        }
+        (cli_dir / "command-result.json").write_text(json.dumps(command_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    mcp_dir = capture_root / "mcp"
+    mcp_dir.mkdir()
+    mcp_temp = mcp_dir / "temp"
+    env = isolated_env(mcp_temp)
+    argv = [
+        sys.executable,
+        "-B",
+        "-m",
+        "dft_workbench",
+        "--home",
+        str(dftw_home),
+        "--config",
+        str(dftw_home / "config.toml"),
+        "mcp",
+        "serve",
+    ]
+    started = time.perf_counter()
+    process = subprocess.Popen(argv, cwd=Path.cwd(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    sent_frames: list[bytes] = []
+    received_frames: list[bytes] = []
+    mcp_payloads: dict[str, dict] = {}
+    try:
+        initialize = (
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "f01-v4-boundary-probe", "version": "1"},
+                    },
+                }
+            )
+            + "\n"
+        ).encode("utf-8")
+        sent_frames.append(initialize)
+        process.stdin.write(initialize)
+        process.stdin.flush()
+        initialize_response = process.stdout.readline()
+        assert initialize_response
+        received_frames.append(initialize_response)
+        assert json.loads(initialize_response)["id"] == 1
+
+        notification = (json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n").encode("utf-8")
+        sent_frames.append(notification)
+        process.stdin.write(notification)
+        process.stdin.flush()
+
+        for request_id, (case_name, arguments) in enumerate(arguments_by_case.items(), start=2):
+            request = (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "tools/call",
+                        "params": {"name": "vasp_compare_calculations", "arguments": arguments},
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            ).encode("utf-8")
+            sent_frames.append(request)
+            process.stdin.write(request)
+            process.stdin.flush()
+            response_line = process.stdout.readline()
+            assert response_line, f"MCP closed before responding to id {request_id}"
+            received_frames.append(response_line)
+            response = json.loads(response_line)
+            assert response["id"] == request_id
+            tool_result = response["result"]
+            assert tool_result["isError"] is False
+            text_payload = json.loads(tool_result["content"][0]["text"])
+            assert tool_result["structuredContent"] == text_payload
+            assert text_payload == python_payloads[case_name]
+            mcp_payloads[case_name] = text_payload
+
+        # Keep stdin open through the id=2 response and all subsequent responses.
+        process.stdin.close()
+        stdout_tail = process.stdout.read()
+        stderr_raw = process.stderr.read()
+        received_frames.append(stdout_tail)
+        return_code = process.wait(timeout=15)
+    finally:
+        if process.poll() is None:
+            if process.stdin and not process.stdin.closed:
+                process.stdin.close()
+            try:
+                process.stdout.read()
+                process.stderr.read()
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.stdout.read()
+                process.stderr.read()
+                process.wait(timeout=15)
+        if process.stdin:
+            process.stdin.close()
+        if process.stdout:
+            process.stdout.close()
+        if process.stderr:
+            process.stderr.close()
+
+    duration = time.perf_counter() - started
+    stdout_bytes = b"".join(received_frames)
+    input_bytes = b"".join(sent_frames)
+    input_path, stdout_path, stderr_path = mcp_dir / "input.wire", mcp_dir / "stdout.wire", mcp_dir / "stderr.bin"
+    input_path.write_bytes(input_bytes)
+    stdout_path.write_bytes(stdout_bytes)
+    stderr_path.write_bytes(stderr_raw)
+    mcp_record = {
+        "entry": "interactive real MCP stdio wire; responses read before closing stdin",
+        "argv": argv,
+        "cwd": str(Path.cwd()),
+        "environment": {key: env.get(key) for key in selected_env_keys},
+        "duration_seconds": duration,
+        "exit_code": return_code,
+        "request_ids": [1, 2, 3, 4],
+        "request_ids_responded_before_stdin_close": [1, 2, 3, 4],
+        "stdout": {"path": str(stdout_path), "bytes": len(stdout_bytes), "sha256": digest(stdout_bytes)},
+        "stderr": {"path": str(stderr_path), "bytes": len(stderr_raw), "sha256": digest(stderr_raw)},
+        "input_wire": {"path": str(input_path), "bytes": len(input_bytes), "sha256": digest(input_bytes)},
+        "tail_after_last_response": {"bytes": len(stdout_tail), "sha256": digest(stdout_tail)},
+    }
+    (mcp_dir / "command-result.json").write_text(json.dumps(mcp_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    assert return_code == 0
+
+    for case_name, expected in cases.items():
+        payload = python_payloads[case_name]
+        assert payload["status"] == expected["status"]
+        assert payload["data"]["comparability"] == expected["comparability"]
+        assert [point["encut_eV"] for point in payload["data"]["scan_points"]] == [400.0, 520.0]
+        for calculation in payload["data"]["calculations"]:
+            version = calculation["version_evidence"]
+            assert version["status"] == expected["version_status"]
+            assert version["reported_versions"] == expected["versions"]
+            assert version["unrecognized_marker_count"] == expected["unrecognized"]
+        if expected["version_status"] != "observed_supported":
+            assert not any(
+                check["status"] == "not_applicable" and check["code"].startswith("applicability.")
+                for check in payload["data"]["checks"]
+            )
+
+    exported = json.dumps({"python": python_payloads, "mcp": mcp_payloads}, ensure_ascii=False)
+    assert "F01_V4_COLON_PRIVATE_CANARY" not in exported
+    assert "/synthetic/private/path" not in exported
+
+    audit_path = dftw_home / "logs" / "workbench.jsonl"
+    audit_raw = audit_path.read_bytes()
+    audit_lines = [json.loads(line) for line in audit_raw.decode("utf-8", errors="strict").splitlines()]
+    event_ids = [line["event_id"] for line in audit_lines]
+    assert audit_raw
+    assert len(event_ids) >= 9
+    assert all(event_ids)
+    assert len(event_ids) == len(set(event_ids))
+    assert b"F01_V4_COLON_PRIVATE_CANARY" not in audit_raw
+    assert b"/synthetic/private/path" not in audit_raw
+    audit_record = {
+        "path": str(audit_path),
+        "bytes": len(audit_raw),
+        "sha256": digest(audit_raw),
+        "line_count": len(audit_lines),
+        "unique_event_ids": len(set(event_ids)),
+        "event_ids": event_ids,
+    }
+    (capture_root / "audit.jsonl").write_bytes(audit_raw)
+    final_record = {
+        "scope_kind": "synthetic runtime/CLI/MCP version boundary only",
+        "home": str(dftw_home),
+        "workspace": str(workspace),
+        "case_expectations": cases,
+        "python_calls": python_records,
+        "cli_calls": [json.loads(path.read_text(encoding="utf-8")) for path in sorted((capture_root / "cli").glob("*/command-result.json"))],
+        "mcp_session": mcp_record,
+        "audit": audit_record,
+        "response_parity": True,
+        "data_boundary": "All calculation inputs and canaries in pytest basetemp are synthetic; no real POTCAR body or prohibited scientific files were read.",
+    }
+    (capture_root / "entry-results.json").write_text(json.dumps(final_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def test_compare_raw_outcar_version_bytes_match_python_cli_and_response_first_mcp(
+    dftw_home: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "synthetic-raw-byte-version-workspace"
+    workspace.mkdir()
+    raw_canary = b"F01_V5_BYTE_CANARY"
+    private_path = b"/synthetic/private/v5"
+    scenarios = {
+        "clean": {
+            "marker": b" VASP.6.5.0 24Sep2024\n",
+            "status": "partial",
+            "comparability": "partially_comparable",
+            "version_status": "observed_supported",
+            "versions": ["6.5.0"],
+            "unrecognized": 0,
+        },
+        "invalid-suffix": {
+            "marker": b" VASP.6.5.0\xffF01_V5_BYTE_CANARY /synthetic/private/v5\n",
+            "status": "unknown",
+            "comparability": "unknown",
+            "version_status": "unrecognized",
+            "versions": [],
+            "unrecognized": 1,
+        },
+        "invalid-token-interior": {
+            "marker": b" VASP.6.\xff5.0 F01_V5_BYTE_CANARY /synthetic/private/v5\n",
+            "status": "unknown",
+            "comparability": "unknown",
+            "version_status": "unrecognized",
+            "versions": [],
+            "unrecognized": 1,
+        },
+        "invalid-marker-interior": {
+            "marker": b" VA\xffSP.6.5.0:F01_V5_BYTE_CANARY /synthetic/private/v5\n",
+            "status": "unknown",
+            "comparability": "unknown",
+            "version_status": "unrecognized",
+            "versions": [],
+            "unrecognized": 1,
+        },
+        "mixed-invalid-suffix": {
+            "marker": (
+                b" VASP.6.5.0 24Sep2024\n"
+                b" VASP.6.5.0\xffF01_V5_BYTE_CANARY /synthetic/private/v5\n"
+            ),
+            "status": "unknown",
+            "comparability": "unknown",
+            "version_status": "unrecognized",
+            "versions": ["6.5.0"],
+            "unrecognized": 1,
+        },
+        "mixed-invalid-marker-interior": {
+            "marker": (
+                b" VASP.6.5.0 24Sep2024\n"
+                b" VA\xffSP.6.5.0:F01_V5_BYTE_CANARY /synthetic/private/v5\n"
+            ),
+            "status": "unknown",
+            "comparability": "unknown",
+            "version_status": "unrecognized",
+            "versions": ["6.5.0"],
+            "unrecognized": 1,
+        },
+        "unrelated-invalid-body": {
+            "marker": b" VASP.6.5.0 24Sep2024\n",
+            "body_suffix": b"\xff F01_V5_BYTE_CANARY /synthetic/private/v5\n",
+            "status": "partial",
+            "comparability": "partially_comparable",
+            "version_status": "observed_supported",
+            "versions": ["6.5.0"],
+            "unrecognized": 0,
+        },
+    }
+    arguments_by_case: dict[str, dict] = {}
+    raw_input_records: list[dict] = []
+    for case_name, scenario in scenarios.items():
+        calculation_paths = [f"{case_name}-400", f"{case_name}-520"]
+        for calculation_path, encut, energy in zip(
+            calculation_paths, (400, 520), (-10.0, -10.1), strict=True
+        ):
+            _comparison_fixture(workspace, calculation_path, encut=encut, energy=energy)
+            calc = workspace / calculation_path
+            outcar_path = calc / "OUTCAR"
+            existing = outcar_path.read_bytes()
+            non_version_lines = [
+                line for line in existing.splitlines(keepends=True) if b"vasp." not in line.lower()
+            ]
+            raw_input = scenario["marker"] + b"".join(non_version_lines)
+            raw_input += scenario.get("body_suffix", b"")
+            outcar_path.write_bytes(raw_input)
+            raw_input_records.append(
+                {
+                    "case": case_name,
+                    "calculation_path": calculation_path,
+                    "outcar_path": str(outcar_path),
+                    "bytes": len(raw_input),
+                    "sha256": hashlib.sha256(raw_input).hexdigest(),
+                    "marker_hex": scenario["marker"].hex(),
+                    "full_input_hex": raw_input.hex(),
+                }
+            )
+        arguments_by_case[case_name] = {
+            "workspace_id": "project",
+            "calculation_paths": calculation_paths,
+            "purpose": "encut_convergence",
+            "energy_quantity": "free_energy_TOTEN_eV",
+            "scan_protocol": "uniform_fixed_fractional",
+        }
+
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp"])
+    WorkspaceRegistry(config).add(name="synthetic-byte-version", path=workspace, workspace_id="project")
+
+    capture_root = tmp_path / "F01-v5-raw-byte-entry-evidence"
+    capture_root.mkdir()
+    (capture_root / "raw-inputs.json").write_text(
+        json.dumps(raw_input_records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    selected_env_keys = (
+        "DFTW_CONFIG", "DFTW_HOME", "TEMP", "TMP", "TMPDIR", "PYTHONPATH", "PYTHONHOME",
+        "VASP_PP_PATH", "PMG_VASP_PSP_DIR", "DFTW_PRIVATE_GAAS_ROOT", "DFTW_SUMO_PYTHON",
+    )
+
+    def isolated_env(temp_dir: Path) -> dict[str, str]:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        for key in list(env):
+            upper = key.upper()
+            if upper.startswith(("DFTW_", "VASP_", "PMG_")) or upper in {
+                "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE",
+                "MPLBACKEND", "MPLCONFIGDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+            }:
+                env.pop(key, None)
+        env.update(
+            {
+                "DFTW_CONFIG": "",
+                "DFTW_HOME": str(dftw_home),
+                "TEMP": str(temp_dir),
+                "TMP": str(temp_dir),
+                "TMPDIR": str(temp_dir),
+                "PYTHONPATH": str(SOURCE_ROOT),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+        )
+        return env
+
+    python_payloads: dict[str, dict] = {}
+    python_records: list[dict] = []
+    with Workbench.from_config(home=dftw_home) as workbench:
+        for case_name, arguments in arguments_by_case.items():
+            started = time.perf_counter()
+            payload = workbench.call("vasp.compare_calculations", **arguments).to_jsonable()
+            duration = time.perf_counter() - started
+            result_path = capture_root / f"python-{case_name}.json"
+            raw_result = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+            result_path.write_bytes(raw_result)
+            python_payloads[case_name] = payload
+            python_records.append(
+                {
+                    "entry": "Python Workbench.call",
+                    "case": case_name,
+                    "cwd": str(Path.cwd()),
+                    "environment": {key: os.environ.get(key) for key in selected_env_keys},
+                    "duration_seconds": duration,
+                    "exit_code": 0,
+                    "response": {
+                        "path": str(result_path), "bytes": len(raw_result),
+                        "sha256": hashlib.sha256(raw_result).hexdigest(),
+                    },
+                }
+            )
+
+    cli_records: list[dict] = []
+    cli_payloads: dict[str, dict] = {}
+    for case_name, arguments in arguments_by_case.items():
+        cli_dir = capture_root / "cli" / case_name
+        cli_dir.mkdir(parents=True)
+        env = isolated_env(cli_dir / "temp")
+        argv = [
+            sys.executable, "-B", "-m", "dft_workbench", "--home", str(dftw_home),
+            "--config", str(dftw_home / "config.toml"), "--json", "call",
+            "vasp.compare_calculations", "--params", json.dumps(arguments, ensure_ascii=False),
+        ]
+        started = time.perf_counter()
+        completed = subprocess.run(
+            argv, cwd=Path.cwd(), env=env, capture_output=True, timeout=60, check=False
+        )
+        duration = time.perf_counter() - started
+        stdout_path, stderr_path = cli_dir / "stdout.bin", cli_dir / "stderr.bin"
+        stdout_path.write_bytes(completed.stdout)
+        stderr_path.write_bytes(completed.stderr)
+        assert completed.returncode == 0
+        assert completed.stderr == b""
+        cli_payload = json.loads(completed.stdout.decode("utf-8", errors="strict"))
+        assert cli_payload == python_payloads[case_name]
+        cli_payloads[case_name] = cli_payload
+        record = {
+            "entry": "CLI subprocess", "case": case_name, "argv": argv, "cwd": str(Path.cwd()),
+            "environment": {key: env.get(key) for key in selected_env_keys},
+            "duration_seconds": duration, "exit_code": completed.returncode,
+            "stdout": {"path": str(stdout_path), "bytes": len(completed.stdout), "sha256": hashlib.sha256(completed.stdout).hexdigest()},
+            "stderr": {"path": str(stderr_path), "bytes": len(completed.stderr), "sha256": hashlib.sha256(completed.stderr).hexdigest()},
+        }
+        (cli_dir / "command-result.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        cli_records.append(record)
+
+    mcp_dir = capture_root / "mcp"
+    mcp_dir.mkdir()
+    env = isolated_env(mcp_dir / "temp")
+    argv = [
+        sys.executable, "-B", "-m", "dft_workbench", "--home", str(dftw_home),
+        "--config", str(dftw_home / "config.toml"), "mcp", "serve",
+    ]
+    started = time.perf_counter()
+    process = subprocess.Popen(
+        argv, cwd=Path.cwd(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    sent_frames: list[bytes] = []
+    received_frames: list[bytes] = []
+    mcp_payloads: dict[str, dict] = {}
+    responded_ids: list[int] = []
+    stdout_tail = b""
+    stderr_raw = b""
+    mcp_return_code: int | None = None
+    mcp_exception: str | None = None
+    try:
+        initialize = (
+            json.dumps(
+                {
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": {"name": "f01-v5-raw-byte", "version": "1"},
+                    },
+                }
+            ) + "\n"
+        ).encode("utf-8")
+        sent_frames.append(initialize)
+        process.stdin.write(initialize)
+        process.stdin.flush()
+        initialize_response = process.stdout.readline()
+        assert initialize_response
+        received_frames.append(initialize_response)
+        assert json.loads(initialize_response)["id"] == 1
+
+        notification = (
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n"
+        ).encode("utf-8")
+        sent_frames.append(notification)
+        process.stdin.write(notification)
+        process.stdin.flush()
+
+        for request_id, (case_name, arguments) in enumerate(arguments_by_case.items(), start=2):
+            request = (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                        "params": {"name": "vasp_compare_calculations", "arguments": arguments},
+                    },
+                    ensure_ascii=False,
+                ) + "\n"
+            ).encode("utf-8")
+            sent_frames.append(request)
+            process.stdin.write(request)
+            process.stdin.flush()
+            response_line = process.stdout.readline()
+            assert response_line, f"MCP did not respond before stdin close for id {request_id}"
+            received_frames.append(response_line)
+            response = json.loads(response_line.decode("utf-8", errors="strict"))
+            assert response["id"] == request_id
+            tool_result = response["result"]
+            assert tool_result["isError"] is False
+            text_payload = json.loads(tool_result["content"][0]["text"])
+            assert tool_result["structuredContent"] == text_payload
+            assert text_payload == python_payloads[case_name]
+            mcp_payloads[case_name] = text_payload
+            responded_ids.append(request_id)
+    except Exception as exc:
+        # Preserve synthetic command evidence if the response-first probe fails.
+        mcp_exception = type(exc).__name__
+        raise
+    finally:
+        if process.stdin and not process.stdin.closed:
+            process.stdin.close()
+        try:
+            if process.stdout:
+                stdout_tail = process.stdout.read()
+            if process.stderr:
+                stderr_raw = process.stderr.read()
+            mcp_return_code = process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            if process.stdout:
+                stdout_tail += process.stdout.read()
+            if process.stderr:
+                stderr_raw += process.stderr.read()
+            mcp_return_code = process.wait(timeout=15)
+        if process.stdin:
+            process.stdin.close()
+        if process.stdout:
+            process.stdout.close()
+        if process.stderr:
+            process.stderr.close()
+        stdout_bytes = b"".join(received_frames) + stdout_tail
+        input_bytes = b"".join(sent_frames)
+        input_path, stdout_path, stderr_path = mcp_dir / "input.wire", mcp_dir / "stdout.wire", mcp_dir / "stderr.bin"
+        input_path.write_bytes(input_bytes)
+        stdout_path.write_bytes(stdout_bytes)
+        stderr_path.write_bytes(stderr_raw)
+        mcp_record = {
+            "entry": "response-first real MCP stdio wire; stdin stays open until all tools/call responses arrive",
+            "argv": argv, "cwd": str(Path.cwd()),
+            "environment": {key: env.get(key) for key in selected_env_keys},
+            "duration_seconds": time.perf_counter() - started,
+            "exit_code": mcp_return_code,
+            "request_ids": [1, *range(2, 2 + len(arguments_by_case))],
+            "request_ids_responded_before_stdin_close": [1, *responded_ids],
+            "stdin_closed_after_responses": len(responded_ids) == len(arguments_by_case),
+            "input_wire": {"path": str(input_path), "bytes": len(input_bytes), "sha256": hashlib.sha256(input_bytes).hexdigest()},
+            "stdout": {"path": str(stdout_path), "bytes": len(stdout_bytes), "sha256": hashlib.sha256(stdout_bytes).hexdigest()},
+            "stderr": {"path": str(stderr_path), "bytes": len(stderr_raw), "sha256": hashlib.sha256(stderr_raw).hexdigest()},
+            "stdout_tail_after_last_response": {"bytes": len(stdout_tail), "sha256": hashlib.sha256(stdout_tail).hexdigest()},
+            "exception_category": mcp_exception,
+        }
+        (mcp_dir / "command-result.json").write_text(
+            json.dumps(mcp_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    assert mcp_return_code == 0
+    assert stderr_raw == b""
+    assert stdout_tail == b""
+    assert len(responded_ids) == len(arguments_by_case)
+
+    for case_name, scenario in scenarios.items():
+        payload = python_payloads[case_name]
+        assert payload["status"] == scenario["status"]
+        assert payload["data"]["comparability"] == scenario["comparability"]
+        assert [point["encut_eV"] for point in payload["data"]["scan_points"]] == [400.0, 520.0]
+        for calculation in payload["data"]["calculations"]:
+            version = calculation["version_evidence"]
+            assert version["status"] == scenario["version_status"]
+            assert version["reported_versions"] == scenario["versions"]
+            assert version["unrecognized_marker_count"] == scenario["unrecognized"]
+        if scenario["version_status"] != "observed_supported":
+            assert not any(
+                check["status"] == "not_applicable" and check["code"].startswith("applicability.")
+                for check in payload["data"]["checks"]
+            )
+
+    result_bytes = json.dumps(
+        {"python": python_payloads, "cli": cli_payloads, "mcp": mcp_payloads}, ensure_ascii=False
+    ).encode("utf-8")
+    assert raw_canary not in result_bytes
+    assert private_path not in result_bytes
+    assert b"\xff" not in result_bytes
+    mcp_wire = (mcp_dir / "stdout.wire").read_bytes()
+    assert raw_canary not in mcp_wire
+    assert private_path not in mcp_wire
+
+    audit_path = dftw_home / "logs" / "workbench.jsonl"
+    audit_raw = audit_path.read_bytes()
+    audit_lines = [
+        json.loads(line)
+        for line in audit_raw.decode("utf-8", errors="strict").splitlines()
+        if line
+    ]
+    command_rows = [
+        row for row in audit_lines
+        if row.get("event") == "command" and row.get("command") == "vasp.compare_calculations"
+    ]
+    expected_calls = (
+        [{"entry": "Python Workbench.call", "case": case} for case in scenarios]
+        + [{"entry": "CLI subprocess", "case": case} for case in scenarios]
+        + [{"entry": "MCP tools/call", "case": case} for case in scenarios]
+    )
+    assert len(command_rows) == len(expected_calls)
+    event_ids = [row["event_id"] for row in command_rows]
+    assert all(event_ids) and len(event_ids) == len(set(event_ids))
+    assert audit_raw and raw_canary not in audit_raw and private_path not in audit_raw
+    audit_correlations = [
+        {**expected, "event_id": row["event_id"], "status": row["status"], "duration_ms": row["duration_ms"]}
+        for expected, row in zip(expected_calls, command_rows, strict=True)
+    ]
+    audit_copy = capture_root / "audit.jsonl"
+    audit_copy.write_bytes(audit_raw)
+
+    final_record = {
+        "scope_kind": "synthetic raw-byte version decoding across Python, CLI and response-first MCP",
+        "cwd": str(Path.cwd()),
+        "home": str(dftw_home),
+        "workspace": str(workspace),
+        "raw_inputs": raw_input_records,
+        "expectations": {
+            name: {key: value for key, value in scenario.items() if key not in {"marker", "body_suffix"}}
+            for name, scenario in scenarios.items()
+        },
+        "python_calls": python_records,
+        "cli_calls": cli_records,
+        "mcp_session": mcp_record,
+        "audit": {
+            "path": str(audit_copy), "bytes": len(audit_raw), "sha256": hashlib.sha256(audit_raw).hexdigest(),
+            "line_count": len(audit_lines), "comparison_call_count": len(command_rows),
+            "unique_event_ids": len(set(event_ids)), "per_call_event_ids": audit_correlations,
+        },
+        "response_parity": True,
+        "safety_assertions": {
+            "canary_and_synthetic_path_absent_from_results_wire_and_audit": True,
+            "undecodable_byte_absent_from_serialized_results": True,
+            "malformed_versions_unknown_and_no_version_not_applicable": True,
+            "fixtures_are_synthetic": True,
+        },
+        "data_boundary": "All OUTCAR files are synthetic bytes written by this test under pytest basetemp; no real VASP directory or backend is used.",
+    }
+    (capture_root / "entry-results.json").write_text(
+        json.dumps(final_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "calculation_paths", "expected_readable", "expected_failed"),
+    [
+        ("two-missing", ["missing-a", "missing-b"], 0, 2),
+        ("two-empty", ["empty-a", "empty-b"], 0, 2),
+        ("mixed-missing-empty", ["missing-a", "empty-a"], 0, 2),
+        ("one-readable", ["calc-readable", "missing-a"], 1, 1),
+    ],
+)
+def test_compare_zero_or_one_readable_inputs_match_python_cli_and_actual_mcp(
+    dftw_home: Path,
+    tmp_path: Path,
+    case: str,
+    calculation_paths: list[str],
+    expected_readable: int,
+    expected_failed: int,
+) -> None:
+    root = tmp_path / "synthetic-workspace"
+    root.mkdir()
+    for name in ("empty-a", "empty-b"):
+        (root / name).mkdir()
+    if expected_readable:
+        _comparison_fixture(root, "calc-readable", encut=400, energy=-10.0)
+    WorkspaceRegistry(Config.load(home=dftw_home)).add(
+        name=f"empty-project-{case}", path=root, workspace_id="project"
+    )
+    arguments = {
+        "workspace_id": "project",
+        "calculation_paths": calculation_paths,
+        "purpose": "encut_convergence",
+    }
+
+    python_payload = Workbench.from_config(home=dftw_home).call(
+        "vasp.compare_calculations", **arguments
+    ).to_jsonable()
+    (tmp_path / "python-result.json").write_text(
+        json.dumps(python_payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    cli_temp = tmp_path / "cli-temp"
+    cli_temp.mkdir()
+    env = os.environ.copy()
+    env.update(
+        {
+            "DFTW_HOME": str(dftw_home),
+            "DFTW_CONFIG": "",
+            "TEMP": str(cli_temp),
+            "TMP": str(cli_temp),
+        }
+    )
+    argv = [
+        sys.executable,
+        "-m",
+        "dft_workbench",
+        "--home",
+        str(dftw_home),
+        "--json",
+        "call",
+        "vasp.compare_calculations",
+        "--params",
+        json.dumps(arguments),
+    ]
+    cli = subprocess.run(argv, capture_output=True, env=env, timeout=60, check=False)
+    cli_stdout_path = tmp_path / "cli-stdout.bin"
+    cli_stderr_path = tmp_path / "cli-stderr.bin"
+    cli_stdout_path.write_bytes(cli.stdout)
+    cli_stderr_path.write_bytes(cli.stderr)
+    assert cli.returncode == 0, cli.stderr.decode("utf-8", errors="replace")
+    cli_payload = json.loads(cli.stdout.decode("utf-8"))
+    (tmp_path / "cli-command-result.json").write_text(
+        json.dumps(
+            {
+                "argv": argv,
+                "cwd": str(Path.cwd()),
+                "environment": {key: env[key] for key in ("DFTW_HOME", "DFTW_CONFIG", "TEMP", "TMP")},
+                "exit_code": cli.returncode,
+                "stdout": {
+                    "path": str(cli_stdout_path),
+                    "bytes": len(cli.stdout),
+                    "sha256": hashlib.sha256(cli.stdout).hexdigest(),
+                },
+                "stderr": {
+                    "path": str(cli_stderr_path),
+                    "bytes": len(cli.stderr),
+                    "sha256": hashlib.sha256(cli.stderr).hexdigest(),
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    mcp_result = _mcp_tool_payload_with_capture(
+        dftw_home,
+        "vasp_compare_calculations",
+        arguments,
+        tmp_path / "mcp-capture",
+    )
+    assert mcp_result["isError"] is False
+    mcp_payload = json.loads(mcp_result["content"][0]["text"])
+    assert python_payload == cli_payload == mcp_payload
+    assert python_payload["status"] == "partial"
+    assert python_payload["data"]["comparability"] == "unknown"
+    assert python_payload["data"]["coverage"] == {
+        "requested_count": 2,
+        "readable_count": expected_readable,
+        "failed_count": expected_failed,
+        "all_inputs_read": False,
+        "analysis_scope": "readable_subset_only",
+    }
+    rows = python_payload["data"]["calculations"]
+    assert [item["requested_index"] for item in rows] == [1, 2]
+    assert sum(item["read_status"] == "read" for item in rows) == expected_readable
+    assert sum(item["read_status"] == "failed" for item in rows) == expected_failed
+    assert len(python_payload["data"]["failed_inputs"]) == expected_failed
+    assert all(item["error_code"] for item in python_payload["data"]["failed_inputs"])
+    failed_indices = {item["requested_index"] for item in python_payload["data"]["failed_inputs"]}
+    points = python_payload["data"]["scan_points"]
+    assert [item["requested_index"] for item in points] == [1, 2]
+    assert all(
+        point["encut_eV"] is None
+        and point["encut_available"] is False
+        and point["encut_source"] is None
+        for point in points
+        if point["requested_index"] in failed_indices
+    )
+
+
+def test_three_entry_public_ranking_retains_blocker_and_identity_unknown(
+    dftw_home: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "synthetic-ranking"
+    root.mkdir()
+    for name, encut, energy in (
+        ("calc-400", 400, -10.0),
+        ("calc-460", 460, -10.05),
+        ("calc-520", 520, -10.1),
+    ):
+        _comparison_fixture(root, name, encut=encut, energy=energy)
+    WorkspaceRegistry(Config.load(home=dftw_home)).add(
+        name="ranking-project", path=root, workspace_id="project"
+    )
+    arguments = {
+        "workspace_id": "project",
+        "calculation_paths": ["calc-400", "calc-460", "calc-520"],
+        "purpose": "energy_ranking",
+    }
+    python_payload = Workbench.from_config(home=dftw_home).call(
+        "vasp.compare_calculations", **arguments
+    ).to_jsonable()
+    cli_temp = tmp_path / "cli-temp"
+    cli_temp.mkdir()
+    env = os.environ.copy()
+    env.update(
+        {
+            "DFTW_HOME": str(dftw_home),
+            "DFTW_CONFIG": "",
+            "TEMP": str(cli_temp),
+            "TMP": str(cli_temp),
+        }
+    )
+    argv = [
+        sys.executable,
+        "-m",
+        "dft_workbench",
+        "--home",
+        str(dftw_home),
+        "--json",
+        "call",
+        "vasp.compare_calculations",
+        "--params",
+        json.dumps(arguments),
+    ]
+    cli = subprocess.run(argv, capture_output=True, env=env, timeout=60, check=False)
+    cli_stdout_path = tmp_path / "cli-stdout.bin"
+    cli_stderr_path = tmp_path / "cli-stderr.bin"
+    cli_stdout_path.write_bytes(cli.stdout)
+    cli_stderr_path.write_bytes(cli.stderr)
+    assert cli.returncode == 0, cli.stderr.decode("utf-8", errors="replace")
+    cli_payload = json.loads(cli.stdout.decode("utf-8"))
+    (tmp_path / "cli-command-result.json").write_text(
+        json.dumps(
+            {
+                "argv": argv,
+                "cwd": str(Path.cwd()),
+                "environment": {key: env[key] for key in ("DFTW_HOME", "DFTW_CONFIG", "TEMP", "TMP")},
+                "exit_code": cli.returncode,
+                "stdout": {
+                    "path": str(cli_stdout_path),
+                    "bytes": len(cli.stdout),
+                    "sha256": hashlib.sha256(cli.stdout).hexdigest(),
+                },
+                "stderr": {
+                    "path": str(cli_stderr_path),
+                    "bytes": len(cli.stderr),
+                    "sha256": hashlib.sha256(cli.stderr).hexdigest(),
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    mcp_result = _mcp_tool_payload_with_capture(
+        dftw_home,
+        "vasp_compare_calculations",
+        arguments,
+        tmp_path / "mcp-capture",
+    )
+    assert mcp_result["isError"] is False
+    mcp_payload = json.loads(mcp_result["content"][0]["text"])
+    assert python_payload == cli_payload == mcp_payload
+    data = python_payload["data"]
+    assert python_payload["status"] == "partial"
+    assert data["comparability"] == "not_comparable"
+    assert any(item["code"] == "parameter.ENCUT" for item in data["conflicts"])
+    assert any(item["code"] == "potential.execution_identity" for item in data["unknowns"])
+    assert data["coverage"] == {
+        "requested_count": 3,
+        "readable_count": 3,
+        "failed_count": 0,
+        "all_inputs_read": True,
+        "analysis_scope": "full_request",
+    }
+    assert [item["requested_index"] for item in data["calculations"]] == [1, 2, 3]

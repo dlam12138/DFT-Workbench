@@ -1,0 +1,88 @@
+schema_version = "1.0"
+
+[tools."knowledge.search"]
+title = "Search the local research corpus"
+description = "Retrieve bounded, cited passages from the maintained local corpus. Returns immutable chunk ids with source, revision, version applicability and warnings. No network access, no arbitrary query language."
+read_only = true
+required = ["query"]
+
+[tools."knowledge.search".parameters.query]
+type = "string"
+description = "Natural-language question or parameter name; at most 512 characters and 64 query terms."
+min_length = 1
+max_length = 512
+
+[tools."knowledge.search".parameters.collection_id]
+type = "string"
+description = "Corpus collection declared in the local catalog."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+max_length = 64
+
+[tools."knowledge.search".parameters.target_version]
+type = "string"
+description = "VASP version the answer must apply to, e.g. 6.5 or 6.5.0. Unknown-version sources are returned but flagged."
+pattern = "^[0-9][0-9A-Za-z.+-]{0,31}$"
+max_length = 32
+
+[tools."knowledge.search".parameters.topic]
+type = "string"
+description = "Controlled topic filter."
+enum = ["relaxation", "scf", "convergence", "dos", "bands", "troubleshooting"]
+
+[tools."knowledge.search".parameters.source_type]
+type = "string"
+description = "Controlled source-type filter."
+enum = [
+  "official_manual",
+  "official_tutorial",
+  "official_forum",
+  "software_docs",
+  "method_paper",
+  "local_training",
+  "local_script",
+  "verified_case",
+  "knowledge_card",
+]
+
+[tools."knowledge.search".parameters.limit]
+type = "integer"
+description = "Maximum number of hits."
+minimum = 1
+maximum = 20
+default = 5
+
+[tools."knowledge.search".parameters.cursor]
+type = "string"
+description = "Opaque pagination cursor returned by a previous search over the same generation."
+max_length = 512
+
+[tools."knowledge.read"]
+title = "Read one cited passage"
+description = "Read a bounded excerpt of one immutable chunk returned by knowledge.search, with full citation and revision identity. Does not accept file paths."
+read_only = true
+required = ["collection_id", "chunk_id"]
+
+[tools."knowledge.read".parameters.collection_id]
+type = "string"
+description = "Collection that owns the chunk."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+max_length = 64
+
+[tools."knowledge.read".parameters.chunk_id]
+type = "string"
+description = "Immutable chunk id returned by knowledge.search."
+pattern = "^ck_[0-9a-f]{24}$"
+
+[tools."knowledge.read".parameters.offset]
+type = "integer"
+description = "Character offset inside the chunk."
+minimum = 0
+maximum = 1000000
+default = 0
+
+[tools."knowledge.read".parameters.max_chars]
+type = "integer"
+description = "Maximum characters to return."
+minimum = 100
+maximum = 16000
+default = 6000

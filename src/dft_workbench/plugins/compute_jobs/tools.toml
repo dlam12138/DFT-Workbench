@@ -1,0 +1,85 @@
+schema_version = "1.0"
+
+[tools."compute_jobs.profiles"]
+title = "List compute profiles"
+description = "List trusted-local compute profile IDs, their registered input-set aliases, and resource limits. Host names, user names, key paths, and server paths are never returned."
+read_only = true
+required = []
+
+[tools."compute_jobs.profiles".parameters]
+
+[tools."compute_jobs.prepare"]
+title = "Prepare an offline Slurm plan"
+description = "Generate a fixed Slurm run.sh and plan.json under security.output_root/compute_jobs/plans for one registered profile and input-set alias. Select the fixed basic or DOS result set. This is fully offline: it never contacts the cluster and never submits."
+read_only = false
+required = ["profile_id", "input_set_id", "memory_mib_per_node", "walltime_min"]
+
+[tools."compute_jobs.prepare".parameters]
+
+[tools."compute_jobs.prepare".parameters.profile_id]
+type = "string"
+description = "Registered compute profile ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."compute_jobs.prepare".parameters.input_set_id]
+type = "string"
+description = "Registered server-prepared input-set alias."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."compute_jobs.prepare".parameters.memory_mib_per_node]
+type = "integer"
+description = "Memory in MiB per node; validated against the profile limit."
+minimum = 1
+maximum = 4194304
+
+[tools."compute_jobs.prepare".parameters.walltime_min]
+type = "integer"
+description = "Walltime in minutes; validated against the profile limit."
+minimum = 1
+maximum = 525600
+
+[tools."compute_jobs.prepare".parameters.nodes]
+type = "integer"
+description = "Number of nodes."
+minimum = 1
+maximum = 64
+default = 1
+
+[tools."compute_jobs.prepare".parameters.mpi_ranks]
+type = "integer"
+description = "Total MPI ranks for srun; must be at least the node count."
+minimum = 1
+maximum = 4096
+default = 1
+
+[tools."compute_jobs.prepare".parameters.threads_per_rank]
+type = "integer"
+description = "CPU threads per MPI rank, also exported as OMP_NUM_THREADS."
+minimum = 1
+maximum = 256
+default = 1
+
+[tools."compute_jobs.prepare".parameters.result_set]
+type = "string"
+description = "Fixed result set to fetch after a terminal run: basic files, or basic files followed by DOSCAR."
+enum = ["basic", "dos"]
+default = "basic"
+
+[tools."compute_jobs.status"]
+title = "Read local compute job status"
+description = "Read the local plan and ledger observation for one run_id without contacting the cluster. Result summaries contain relative paths and file hashes only."
+read_only = true
+required = ["run_id"]
+
+[tools."compute_jobs.status".parameters]
+
+[tools."compute_jobs.status".parameters.run_id]
+type = "string"
+description = "Run ID returned by compute_jobs.prepare."
+pattern = "^[0-9a-f]{32}$"
+min_length = 32
+max_length = 32

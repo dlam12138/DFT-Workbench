@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "knowledge"
+version = "0.1.0"
+api_version = "1"
+kind = "integration"
+description = "Local cited research corpus: immutable revisions, FTS5 retrieval, bounded read."
+entrypoint = "dft_workbench.plugins.knowledge.plugin:register"
+depends = []
+optional_dependencies = ["pypdf", "pymupdf"]
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = true
+network = true

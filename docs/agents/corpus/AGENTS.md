@@ -1,0 +1,22 @@
+# Knowledge corpus 维护指令
+
+由[根指令](../../../AGENTS.md)指定用于仓库 `knowledge/` 的受控资料，不代表授权维护生产语料。先读 [KNOWLEDGE](../../KNOWLEDGE.md)、[OCR_BACKEND](../../../knowledge/OCR_BACKEND.md)、[DELIVERY](../../DELIVERY.md) 和 ADR 0006/0009。
+
+## 文件与使用者
+
+- `catalog/starter.toml` 登记六张入门知识卡，正文在 `topics/`。`catalog/vocabulary.toml` 参与索引和查询。
+- 额外来源、案例和评测题由本地维护者配置，并按来源权限使用。
+- `catalog/ocr-model.json` 与 `scripts/` 是可选 OCR 身份/安装核验资料，模型与安装 site 不进仓库。
+- 使用者是 knowledge 插件和 starter。starter 的八项源资源在 `starter.py` 与 pyproject 映射/构建白名单中交叉验证。
+
+## 资料规则与风险
+
+- 新来源核对 schema、集合、source_type、access、redistribution、版本证据、reviewed_at 与 ingest。登记 link_only 不等于已抓取或已索引；不把未知版本写成已验证。
+- 卡片写清依据、前置条件、失败分支、验证方式；官方说明、本地约定和单一案例分开。不要从 OCR 公式/数字或 GaAs 经验创造通用参数。
+- URL 登记不自动授权网络抓取；本次文档任务不 fetch/rebuild/tombstone/unlock 生产库，也不联系历史任务书中的会话。变更 catalog 会即时影响访问守卫，撤回/恢复须先确认维护范围。
+- 标注 expect 是替代支持文档集，主指标为 Hit@5；不能把它改称标准 Recall，不能为凑分修改无答案/冲突集。人工标注与合成容量数据分开。
+- 源代码和目录按常规审查；知识卡正文与外部材料须核实来源和再分发条件。快照、提取正文、索引、OCR 页面、第三方/私有材料留在忽略的 output。可构建不等于已获公开再分发许可。
+
+## 验证与同步
+
+卡片/目录变更先用隔离 catalog/home 验证，不向生产索引写入。执行适用的 `tests/test_knowledge.py`；starter 六卡/词表或映射变更加 `tests/test_starter.py tests/test_delivery.py`，保留 known/unknown 适用性。OCR 安装/校验步骤只在维护任务明确需要时执行。同步 KNOWLEDGE、OCR_BACKEND、相关 Skill 和实际证据；历史质量数字不刷新成当前快照。

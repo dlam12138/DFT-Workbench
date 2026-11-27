@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "compute_jobs"
+version = "0.1.0"
+api_version = "1"
+kind = "integration"
+description = "Offline Slurm job planning plus local ledger status. Approval, SSH submission, sync, and result fetch remain trusted local CLI operations."
+entrypoint = "dft_workbench.plugins.compute_jobs.plugin:register"
+depends = []
+optional_dependencies = []
+
+[permissions]
+workspace_read = false
+workspace_write = false
+output_write = true
+network = false

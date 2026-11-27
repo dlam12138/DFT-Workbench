@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sumo 科学绘图与分析"
+  short_description: "通过 DFT Workbench 选择能带、DOS、声子、光学、有效质量或 k 路径操作"
+  default_prompt: "用 $vasp-sumo-plots 根据真实文件选择 Sumo 操作，并核对参考能量、数值回读和证据范围。"

@@ -1,0 +1,16 @@
+schema_version = "1.0"
+
+[tools."core.echo"]
+title = "Interface parity check"
+description = "Return a short text payload. This Phase 0 diagnostic proves that CLI, Python API, and MCP use the same command registry."
+read_only = true
+required = []
+
+[tools."core.echo".parameters]
+
+[tools."core.echo".parameters.message]
+type = "string"
+description = "Optional text to echo back."
+min_length = 1
+max_length = 500
+default = "pong"

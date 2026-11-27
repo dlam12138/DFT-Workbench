@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-sumo/
+.sumo-bootstrap/
+.tmp-sumo/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local runtime data
+.dftw/
+.dsh/
+.lody/
+.env
+.credentials.yaml
+*.log
+.validation/
+output/
+
+# Local test harness data (kept, never auto-cleaned)
+.test-tmp/
+.tmp-doctor/
+.tmp-pip/
+.tmp-pytest*/
+.tmp-ruff/
+.ocr-site/
+.tmp-ocr/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

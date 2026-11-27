@@ -1,0 +1,374 @@
+schema_version = "1.0"
+
+[tools."electronic_structure.dos"]
+title = "Analyze VASP DOS or PDOS"
+description = "Return bounded total DOS or selected DOSCAR site spectra. Source files are read through vasp.read_doscar and are never modified."
+read_only = true
+required = ["workspace_id"]
+
+[tools."electronic_structure.dos".parameters]
+
+[tools."electronic_structure.dos".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."electronic_structure.dos".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."electronic_structure.dos".parameters.kind]
+type = "string"
+description = "dos returns total DOS; pdos returns selected site projections."
+enum = ["dos", "pdos"]
+default = "dos"
+
+[tools."electronic_structure.dos".parameters.energy_reference]
+type = "string"
+description = "Energy zero. scf_fermi requires a compatible static SCF calculation path."
+enum = ["file", "calculation_fermi", "scf_fermi"]
+default = "calculation_fermi"
+
+[tools."electronic_structure.dos".parameters.scf_path]
+type = "string"
+description = "SCF calculation directory used only with scf_fermi."
+min_length = 1
+max_length = 512
+nullable = true
+
+[tools."electronic_structure.dos".parameters.spin]
+type = "string"
+description = "channels preserves source channels; sum adds collinear channels."
+enum = ["channels", "up", "down", "sum"]
+default = "channels"
+
+[tools."electronic_structure.dos".parameters.e_min]
+type = "number"
+description = "Optional lower bound in the selected energy reference."
+nullable = true
+
+[tools."electronic_structure.dos".parameters.e_max]
+type = "number"
+description = "Optional upper bound in the selected energy reference."
+nullable = true
+
+[tools."electronic_structure.dos".parameters.elements]
+type = "array"
+description = "PDOS element selector; intersects atom_indices when both are supplied."
+items = { type = "string", min_length = 1, max_length = 2 }
+max_items = 16
+nullable = true
+
+[tools."electronic_structure.dos".parameters.atom_indices]
+type = "array"
+description = "One-based PDOS site indices; intersects elements when both are supplied."
+items = { type = "integer", minimum = 1, maximum = 4096 }
+max_items = 128
+nullable = true
+
+[tools."electronic_structure.dos".parameters.orbitals]
+type = "array"
+description = "PDOS orbital selectors, including parent s/p/d channels and supported lm components."
+items = { type = "string", enum = ["s", "p", "d", "px", "py", "pz", "dxy", "dyz", "dz2", "dxz", "dx2-y2", "x2-y2"] }
+max_items = 16
+nullable = true
+
+[tools."electronic_structure.dos".parameters.group_by]
+type = "string"
+description = "PDOS aggregation grouping."
+enum = ["selection", "element", "atom", "orbital"]
+default = "selection"
+
+[tools."electronic_structure.dos".parameters.offset]
+type = "integer"
+description = "Zero-based output row offset."
+minimum = 0
+maximum = 200000
+default = 0
+
+[tools."electronic_structure.dos".parameters.limit]
+type = "integer"
+description = "Maximum complete output rows in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."electronic_structure.dos".parameters.expected_id]
+type = "string"
+description = "Expected analysis dataset ID for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."electronic_structure.dos".parameters.dataset_id]
+type = "string"
+description = "Alias for expected_id when continuing a dataset page."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."electronic_structure.bands"]
+title = "Analyze VASP band structure"
+description = "Read EIGENVAL states, validate reciprocal line-mode KPOINTS order, and optionally align PROCAR projections."
+read_only = true
+required = ["workspace_id"]
+
+[tools."electronic_structure.bands".parameters]
+
+[tools."electronic_structure.bands".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."electronic_structure.bands".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."electronic_structure.bands".parameters.energy_reference]
+type = "string"
+description = "Energy zero. scf_fermi requires a compatible static SCF calculation path."
+enum = ["file", "calculation_fermi", "scf_fermi"]
+default = "calculation_fermi"
+
+[tools."electronic_structure.bands".parameters.scf_path]
+type = "string"
+description = "SCF calculation directory used only with scf_fermi."
+min_length = 1
+max_length = 512
+nullable = true
+
+[tools."electronic_structure.bands".parameters.spin]
+type = "string"
+description = "channels preserves spin channels; sum is not defined for bands."
+enum = ["channels", "up", "down"]
+default = "channels"
+
+[tools."electronic_structure.bands".parameters.with_projections]
+type = "boolean"
+description = "Read and align PROCAR only when explicitly requested."
+default = false
+
+[tools."electronic_structure.bands".parameters.k_first]
+type = "integer"
+description = "Optional first one-based k index in a closed range."
+minimum = 1
+maximum = 50000
+nullable = true
+
+[tools."electronic_structure.bands".parameters.k_last]
+type = "integer"
+description = "Optional last one-based k index in a closed range."
+minimum = 1
+maximum = 50000
+nullable = true
+
+[tools."electronic_structure.bands".parameters.band_first]
+type = "integer"
+description = "Optional first one-based band index in a closed range."
+minimum = 1
+maximum = 8192
+nullable = true
+
+[tools."electronic_structure.bands".parameters.band_last]
+type = "integer"
+description = "Optional last one-based band index in a closed range."
+minimum = 1
+maximum = 8192
+nullable = true
+
+[tools."electronic_structure.bands".parameters.elements]
+type = "array"
+description = "Projection element selector; intersects atom_indices."
+items = { type = "string", min_length = 1, max_length = 2 }
+max_items = 16
+nullable = true
+
+[tools."electronic_structure.bands".parameters.atom_indices]
+type = "array"
+description = "One-based PROCAR ion indices; intersects elements."
+items = { type = "integer", minimum = 1, maximum = 4096 }
+max_items = 128
+nullable = true
+
+[tools."electronic_structure.bands".parameters.orbitals]
+type = "array"
+description = "PROCAR orbital selectors, including supported parent and lm channels."
+items = { type = "string", enum = ["s", "p", "d", "px", "py", "pz", "dxy", "dyz", "dz2", "dxz", "dx2-y2", "x2-y2"] }
+max_items = 16
+nullable = true
+
+[tools."electronic_structure.bands".parameters.offset]
+type = "integer"
+description = "Zero-based output row offset."
+minimum = 0
+maximum = 200000
+default = 0
+
+[tools."electronic_structure.bands".parameters.limit]
+type = "integer"
+description = "Maximum complete output rows in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."electronic_structure.bands".parameters.expected_id]
+type = "string"
+description = "Expected analysis dataset ID for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."electronic_structure.bands".parameters.dataset_id]
+type = "string"
+description = "Alias for expected_id when continuing a dataset page."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."electronic_structure.band_gap"]
+title = "Analyze sampled-path band edges"
+description = "Classify occupied and empty states along the complete sampled line path using majority_v1."
+read_only = true
+required = ["workspace_id"]
+
+[tools."electronic_structure.band_gap".parameters]
+
+[tools."electronic_structure.band_gap".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."electronic_structure.band_gap".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."electronic_structure.band_gap".parameters.energy_reference]
+type = "string"
+description = "Energy zero for reported edge energies."
+enum = ["file", "calculation_fermi", "scf_fermi"]
+default = "calculation_fermi"
+
+[tools."electronic_structure.band_gap".parameters.scf_path]
+type = "string"
+description = "SCF calculation directory used only with scf_fermi."
+min_length = 1
+max_length = 512
+nullable = true
+
+[tools."electronic_structure.band_gap".parameters.occupation_policy]
+type = "string"
+description = "Fixed occupancy classification policy."
+enum = ["majority_v1"]
+default = "majority_v1"
+
+[tools."electronic_structure.d_band_center"]
+title = "Calculate a VASP d-band center"
+description = "Integrate selected DOSCAR d-projected spectra over an explicit closed energy window."
+read_only = true
+required = ["workspace_id", "e_min", "e_max"]
+
+[tools."electronic_structure.d_band_center".parameters]
+
+[tools."electronic_structure.d_band_center".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."electronic_structure.d_band_center".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."electronic_structure.d_band_center".parameters.e_min]
+type = "number"
+description = "Finite lower integration bound in the selected energy reference."
+
+[tools."electronic_structure.d_band_center".parameters.e_max]
+type = "number"
+description = "Finite upper integration bound in the selected energy reference."
+
+[tools."electronic_structure.d_band_center".parameters.energy_reference]
+type = "string"
+description = "Energy zero. scf_fermi requires a compatible static SCF calculation path."
+enum = ["file", "calculation_fermi", "scf_fermi"]
+default = "calculation_fermi"
+
+[tools."electronic_structure.d_band_center".parameters.scf_path]
+type = "string"
+description = "SCF calculation directory used only with scf_fermi."
+min_length = 1
+max_length = 512
+nullable = true
+
+[tools."electronic_structure.d_band_center".parameters.elements]
+type = "array"
+description = "Element selector; intersects atom_indices."
+items = { type = "string", min_length = 1, max_length = 2 }
+max_items = 16
+nullable = true
+
+[tools."electronic_structure.d_band_center".parameters.atom_indices]
+type = "array"
+description = "One-based DOSCAR site indices; intersects elements."
+items = { type = "integer", minimum = 1, maximum = 4096 }
+max_items = 128
+nullable = true
+
+[tools."electronic_structure.d_band_center".parameters.spin]
+type = "string"
+description = "channels preserves spin channels; sum adds their spectra."
+enum = ["channels", "up", "down", "sum"]
+default = "channels"
+
+[tools."electronic_structure.d_band_center".parameters.group_by]
+type = "string"
+description = "Summary grouping for the selected site set."
+enum = ["selection", "element", "atom"]
+default = "selection"
+
+[tools."electronic_structure.d_band_center".parameters.offset]
+type = "integer"
+description = "Zero-based output row offset."
+minimum = 0
+maximum = 128
+default = 0
+
+[tools."electronic_structure.d_band_center".parameters.limit]
+type = "integer"
+description = "Maximum complete summary rows in this page."
+minimum = 1
+maximum = 128
+default = 64
+
+[tools."electronic_structure.d_band_center".parameters.expected_id]
+type = "string"
+description = "Expected analysis dataset ID for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."electronic_structure.d_band_center".parameters.dataset_id]
+type = "string"
+description = "Alias for expected_id when continuing a dataset page."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

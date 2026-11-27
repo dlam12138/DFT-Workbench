@@ -1,0 +1,14 @@
+schema_version = "1.0"
+name = "vasp"
+version = "0.1.0"
+api_version = "1"
+kind = "engine"
+description = "VASP engine adapter with P0 readers and bounded native DOSCAR, EIGENVAL, PROCAR, and electronic-context reads."
+entrypoint = "dft_workbench.plugins.vasp.plugin:register"
+depends = []
+optional_dependencies = ["pymatgen"]
+
+[permissions]
+workspace_read = true
+workspace_write = false
+network = false

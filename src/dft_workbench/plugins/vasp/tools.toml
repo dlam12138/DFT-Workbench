@@ -1,0 +1,357 @@
+schema_version = "1.0"
+
+[tools."vasp.plugin_info"]
+title = "VASP plugin status"
+description = "Return VASP plugin metadata and the P0 file readers currently implemented."
+read_only = true
+required = []
+
+[tools."vasp.plugin_info".parameters]
+
+[tools."vasp.scan_workspace"]
+title = "Scan workspace for VASP calculations"
+description = "Scan a registered workspace for directories containing VASP P0 files. This reads names and sizes only, never file bodies."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.scan_workspace".parameters]
+
+[tools."vasp.scan_workspace".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.scan_workspace".parameters.relative_path]
+type = "string"
+description = "Directory relative to the workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 256
+default = "."
+
+[tools."vasp.scan_workspace".parameters.max_depth]
+type = "integer"
+description = "Optional scan depth override."
+minimum = 0
+maximum = 32
+nullable = true
+
+[tools."vasp.inspect_calculation"]
+title = "Inspect one VASP calculation"
+description = "Read OUTCAR, OSZICAR, vasprun.xml, INCAR, KPOINTS, POSCAR, and CONTCAR. Raw files are never modified."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.inspect_calculation".parameters]
+
+[tools."vasp.inspect_calculation".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.inspect_calculation".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.check_convergence"]
+title = "Check VASP convergence evidence"
+description = "Report electronic convergence, ionic convergence, and normal completion separately, with the evidence used."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.check_convergence".parameters]
+
+[tools."vasp.check_convergence".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.check_convergence".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.extract_series"]
+title = "Extract a VASP series"
+description = "Extract an ionic-energy, SCF-energy, or force-summary series from a VASP calculation."
+read_only = true
+required = ["workspace_id", "series_name"]
+
+[tools."vasp.extract_series".parameters]
+
+[tools."vasp.extract_series".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.extract_series".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.extract_series".parameters.series_name]
+type = "string"
+description = "Series to extract."
+enum = ["ionic_energy", "scf_energy", "force_summary"]
+
+[tools."vasp.compare_calculations"]
+title = "Compare VASP calculations"
+description = "Compare VASP calculations under a declared research purpose; reports evidence and limits without ranking energies."
+read_only = true
+required = ["workspace_id", "calculation_paths"]
+
+[tools."vasp.compare_calculations".parameters]
+
+[tools."vasp.compare_calculations".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.compare_calculations".parameters.calculation_paths]
+type = "array"
+description = "Two or more calculation directories relative to the workspace root."
+min_items = 2
+max_items = 20
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."vasp.compare_calculations".parameters.purpose]
+type = "string"
+description = "Research purpose used for conservative comparison policy."
+enum = ["settings_audit", "encut_convergence", "lattice_scan", "energy_ranking"]
+default = "settings_audit"
+
+[tools."vasp.compare_calculations".parameters.energy_quantity]
+type = "string"
+description = "Exact energy definition; missing values remain unknown and do not fall back."
+enum = ["free_energy_TOTEN_eV", "energy_without_entropy_eV", "energy_sigma_to_zero_eV"]
+default = "free_energy_TOTEN_eV"
+
+[tools."vasp.compare_calculations".parameters.scan_protocol]
+type = "string"
+description = "Fixed lattice scan protocol; no relaxation or input modification is performed."
+enum = ["uniform_fixed_fractional"]
+default = "uniform_fixed_fractional"
+
+[tools."vasp.read_electronic_context"]
+title = "Read VASP electronic calculation context"
+description = "Read bounded VASP parameters, structure sites, k-path endpoints, convergence evidence, and XML/OUTCAR Fermi observations. Never reads or hashes POTCAR."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_electronic_context".parameters]
+
+[tools."vasp.read_electronic_context".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_electronic_context".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_electronic_context".parameters.view]
+type = "string"
+description = "summary returns scalar evidence; sites and kpath return bounded pages."
+enum = ["summary", "sites", "kpath"]
+default = "summary"
+
+[tools."vasp.read_electronic_context".parameters.offset]
+type = "integer"
+description = "Zero-based row offset for sites or kpath."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_electronic_context".parameters.limit]
+type = "integer"
+description = "Maximum whole rows requested for a page; the response budget may shorten it."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_electronic_context".parameters.expected_id]
+type = "string"
+description = "Dataset ID returned by the preceding page; required for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."vasp.read_doscar"]
+title = "Read VASP DOSCAR"
+description = "Read DOSCAR summary, total DOS, or one ion's site-projected DOS. DOSCAR site values are states/eV; POTCAR is never read or hashed."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_doscar".parameters]
+
+[tools."vasp.read_doscar".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_doscar".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_doscar".parameters.view]
+type = "string"
+description = "summary returns dimensions; total and site return bounded rows."
+enum = ["summary", "total", "site"]
+default = "summary"
+
+[tools."vasp.read_doscar".parameters.site_index]
+type = "integer"
+description = "One-based ion index, required only when view=site."
+minimum = 1
+maximum = 4096
+
+[tools."vasp.read_doscar".parameters.offset]
+type = "integer"
+description = "Zero-based row offset for total or site views."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_doscar".parameters.limit]
+type = "integer"
+description = "Maximum whole rows requested for a page; the response budget may shorten it."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_doscar".parameters.expected_id]
+type = "string"
+description = "Dataset ID returned by the preceding page; required for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."vasp.read_eigenval"]
+title = "Read VASP EIGENVAL"
+description = "Read EIGENVAL dimensions or bounded k-point, band, spin, energy, and raw occupation records."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_eigenval".parameters]
+
+[tools."vasp.read_eigenval".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_eigenval".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_eigenval".parameters.view]
+type = "string"
+description = "summary returns dimensions; states returns bounded band-state rows."
+enum = ["summary", "states"]
+default = "summary"
+
+[tools."vasp.read_eigenval".parameters.offset]
+type = "integer"
+description = "Zero-based row offset for states."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_eigenval".parameters.limit]
+type = "integer"
+description = "Maximum whole rows requested for a page; the response budget may shorten it."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_eigenval".parameters.expected_id]
+type = "string"
+description = "Dataset ID returned by the preceding page; required for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."vasp.read_procar"]
+title = "Read VASP PROCAR weights"
+description = "Read PROCAR dimensions or bounded dimensionless ion and block-total projection weights."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_procar".parameters]
+
+[tools."vasp.read_procar".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_procar".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_procar".parameters.view]
+type = "string"
+description = "summary returns dimensions; weights returns bounded ion/block-total rows."
+enum = ["summary", "weights"]
+default = "summary"
+
+[tools."vasp.read_procar".parameters.site_index]
+type = "integer"
+description = "Optional one-based ion filter for weights rows. Block-total records remain included."
+minimum = 1
+maximum = 4096
+
+[tools."vasp.read_procar".parameters.offset]
+type = "integer"
+description = "Zero-based row offset for weights."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_procar".parameters.limit]
+type = "integer"
+description = "Maximum whole rows requested for a page; the response budget may shorten it."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_procar".parameters.expected_id]
+type = "string"
+description = "Dataset ID returned by the preceding page; required for continuation pages."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

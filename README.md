@@ -1,0 +1,333 @@
+<div align="center">
+
+<h1>DFT Workbench</h1>
+
+<p>A local, plugin-based, agent-agnostic workbench for computational materials science.<br>
+First engine: VASP.</p>
+
+<p>
+<img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
+<img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
+<img alt="VASP Target: 6.5.0" src="https://img.shields.io/badge/VASP%20Target-6.5.0-2E8B57">
+<img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
+<img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
+</p>
+
+<p><strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a></p>
+
+<p>
+<a href="#features">Features</a> ·
+<a href="#architecture-overview">Architecture</a> ·
+<a href="#quick-start">Quick Start</a> ·
+<a href="#built-in-plugins">Plugins &amp; Tools</a> ·
+<a href="#integrated-projects">Integrated Projects &amp; References</a> ·
+<a href="#slurm-jobs">Slurm Jobs</a> ·
+<a href="#documentation">Documentation</a> ·
+<a href="#validation-scope">Validation Scope</a>
+</p>
+
+</div>
+
+## Why DFT Workbench
+
+DFT Workbench keeps scientific file access, command execution, and evidence boundaries explicit:
+
+- **Raw calculations stay read-only.** VASP readers inspect registered calculation folders; derived files go under the configured output root.
+- **One command bus serves three interfaces.** CLI, Python `Workbench`, and MCP stdio call the same `Runtime.call` implementation.
+- **Scientific states stay distinct.** `converged`, `not_converged`, `not_applicable`, and `unknown` are not interchangeable.
+- **Missing data stays missing.** Unavailable values remain `null` or absent; they are never coerced to zero.
+- **Exports are checked.** CSV/JSON output is accompanied by a manifest and read-back verification; file verification does not establish scientific validity.
+- **The local host is Windows-only.** Other local operating systems fail early with `PLATFORM_UNSUPPORTED`. A Windows client can still use OpenSSH to work with remote POSIX/Bash Slurm sites.
+
+> [!NOTE]
+> The project is local-first and agent-agnostic. MCP is a local stdio interface; it does not expose a remote HTTP service.
+
+## Features
+
+- Read and compare bounded VASP records through an explicitly registered workspace.
+- Analyze DOS/PDOS, bands, sampled-path band gaps, and d-band centers with the optional `electronic_structure` plugin.
+- Export selected datasets as CSV or JSON with provenance manifests and independent read-back checks.
+- Use the optional Sumo adapter for fixed plotting and analysis operations.
+- Search a local, cited knowledge corpus; optional PDF/OCR workers support native extraction and local OCR.
+- Prepare Slurm job plans and scripts locally, then use the trusted `dftw compute` commands for checks, approval, SSH submission, status sync, and result retrieval.
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    subgraph Interfaces["Interfaces"]
+        CLI["CLI: dftw"]
+        Python["Python API: Workbench"]
+        MCP["MCP stdio"]
+        Worker["Bounded MCP worker"]
+        MCP --> Worker
+    end
+
+    subgraph Core["Core Runtime and Guards"]
+        Runtime["Runtime.call"]
+        Registry["Command Registry"]
+        Schema["tools.toml Schema"]
+        Workspace["WorkspaceRegistry"]
+        Output["Output and Provenance"]
+        Runtime --> Registry
+        Runtime --> Schema
+        Runtime --> Workspace
+        Runtime --> Output
+    end
+
+    CLI --> Runtime
+    Python --> Runtime
+    Worker --> Runtime
+
+    subgraph Plugins["Built-in Plugins"]
+        VASP["vasp"]
+        Analysis["electronic_structure"]
+        Export["data_export"]
+        Sumo["sumo"]
+        Knowledge["knowledge"]
+        Jobs["compute_jobs"]
+    end
+
+    Registry --> VASP
+    Registry --> Analysis
+    Registry --> Export
+    Registry --> Sumo
+    Registry --> Knowledge
+    Registry --> Jobs
+```
+
+The core validates declared tool inputs and routes calls. Plugins own their scientific or domain logic; cross-plugin calls use public Runtime commands.
+
+## Built-in Plugins
+
+| Component | Default status | What it provides |
+|---|---|---|
+| Core | Always loaded | Runtime, configuration, workspace registry, shared result envelopes, path guards, provenance, CLI/Python/MCP interfaces, and `core.echo`. |
+| `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
+| `data_export` | Enabled by default | CSV/JSON exports, manifests, read-back verification, and `data_export.export_electronic`. |
+| `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
+| `sumo` | Optional | Sumo 3.0.0 capability discovery, six typed operations, and compatible `sumo.plot` / `sumo.validate` tools. |
+| `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
+| `compute_jobs` | Optional | Offline Slurm plan and script preparation through the model-tool interface; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
+
+With the default `vasp` and `data_export` plugins, the model tool catalog has **14 tools**. Enabling all six built-in plugins exposes **32 tools**. The standalone starter exposes exactly **3 tools**: `core.echo`, `knowledge.search`, and `knowledge.read`.
+
+> [!IMPORTANT]
+> A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
+
+## Quick Start
+
+### Standalone Wheel & Local Starter
+
+Build and install a wheel by following the [delivery guide](docs/DELIVERY.md). Initialize a starter only in a fresh, empty or nonexistent home. Do not run `doctor` or another command that creates files there before `starter init`. If `DFTW_CONFIG` is set in the current PowerShell session, remove it before initialization.
+
+```powershell
+# Use the dftw executable from the clean wheel installation.
+dftw --home E:\dftw-starter-new starter init
+dftw --home E:\dftw-starter-new knowledge fetch
+dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
+```
+
+The starter exports six introductory knowledge cards, vocabulary, and a local-only catalog including `catalog/starter.toml`, registers the `starter` workspace, and enables only `knowledge`. Its fetch reads those local cards without network access. Applicability remains unknown; private GaAs data, third-party snapshots, OCR assets, and a Sumo environment are not included.
+
+### Developer Quick Start (Windows, Python 3.13)
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[vasp,mcp,dev]"
+
+dftw doctor
+dftw plugins list
+dftw workspace add --name project --path "E:\path\to\vasp-project"
+dftw --json call vasp.scan_workspace --params '{"workspace_id":"project"}'
+dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","calculation_path":"calc-001"}'
+dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
+```
+
+The local host requires Windows and CPython 3.13. Use a fresh diagnostic home for first-run checks if you do not want to touch an existing configuration.
+
+### Electronic Structure Analysis
+
+Enable the optional analysis plugin, then call its tools through the shared command bus. `data_export.export_electronic` is exposed by `data_export` and calls the analysis plugin on demand.
+
+```powershell
+dftw plugins enable electronic_structure
+dftw --json call electronic_structure.dos --params '{"workspace_id":"project","calculation_path":"calc-001","energy_reference":"calculation_fermi","limit":64}'
+dftw --json call electronic_structure.band_gap --params '{"workspace_id":"project","calculation_path":"calc-001"}'
+dftw --json call data_export.export_electronic --params '{"workspace_id":"project","calculation_path":"calc-001","dataset":"pdos","elements":["Ga"],"orbitals":["d"],"format":"csv"}'
+```
+
+Native VASP readers expose bounded DOSCAR, EIGENVAL, PROCAR, and electronic-context records. The separate analysis plugin derives DOS/PDOS, bands, sampled-path band edges, and d-band centers. Layout and scientific coverage remain bounded by [P0_STATUS](docs/P0_STATUS.md).
+
+<a id="slurm-jobs"></a>
+### VASP Jobs on Slurm
+
+On a desktop, `dftw compute settings` opens the site form. In a headless Windows session, `dftw compute init` creates a configuration template. Enable the optional `compute_jobs` plugin, replace `PROFILE` and `INPUT_SET` with your configured aliases, then check the site and input set, prepare a plan, review and approve the individual run, and use the local CLI for its lifecycle:
+
+```powershell
+dftw plugins enable compute_jobs
+dftw compute check PROFILE INPUT_SET
+dftw --json call compute_jobs.prepare --params '{"profile_id":"PROFILE","input_set_id":"INPUT_SET","memory_mib_per_node":2048,"walltime_min":30}'
+dftw compute approve RUN_ID
+dftw compute submit RUN_ID
+dftw compute sync RUN_ID
+dftw compute fetch RUN_ID
+```
+
+`compute_jobs.prepare` creates a reviewable plan and script under the derived output root. The trusted local commands perform site checks, per-run approval, SSH submission, status synchronization, and verified retrieval. See the [Slurm job guide](docs/COMPUTE_JOBS.md).
+
+### Sumo Plotting & Operations
+
+Install and configure the optional Sumo backend, then use `sumo.capabilities` to inspect installed API coverage and supported inputs. Select a fixed typed operation: `sumo.bandplot`, `sumo.dosplot`, `sumo.phonon_bandplot`, `sumo.optplot`, `sumo.bandstats`, or `sumo.kgen`. The compatible `sumo.plot` and `sumo.validate` tools remain available. The six operations accept declared typed parameters; they do not expose arbitrary CLI flags or `kwargs`.
+
+### Knowledge Corpus, PDF, OCR & MinerU
+
+Use `knowledge.search` and `knowledge.read` for bounded, cited retrieval. Trusted local maintenance commands handle catalog fetch, local-file ingestion, index rebuild, withdrawal, verification, and evaluation. There is no separate `knowledge.import` command.
+
+The default PDF path and optional offline RapidOCR backend remain available. MinerU 4.2.3 is an optional local PDF worker for native text extraction and scanned-page OCR. OCR citations preserve page locations and require checking the source PDF; OCR prose cannot establish parameter values. See the [knowledge guide](docs/KNOWLEDGE.md) and [OCR backend guide](knowledge/OCR_BACKEND.md).
+
+### Three-Interface Parity
+
+All three interfaces reach the same command implementation:
+
+```powershell
+dftw --json call core.echo --params '{"message":"parity"}'
+```
+
+```python
+from dft_workbench import Workbench
+
+with Workbench.from_config() as workbench:
+    print(workbench.call("core.echo", message="parity").to_jsonable())
+```
+
+```text
+dftw mcp serve
+# MCP clients discover core_echo through tools/list and invoke it with tools/call.
+```
+
+MCP tool names replace dots with underscores, for example `core.echo` becomes `core_echo`. MCP calls execute through bounded workers using a connection-start configuration snapshot.
+
+## Workspace & Security Model
+
+Register a source directory as a trusted local-user action:
+
+```powershell
+dftw workspace add --name catalyst-project --path "D:\DFT\project"
+dftw workspace list
+```
+
+Tools receive a `workspace_id` and a relative path, not an arbitrary model-supplied absolute path. The resolved path and each file are revalidated on every read. Traversal, absolute paths, links, oversized files, and paths outside the registered root are rejected. Raw VASP calculation directories remain read-only.
+
+Model-visible results never expose POTCAR body text or raw tracebacks. Results contain bounded, declared records; the existing knowledge search/read contract can return bounded normalized passages with citations, and passage text is excluded from logs.
+
+<a id="integrated-projects"></a>
+## Integrated Projects & References
+
+### Integrated Backends, Libraries & Protocols
+
+| Project | Integration and role | Packaging boundary |
+|---|---|---|
+| [pymatgen](https://github.com/materialsproject/pymatgen) | Version range `>=2026.1,<2027`; optional `vasp` extra for VASP XML, structure, and input parsing with `Vasprun`, `Poscar`, `Incar`, and `Kpoints`. | Optional Python dependency; not part of the core install. |
+| [Sumo](https://github.com/SMTG-Bham/sumo) | `sumo==3.0.0` powers the optional isolated plugin for electronic and phonon bands, DOS/PDOS, optical response, band statistics, and k-point path generation. Sumo's upstream APIs also handle supported [Phonopy](https://github.com/phonopy/phonopy) phonon inputs and [SeeK-path](https://github.com/materialscloud-org/seekpath) high-symmetry paths. | Optional backend in a fixed worker environment; API support is discovered with `sumo.capabilities`. |
+| [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) | Pinned as `mcp==2.3.0` for the local stdio tool server and bounded worker lifecycle. | Optional `mcp` extra; the verified SDK range is this pinned version. |
+| [Pydantic](https://github.com/pydantic/pydantic) | Pydantic v2 strict models validate versioned, typed data contracts; declared range is `>=2.10,<3`. | Core dependency. |
+| [tomli-w](https://github.com/hukkin/tomli-w) | Writes TOML configuration; declared range is `>=1.0,<2`. | Core dependency. |
+| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` is part of the pinned build toolchain for reproducible Windows packaging. | Build-system dependency, not a runtime dependency. |
+| [SQLite FTS5](https://www.sqlite.org/fts5.html) | Local full-text indexing and bilingual retrieval for the `knowledge` plugin. | Uses SQLite through Python; no remote search service is required. |
+| [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / [pypdf](https://github.com/py-pdf/pypdf) | Optional native PDF text extraction providers for the `knowledge` plugin. | Separately provisioned local worker dependencies; not installed by the base package. |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) + [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Optional offline CPU OCR backend; the documented local environment pins `rapidocr-onnxruntime==1.3.25` and `onnxruntime==1.31.1`. | Isolated local site and model assets; not included in the project wheel. |
+| [MinerU](https://github.com/opendatalab/MinerU) | Optional PDF-only worker, pinned at `4.2.3`, for native extraction and local OCR of scanned pages. | Separate local environment and verified model files; not bundled. |
+| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | The optional `compute_jobs` plugin prepares plans; trusted Windows commands use key-based SSH for remote Slurm checks and approved jobs using `sbatch`, `squeue`, `sacct`, `srun`, and `sinfo`. | Slurm and remote VASP are site-provided; the OpenSSH client must be available on the Windows host. |
+
+### External Software & Agent Hosts
+
+These applications and hosts are installed separately; none is distributed in the DFT Workbench wheel.
+
+| Software or host | Relationship to DFT Workbench | Distribution and evidence boundary |
+|---|---|---|
+| [VASP](https://www.vasp.at/) | Primary DFT engine for read-only parsing, electronic analysis, and generated Slurm scripts; current target is `6.5.0`. | Not bundled. Users need an independent VASP license and a site-provided executable. |
+| [Origin / OriginPro](https://www.originlab.com/) | Optional external desktop target for editable `.opju` workflows through the `vasp-origin-tutorial-plots` skill. | Not a runtime dependency or part of the wheel. |
+| [OpenAI Codex](https://openai.com/codex/), [DSH](https://www.npmjs.com/package/%40deepseek-ai/dsh) (`@deepseek-ai/dsh`), and [Claude Code](https://code.claude.com/docs/en/memory) | External Agent hosts; the project is agent-agnostic and documents MCP and instruction-file compatibility. | Host discovery and acceptance differ. See [Agent compatibility](docs/AGENT_COMPATIBILITY.md) and [P0 status](docs/P0_STATUS.md) for the exact evidence. |
+
+### Referenced Scientific & Ecosystem Projects
+
+These public projects are scientific or architectural references, not DFT Workbench runtime dependencies:
+
+| Project | Reference area |
+|---|---|
+| [VASP Wiki](https://www.vasp.at/wiki/) | Primary reference for VASP inputs, tags, convergence, and workflows. |
+| [ASE](https://gitlab.com/ase/ase) | Atomistic structures and computational materials workflows. |
+| [custodian](https://github.com/materialsproject/custodian) | Error handling and job-management boundaries in computational workflows. |
+| [AiiDA](https://github.com/aiidateam/aiida-core) and [aiida-vasp](https://github.com/aiida-vasp/aiida-vasp) | Provenance-aware workflow and VASP integration design. |
+| [atomate2](https://github.com/materialsproject/atomate2) | Typed workflow data and computational materials workflows. |
+| [pyiron](https://github.com/pyiron/pyiron_base) | Workflow organization and computational materials project structure. |
+
+## Documentation
+
+### Start Here
+
+| Guide | Purpose |
+|---|---|
+| [Project instructions](AGENTS.md) | Task routing, engineering boundaries, and required reading |
+| [简体中文 README](docs/README.zh-CN.md) | Chinese project overview and navigation |
+| [Contributing & validation](docs/CONTRIBUTING.md) | Development workflow and read-only documentation checks |
+| [CLI reference](docs/CLI.md) | Local commands, options, and exit codes |
+| [Public API](docs/API.md) | CLI, Python, MCP, tool schemas, and call contracts |
+| [MCP integration](docs/MCP.md) | stdio setup, tool catalog, limits, and lifecycle |
+| [Delivery & starter](docs/DELIVERY.md) | Reproducible builds, standalone installation, and offline starter |
+
+### Workflows
+
+| Guide | Purpose |
+|---|---|
+| [Slurm jobs](docs/COMPUTE_JOBS.md) | Desktop setup, headless configuration, review, submission, and retrieval |
+| [Sumo workflow](docs/SUMO_WORKFLOW.md) | Setup and fixed plotting/analysis operations |
+| [Sumo agent guide](docs/SUMO_AGENT_GUIDE.md) | Choosing operations and reading their outputs |
+| [Knowledge corpus](docs/KNOWLEDGE.md) | Sources, revisions, citations, retrieval, and maintenance |
+| [PDF and OCR backend](knowledge/OCR_BACKEND.md) | Optional local PDF extraction and OCR setup |
+| [Plotting skills](skills/README.md) | The retained Sumo and Origin plotting workflows |
+
+### Contracts & Validation
+
+| Guide | Purpose |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Runtime layers, dependencies, and data flows |
+| [Plugins](docs/PLUGINS.md) | Built-in plugin contracts and extension boundaries |
+| [Data schema](docs/DATA_SCHEMA.md) | Shared models, fields, and scientific states |
+| [Security](docs/SECURITY.md) | Workspace, output, process, and logging boundaries |
+| [Validation plan](docs/VALIDATION.md) | Evidence types and verification methods |
+| [Current status](docs/P0_STATUS.md) | Authoritative implementation and validation matrix |
+| [Agent compatibility](docs/AGENT_COMPATIBILITY.md) | Instruction discovery and host-specific limits |
+| [ADR index](docs/adr/README.md) | Architecture decisions and their status |
+
+### History & Planning
+
+| Guide | Purpose |
+|---|---|
+| [Development tasks](docs/DEVELOPMENT_TASKS.md) | Dated implementation task book |
+| [Project specification](PROJECT_SPEC.md) | Product design history and original scope |
+| [Changelog](CHANGELOG.md) | Unreleased and versioned changes |
+
+## Validation Scope
+
+The exact current target is VASP **6.5.0**. Real-data acceptance covers VASP 6.5.0 GaAs with `ISPIN=1`, without SOC or hybrid calculations. Other VASP versions and broader material/setting combinations are not established by that evidence. See [P0_STATUS](docs/P0_STATUS.md) for the current implementation-versus-validation matrix.
+
+Trajectory files, Parquet export, and raw CHGCAR readers are **not implemented**. Native readers do not read POTCAR body text, WAVECAR, CHG, or CHGCAR. Adapter fixtures and implementation presence do not by themselves establish scientific acceptance.
+
+README and documentation files are source-distribution (`sdist`) build inputs; they are not runtime wheel documentation. A documentation change therefore changes the sdist input and does not claim a new built or installed release.
+
+> [!TIP]
+> For a claim about a supported backend, host, dataset, or VASP setting, check the dated evidence and boundary in `docs/P0_STATUS.md`.
+
+## License
+
+Copyright © 2026 `dlam12138`.
+
+DFT Workbench is **dual-licensed**:
+
+- **Open Source License ([GNU AGPL-3.0](LICENSE)):** Free for personal, academic, and open-source use under the terms of the GNU Affero General Public License v3.0.
+- **Commercial License:** If you wish to use, integrate, or distribute DFT Workbench in proprietary software or commercial services without complying with the copyleft obligations of AGPL-3.0, please contact `dlam12138` to obtain a commercial license.
+
+External software and optional backends (such as VASP, Origin, Sumo, MinerU, and OCR models) are not bundled and remain governed by their own respective licenses.

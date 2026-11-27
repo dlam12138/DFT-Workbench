@@ -1,0 +1,193 @@
+# Changelog
+
+All notable changes to DFT Workbench are documented here. The project follows Semantic Versioning.
+
+## [Unreleased]
+
+### Slurm DOS result retrieval
+
+- Allow `compute_jobs.prepare` to request `result_set="dos"`, adding DOSCAR to the approved fetch list for electronic export. Existing jobs and default requests retain their seven-file result sets.
+
+### 2026-11-27 VASP OSZICAR ACL read failure
+
+- Return `FILE_UNREADABLE` with a Runtime event ID when permission denies inspecting or reading an existing OSZICAR for SCF or ionic energy; preserve missing/disappearing-file semantics, other read-error behavior, ionic fallbacks, and independent `inspect_calculation` data. `data_export.export` propagates the error without publishing outputs.
+
+### 2026-11-26 Phase 3 PR 2 electronic analysis and export
+
+- Add the optional `electronic_structure` plugin with bounded DOS/PDOS, reciprocal line-mode bands, sampled-path band-gap classification, and piecewise-linear d-band-center moments over VASP's public native-reader commands.
+- Add `data_export.export_electronic` for four typed datasets, strict V2 analysis metadata, bounded no-replace publication, disk readback, and independent semantic validation. The analysis plugin is an on-demand call dependency, not a data_export hard dependency.
+- Add wheel/sdist resource entries and an isolated installed-package smoke for the optional analysis plugin; preserve the starter's eight resources and three tools.
+- Accept ADR 0015 for the PR 1 reader and PR 2 analysis/export boundaries. Verification and real GaAs coverage are recorded in [P0_STATUS](docs/P0_STATUS.md); no other material, VASP version, or full-zone band-edge acceptance is implied.
+
+### 2026-11-26 Phase 3 PR 2 review fixes
+
+- Require confirmed self-consistent ICHARG evidence for SCF Fermi references, validate per-spin band occupancy counts against the current Fermi partition, and gate derived band gaps/d-band centers on electronic convergence and MD applicability.
+- Use the EIGENVAL `[0,1]` occupancy convention for every channel and report majority-policy occupancy counts with ISMEAR/SIGMA evidence.
+- Block electronic exports into any raw VASP calculation directory in the workspace, including aliases, and reject oversized electronic manifests before full JSON parsing while preserving legacy manifest validation.
+- Record regression and real GaAs revalidation in the Phase 3 PR 2 coder fix report and [P0_STATUS](docs/P0_STATUS.md).
+
+### 2026-11-26 Phase 3 PR 2 review v2 fixes
+
+- Protect incomplete raw VASP directories identified by any supported calculation filename, including OSZICAR-only directories, while allowing derived siblings.
+- Stream-scan oversized manifests without relying on field order, reject duplicate JSON keys, and preserve valid large legacy V1/V2 validation.
+- Bound per-k band-gap diagnostics and enforce the 192 KiB scalar response budget; harden concurrent output collision handling on Windows.
+- Record the v2 regression, race, and private GaAs results in [P0_STATUS](docs/P0_STATUS.md).
+
+### 2026-11-26 Phase 3 PR 2 review v3 fix
+
+- Bind manifest size checks, large-manifest scanning, duplicate-key validation, and JSON decoding to one bounded byte snapshot; fail closed if the path identity or size changes during validation.
+- Record the TOCTOU and growing-file regressions in [P0_STATUS](docs/P0_STATUS.md).
+
+### 2026-11-25 Phase 3 PR 1 native VASP electronic readers
+
+- Add read-only `vasp.read_electronic_context`, `vasp.read_doscar`, `vasp.read_eigenval`, and `vasp.read_procar` commands with bounded streaming validation, source identities, and complete-row pagination.
+- Add Runtime-call-scoped, per-owner temporary storage for sparse reader indexes. Native readers use fixed file allowlists and never inspect or hash POTCAR/WAVECAR/CHG/CHGCAR/LOCPOT.
+- Validate electronic convergence using the final OUTCAR EDIFF/NELM event, reconcile INCAR and execution evidence with numeric-file spin layout, and keep kpath metadata on cached continuation pages.
+- Require OUTCAR/vasprun.xml execution ISPIN for numerical row views; summaries keep INCAR requests, execution evidence, and observed file layout distinct.
+- Record the native-reader boundary in [ADR 0015](docs/adr/0015-electronic-structure-phase3.md). Raw-reader checks do not imply scientific acceptance.
+
+### 2026-11-25 VASP 6.5.0 and local MinerU
+
+- Use one exact-version set for VASP run evidence and comparison. The current target is `6.5.0`. The H and H₂ workflow demonstration covers local input examples, simulated Slurm job stages, convergence readback and manifest-verified export.
+- Add optional MinerU 4.2.3 PDF ingestion through a dedicated Windows Python process with local CPU OCR. Index native and OCR text under the existing revision and citation contract with one-based page locations. See [knowledge setup](docs/KNOWLEDGE.md) and [validation scope](docs/P0_STATUS.md).
+
+### 2026-11-25 Windows-only local host
+
+- Restrict the local workbench host to native Windows. CLI, Python API and MCP stdio check the platform before reading configuration, creating a home or starting workers and return the stable `PLATFORM_UNSUPPORTED` error; MCP entry failures keep stdout empty even with top-level `--json`, while ordinary `--json` commands still emit a JSON error. See [ADR 0014](docs/adr/0014-windows-host-only.md).
+- Remove unused local POSIX fallbacks: the MCP worker parent-liveness pipe/watcher, `start_new_session`/`killpg`, the `fcntl` branch of the compute-settings lock, Linux default home selection, the per-file/manifest-last fallback for Windows compute-result publication, and `scripts/install-skills.sh`. Windows Job Objects, `msvcrt` locking with revision checks, and same-volume `os.rename` no-replace publication remain.
+- Use `DFTW_HOME`, then `%APPDATA%\dft-workbench`, then `Path.home()/AppData/Roaming/dft-workbench` as default home; a missing `APPDATA` does not fall back to `~/.config`.
+- Add the `Operating System :: Microsoft :: Windows` classifier and a fixed-Hatchling wheel build hook that tags standard release wheels with the build interpreter's Windows platform (for example `py3-none-win_amd64`). Non-Windows standard builds fail early, editable installs remain available for Windows development, and the locked delivery script asserts CPython 3.13 on Windows x64. Product SemVer remains `0.1.0`.
+- Preserve remote POSIX/Bash Slurm scripts, LF line endings, remote paths and OpenSSH behavior; archive/manifest POSIX-style syntax, strict V2 per-file no-replace export, starter no-replace commit and all path/platform guards are unchanged.
+
+### 2026-11-25 P0 delivery candidate and Slurm scope
+
+- Record the F01–F05 P0 remediation in product documentation: finite parameter and declaration validation, fixed-field audit with safe MCP/worker diagnostics, benchmark metric 2.0 with explicit denominators and run identity, purpose-aware comparison evidence, and `manifest-last-no-replace-v1` data-export publication with V1 read compatibility. The five acceptance summaries and their boundaries now live in [P0_STATUS](docs/P0_STATUS.md); the publication decision is [ADR 0012](docs/adr/0012-data-export-publication.md).
+- Fix OUTCAR version evidence to read only line-start run headers, so documentation, copyright and compatibility references in the body no longer produce false `unrecognized` or conflicting versions. All 30 private GaAs VASP 6.5.0 OUTCARs now report only `6.5.0`; malformed or byte-glued headers and CR-only multi-header files remain fail-closed.
+- Record the existing optional Slurm workflow in this unreleased line: desktop `dftw compute settings`, read-only `dftw compute check`, per-job approval, SSH submission/query/retrieval, and local job state. The 2026-11-25 live acceptance used the `02240cb` install candidate for one GaAs static SCF job on one site; see [P0_STATUS](docs/P0_STATUS.md#slurm-现场验收) and [COMPUTE_JOBS](docs/COMPUTE_JOBS.md).
+- Keep product SemVer `0.1.0`, with each artifact identified by its actual Git commit and build hash. Package, scientific, host-UI and visual acceptance remain tracked by their separate records.
+
+### 2026-11-14 Agent-Native documentation
+
+- Add explicit path/task reading rules, eight scoped module development guides under `docs/agents/`, a public API index, contributing and repeatable read-only documentation/architecture checks.
+- Add Agent/Skill discovery evidence and limits, a checkout-only Claude import pointer, an ADR index and ADR 0011 explaining the layout within the existing package resource allowlist.
+- Extend architecture/dependency flows and document the existing logging/output-race limits; align the knowledge unavailable-revision status and stale VASP validation wording with current code/evidence.
+- Preserve existing runtime/API/build behavior, historical ADRs and acceptance identities. The dated documentation report records actual checks; no new release, scientific scope, installed-skill synchronization or host/LLM acceptance is implied.
+
+### 2026-11-13 Sumo public-operation adapter
+
+- Repair snapshot electronic compatibility/reference checks, element-local atom wildcard expansion, strict selector/color parsing, compressed/expanded budgets and operation-specific independent artifact readback. Retain source-series coordinates and rendered projection attributes without claiming projection physics acceptance.
+- Support optical numeric/null/auto/guarded-XML gaps, per-mode limits and multiple image formats; fix public spin mapping, CASTEP combined DOS companions/selectors, and explicitly disable Questaal rdfile preprocessing.
+
+- Add `sumo.capabilities` and fixed typed tools for the installed Sumo 3.0.0 `bandplot`, `dosplot`, `phonon_bandplot`, `optplot`, `bandstats` and `kgen` Python APIs. Parameter coverage is reported from the backend signatures; `bandstats.temperature` remains excluded because upstream does not implement it, and `kgen.make_folders` is fixed off to prevent copying calculation files.
+- Guard explicit and exact-name companion inputs with WorkspaceRegistry, immutable per-run snapshots, source identity/hash checks and isolated workers. Add schema 2.0 operation manifests with file hashes, numeric readback, backend versions and separate scientific/visual status.
+- Add safe YAML/JSON/HDF5 checks, bounded plot output, phonopy 4.10 public-method compatibility, VASP/CASTEP/Questaal format dispatch, and code-specific kgen readback.
+- Keep legacy `sumo.plot` / `sumo.validate`; route spin-polarized, SOC, noncollinear and hybrid legacy inputs through the typed operation APIs with an explicit shared reference and interpretation warnings.
+- Add focused service tests and update the Sumo workflow, security model, Agent guidance and operation ADR. See [P0_STATUS](docs/P0_STATUS.md) for verified coverage.
+
+### 2026-11-13 consistency and delivery increment
+
+- Document current-state acceptance once in [P0_STATUS](docs/P0_STATUS.md); retain previous mixed status/test records under `docs/history/` and separate historical designs from implemented contracts.
+- Document immutable knowledge identity (document/raw hash/full policy/final text hash), latest-success current state, fail-closed withdrawal/restore, immutable historical citations and dual applicability filtering.
+- Add a local starter with six introductory cards and vocabulary. The [delivery guide](docs/DELIVERY.md) describes the empty home requirement, package resource list, locked builds and independent installs. A frozen candidate passed the reproducibility, archive audit and two source-external core/MCP/starter smoke checks.
+- Record the starter filesystem requirement (same-volume hard-link no-replace publication; NTFS tested) and safe recovery boundary for partial writes or foreign changes. Runtime assets use an explicit 13-file allowlist alongside the eight starter inputs.
+- Record artifact identity in external build manifests. Changes to bundled documentation require a new build and validation.
+- Preserve the accepted stage 2 Windows MCP/installed-host evidence and its direct-call, cancellation, reconnection and scientific limitations. No commit, publication, production corpus migration, global configuration or installed-skill synchronization is implied.
+
+### Historical unreleased increments (2026-11-08–10)
+
+The following dated development/validation records describe their original runs. Current acceptance is maintained in P0_STATUS; earlier corpus or test counts are not refreshed here.
+
+### Added
+
+- Knowledge corpus expansion: 81 registered sources (74 fetched/parsed, 7 link-only), including 29 additional VASP Wiki parameter pages, 3 method/topic pages, 5 software documentation pages (Sumo, pymatgen/Phonopy, atomate2) and a corrected GaAs report. 726 current passages; 0 fetch/parse failures; one document withdrawn with a tombstone.
+- Offline OCR for scanned PDF pages: fixed RapidOCR/ONNX worker with locally installed models, native-text-first policy, per-page method/confidence/engine/image metadata, bounded pages/DPI/time/text, explicit `KNOWLEDGE_OCR_UNAVAILABLE`/warnings, and OCR warnings in search/read. Model and wheel hashes are recorded and included in the revision identity.
+- Revision identity now covers parser/chunker/tokenizer/OCR policy and model manifest (`pipeline_fingerprint`); parser or model upgrades create new revisions instead of rewriting existing chunk ids. Old revisions remain readable with `stale=true`.
+- Catalog entries can be withdrawn (`withdrawn`, `withdrawn_reason`, `superseded_by`); `gaas-sumo-evaluation` is withdrawn and `gaas-sumo-reviewed` is the current evidence.
+- Evaluation set expanded to 121 annotated queries (109 answerable, 12 no-answer) with strict `recall_at_5_answerable`, `mrr_answerable`, `no_answer_accuracy`, `hit_rate` and `forbidden_hits` (withdrawn-document leak check).
+- 47 knowledge tests covering OCR fixtures (native, mixed, scanned, Chinese scan), blank/timeout/missing-manifest cases, page/character/pixel limits, missing/mismatched models, bad PDFs, immutable revision ids, writer lock ownership/recovery and withdrawn documents.
+
+### Changed
+
+- `knowledge.fetch`, `knowledge.tombstone` and `knowledge.rebuild` now share one re-entrant writer lock, so state writes and generation publishing are covered by the same single-writer guarantee.
+- Search adds a parameter-anchored OR fallback for long natural-language queries and keeps vocabulary expansions on every page; no-answer questions without a VASP tag are not relaxed.
+
+### Fixed
+
+- Published normalized revisions are now strictly immutable: `revision_id` includes the full extraction policy (page/character/pixel/DPI limits) and the final normalized text hash; `--force` re-reads the source but never overwrites an existing revision, and an id collision with different text is refused.
+- OCR model admission now verifies actual engine/runtime/config/model hashes from the installed site against the manifest, both in the service probe and again in the worker; a manifest-only edit or missing/different model yields `KNOWLEDGE_OCR_MODEL_MISMATCH`/`KNOWLEDGE_OCR_UNAVAILABLE` instead of silently using a different model.
+- `pypdf` fallback now honours `max_pages` and `max_chars_per_page`; page/DPI/pixel/character limits are hard-clamped consistently in both PDF backends.
+- The maintenance lock is re-entrant only in the owning thread, is never stolen by age, and exposes explicit `knowledge unlock --reason --older-than` recovery. Cross-thread and second-process contention are tested.
+- Benchmark metric renamed to `hit_at_5_answerable` (the annotation lists alternative supporting documents, not an exhaustive relevant set); the old name remains only as a clearly deprecated alias, and no-answer accuracy stays separate.
+- Install/verification scripts moved into `knowledge/scripts/` with pinned wheel/model SHA256, PyPI-only downloads and archive-escape rejection; no git-ignored helper or machine-specific absolute path is required.
+- Documentation now separates 81 registered / 74 parsed (including one withdrawn) / 73 currently searchable documents, and no longer claims OCR filters formulas: only isolated symbol lines are dropped, while misread formula fragments remain in the body and must not be used as equation or parameter evidence.
+- Withdrawn catalog documents no longer leak into search results or get replaced by similar passages on read.
+
+- Optional built-in `knowledge` plugin: reviewed source catalog and six Chinese topic cards in `knowledge/`, immutable revisions with normalized `document.txt`/`chunks.jsonl`, SQLite/FTS5 retrieval, parameter exact matching, version applicability (`verified`/`declared`/`unknown`), generation publishing through `active.json`, single-writer lock, tombstone/restore, snapshot/chunk verification, and a bilingual evaluation/benchmark command.
+- Model tools `knowledge.search` and `knowledge.read` (read-only, bounded, no URL/SQL/shell/code parameters), served through the same command bus as CLI and Python API. Maintenance (`fetch`, `rebuild`, `tombstone`, `verify`, `bench`, `status`, `sources`) is local CLI only.
+- `docs/KNOWLEDGE.md`, ADR 0009, `knowledge/catalog/{sources,vocabulary}.toml`, six topic cards, a desensitised GaAs 6.5.0 case summary, 41 annotated queries, and `references/knowledge-routing.md` in the research skill.
+- Stable knowledge error codes: `KNOWLEDGE_INDEX_UNAVAILABLE`, `KNOWLEDGE_INDEX_BUSY`, `KNOWLEDGE_REVISION_UNAVAILABLE`, `KNOWLEDGE_QUERY_INVALID`, `KNOWLEDGE_CATALOG_INVALID`, `KNOWLEDGE_FETCH_FAILED`, `KNOWLEDGE_PARSE_FAILED`, `KNOWLEDGE_SCHEMA_INVALID`, `KNOWLEDGE_PDF_UNAVAILABLE`.
+- `doctor` now checks FTS5 availability and reports the published knowledge generation.
+- Real corpus: 43 registered documents (36 fetched/parsed, 7 link-only), 501 current passages, 41 annotated queries; Recall@5 1.000, MRR 0.862, no-answer 4/4 on that small set.
+
+- Optional built-in `sumo.plot` / `sumo.validate`: isolated Sumo 3.0.0 electronic-structure figures from VASP XML, shared CLI/Python/MCP schemas, PNG/PDF/SVG, CSV/manifest/readback, fixed worker timeout and guarded snapshots; no Origin dependency.
+- `docs/SUMO_WORKFLOW.md`, ADR 0008, local `scripts/configure_sumo.py`, and reusable `vasp-sumo-plots` skill. Real acceptance covers five GaAs VASP 6.5.0 figure types, shared SCF reference, folded-cell warnings and source hashes; unsupported spin/SOC/hybrid/phonon/projected-band cases remain outside scope.
+
+- `data_export.export`: CSV/JSON export for `ionic_energy`, `scf_energy`, and `force_summary` with dataset manifest and read-back value verification.
+- `data_export.validate`: manifest validation and output-file SHA256 re-checking.
+- `docs/P0_STATUS.md`: implementation-versus-validation progress matrix.
+- File-level path and size guards for every VASP P0 file read, including POTCAR metadata.
+- Plugin-scope enforcement preventing a plugin from registering another plugin's commands or tools.
+- `vasp.scan_workspace` now reports per-file sizes alongside presence/missing hints.
+- `tests/test_potcar_metadata.py` and an `inspect_calculation` integration case: indented TITEL/ENMAX, concatenated species, stable unreadable shape, and body non-disclosure regressions.
+- `test_vasp_scan_workspace_is_identical_through_all_three_entries`: full-result CLI/Python/MCP parity check.
+- `tests/test_private_gaas_data.py`: opt-in local GaAs VASP 6.5.0 regression suite (skipped unless `DFTW_PRIVATE_GAAS_ROOT` is set) with 36 tests covering representative three-interface calls, SCF/force exports, invalid/missing paths, manifests, and source hashes; validation scripts separately deep-check all 30 complete calculations.
+
+### Changed
+
+- CLI now treats `unknown` as a valid scientific result (exit code 0) instead of a business error.
+- `vasprun.xml` convergence flags are used as fallback evidence when OUTCAR is missing.
+- MCP server instructions now describe the actual P0 capabilities.
+- `vasp.compare_calculations` now flags KPOINTS mesh/shift, unit-cell-volume, ISIF/IBRION/ICHARG, and electronic/ionic/job-completion status differences in addition to composition, atom count, ENCUT, and smearing.
+- `IBRION=-1` static runs are reported as `ionic=not_applicable` even when `NSW>0`; POSCAR/CONTCAR and force-block positions are used as no-motion evidence, and normal completion is explicitly distinguished from scientific convergence.
+- `data_export.validate` verifies output size/SHA256 even when the manifest status is `partial`; scientific warnings no longer make a hash-valid export unverifiable.
+- Status and validation documents record the 2026-11-09 extension: 30/30 real calculations, 30/30 convergence checks, 210 source hashes, 14 real scf/force exports, 76 passed / 2 skipped without private data, and 112 passed / 1 skipped with private data.
+- `test_skill_package.py` compiles the diagnostic script in memory instead of writing `__pycache__`.
+
+### Fixed
+
+- VASP file readers no longer bypass workspace symlink and max-file-size checks.
+- Command audit records derive the error code from returned failure envelopes.
+- POTCAR `TITEL`/`ENMAX` metadata is now found when VASP indents those lines;
+  unreadable POTCARs keep a stable `max_enmax: null` shape, and the research
+  skill's quick-inspection script uses the same matching logic.
+- OUTCAR runs that report `WARNING: stress and forces are not correct` now return
+  null force/stress values, surface the reason in force-summary warnings, and do
+  not emit a force-summary series, instead of presenting invalid numbers.
+
+## [0.1.0] - 2026-11-08
+
+### Added
+
+- Phase 0 project skeleton and Python package.
+- Unified command registry with plugin ownership enforcement.
+- Built-in plugin manifests and strict `tools.toml` declarations.
+- Workspace registry and path-containment guard.
+- CLI, Python API, and MCP stdio interface over one command bus.
+- Stable result envelope, error codes, and provenance models.
+- P0 VASP readers: OUTCAR, OSZICAR, vasprun.xml, INCAR, KPOINTS, POSCAR, CONTCAR.
+- P0 tools: scan, inspect, convergence evidence, series extraction, and comparison.
+- Phase 0 ADRs, review report, validation plan, and acceptance tests.
+
+### Validation
+
+- 2026-11-09 local GaAs data: VASP 6.5.0, 30/30 complete calculations deep-checked,
+  30/30 convergence checks matched, 210 P0 files unchanged before/after reads,
+  14 real scf/force exports verified; full suite 76 passed / 2 skipped
+  (no private data) and 112 passed / 1 skipped (private data enabled).
+- Current DSH plain pytest reproduces a `tmp_path` permission failure; the
+  compatibility launcher is validation-only and is not a sandbox security acceptance.
+
+### 2026-11-09 自用范围调整
+
+- 按用户确认以 VASP 6.5 为当前目标，实际验证版本为 6.5.0；其他版本兼容延期，不再作为当前验收门槛。
+- 当前优先现有 GaAs 数据覆盖、真实序列导出与实际接口使用验收；不扩大已验证能力声明。

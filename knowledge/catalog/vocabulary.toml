@@ -1,0 +1,510 @@
+# Reviewed bilingual vocabulary for the local DFT Workbench research corpus.
+#
+# The same vocabulary drives (a) CJK segmentation at index time and (b) query
+# parsing, so a query cannot be interpreted with a different strategy than the
+# one that built the index. Only reviewed entries belong here: a mapping that is
+# guessed in a session must not silently become retrieval behaviour.
+#
+# strategy_version must match STRATEGY_VERSION in plugins/knowledge/text.py.
+schema_version = "1.0"
+strategy_version = "cjk-seg-v1"
+
+[[parameters]]
+name = "IBRION"
+topic = "relaxation"
+aliases = ["ionic relaxation algorithm", "ionic update"]
+zh = ["离子弛豫算法", "离子步算法", "弛豫算法"]
+summary = "Selects how ionic positions are updated during relaxation or molecular dynamics."
+
+[[parameters]]
+name = "ISIF"
+topic = "relaxation"
+aliases = ["ionic and cell degrees of freedom", "stress tensor"]
+zh = ["晶胞自由度", "应力张量", "离子和晶胞"]
+summary = "Controls whether the cell shape, volume and ionic positions are allowed to change."
+
+[[parameters]]
+name = "NSW"
+topic = "relaxation"
+aliases = ["number of ionic steps", "ionic steps"]
+zh = ["离子步数", "离子步"]
+summary = "Maximum number of ionic steps; 0 means a static calculation."
+
+[[parameters]]
+name = "EDIFF"
+topic = "scf"
+aliases = ["electronic convergence", "scf convergence", "electronic step convergence"]
+zh = ["电子收敛", "电子步收敛", "自洽收敛"]
+summary = "Electronic self-consistency stopping criterion in eV."
+
+[[parameters]]
+name = "EDIFFG"
+topic = "relaxation"
+aliases = ["ionic convergence", "force convergence", "energy convergence criterion"]
+zh = ["离子收敛", "力收敛", "力收敛标准"]
+summary = "Ionic relaxation stopping criterion: energy difference or maximum force."
+
+[[parameters]]
+name = "ISTART"
+topic = "scf"
+aliases = ["initial wavefunctions", "restart wavefunctions"]
+zh = ["初始波函数", "波函数重启"]
+summary = "Selects whether wavefunctions are read from WAVECAR and how they are initialised."
+
+[[parameters]]
+name = "ICHARG"
+topic = "scf"
+aliases = ["initial charge density", "charge density restart", "chgcar"]
+zh = ["初始电荷密度", "电荷密度读取", "电荷密度"]
+summary = "Selects how the initial charge density is constructed or read."
+
+[[parameters]]
+name = "ENCUT"
+topic = "convergence"
+aliases = ["cutoff energy", "plane-wave cutoff", "energy cutoff", "ecut"]
+zh = ["截断能", "能量截断", "平面波截断", "截断能量"]
+summary = "Plane-wave kinetic-energy cutoff in eV; must be converged for the property of interest."
+
+[[parameters]]
+name = "KPOINTS"
+topic = "convergence"
+aliases = ["k-point mesh", "kpoint mesh", "k-point sampling", "kpoints file"]
+zh = ["k点网格", "k点采样", "K点", "倒空间采样"]
+summary = "k-point file and mesh; controls Brillouin-zone sampling."
+
+[[parameters]]
+name = "ISMEAR"
+topic = "scf"
+aliases = ["smearing method", "occupation smearing", "tetrahedron method"]
+zh = ["展宽方法", "占据展宽", "四面体方法", "展宽"]
+summary = "Occupation smearing or tetrahedron method used for Brillouin-zone integration."
+
+[[parameters]]
+name = "SIGMA"
+topic = "scf"
+aliases = ["smearing width", "smearing parameter"]
+zh = ["展宽宽度", "展宽参数", "展宽值"]
+summary = "Width of the occupation smearing in eV."
+
+[[parameters]]
+name = "NEDOS"
+topic = "dos"
+aliases = ["number of dos points", "dos grid"]
+zh = ["态密度点数", "DOS点数"]
+summary = "Number of grid points used for the DOS output."
+
+[[parameters]]
+name = "LORBIT"
+topic = "dos"
+aliases = ["projected dos", "site projection", "orbital projection"]
+zh = ["投影态密度", "轨道投影", "分波态密度"]
+summary = "Controls site- and orbital-projected DOS and PROCAR output."
+
+[[parameters]]
+name = "NBANDS"
+topic = "bands"
+aliases = ["number of bands", "empty bands"]
+zh = ["能带数", "空带数", "价带数目"]
+summary = "Number of electronic bands; empty bands are needed for DOS and band structures."
+
+[[parameters]]
+name = "ISPIN"
+topic = "scf"
+aliases = ["spin polarization", "spin polarised", "spin polarized"]
+zh = ["自旋极化", "自旋偏振", "极化计算"]
+summary = "Enables spin-polarised calculations."
+
+[[parameters]]
+name = "LSORBIT"
+topic = "bands"
+aliases = ["spin-orbit coupling", "spin orbit", "soc"]
+zh = ["自旋轨道耦合", "自旋轨道", "轨道耦合"]
+summary = "Enables spin-orbit coupling with non-collinear magnetism."
+
+[[parameters]]
+name = "EFERMI"
+topic = "dos"
+aliases = ["fermi energy", "fermi level", "fermi reference"]
+zh = ["费米能", "费米能级", "费米面", "费米参考"]
+summary = "Fermi energy handling and the energy reference used for DOS and band plots."
+
+[[parameters]]
+name = "NELM"
+topic = "scf"
+aliases = ["maximum electronic steps", "electronic steps"]
+zh = ["最大电子步", "电子步上限"]
+summary = "Maximum number of electronic self-consistency steps."
+
+[[parameters]]
+name = "ALGO"
+topic = "scf"
+aliases = ["electronic minimisation algorithm", "scf algorithm"]
+zh = ["电子最小化算法", "自洽算法"]
+summary = "Selects the electronic minimisation algorithm."
+
+[[parameters]]
+name = "PREC"
+topic = "convergence"
+aliases = ["precision", "calculation precision"]
+zh = ["精度", "计算精度"]
+summary = "Overall precision preset, which also constrains the plane-wave basis."
+
+[[parameters]]
+name = "LREAL"
+topic = "troubleshooting"
+aliases = ["real space projection", "real-space projection"]
+zh = ["实空间投影", "实数空间"]
+summary = "Controls real-space projection of the projectors; can change forces and energies."
+
+[[parameters]]
+name = "NELMIN"
+topic = "scf"
+aliases = ["minimum electronic steps"]
+zh = ["最小电子步", "电子步下限"]
+summary = "Minimum number of electronic steps before convergence is checked."
+
+[[parameters]]
+name = "ADDGRID"
+topic = "convergence"
+aliases = ["additional grid", "support grid"]
+zh = ["额外网格", "加密网格"]
+summary = "Adds a denser support grid for the augmentation charges."
+
+[[parameters]]
+name = "LASPH"
+topic = "convergence"
+aliases = ["aspherical corrections"]
+zh = ["非球形校正", "非球形修正"]
+summary = "Includes non-spherical contributions inside the PAW spheres."
+
+[[parameters]]
+name = "LMAXMIX"
+topic = "scf"
+aliases = ["mixing l quantum number"]
+zh = ["混合角量子数", "混合轨道"]
+summary = "Controls which angular momenta are mixed in the charge-density mixer."
+
+[[parameters]]
+name = "ISYM"
+topic = "scf"
+aliases = ["symmetry usage"]
+zh = ["对称性", "对称性开关"]
+summary = "Enables or disables symmetry usage."
+
+[[parameters]]
+name = "SYMPREC"
+topic = "convergence"
+aliases = ["symmetry precision"]
+zh = ["对称精度", "对称性精度"]
+summary = "Tolerance used to determine the symmetry of the structure."
+
+[[parameters]]
+name = "MAGMOM"
+topic = "scf"
+aliases = ["initial magnetic moments", "magnetic moment"]
+zh = ["初始磁矩", "磁矩"]
+summary = "Initial magnetic moments per atom."
+
+[[parameters]]
+name = "NUPDOWN"
+topic = "scf"
+aliases = ["total magnetic moment", "fixed moment"]
+zh = ["总磁矩", "固定磁矩"]
+summary = "Constrains the difference between spin-up and spin-down electrons."
+
+[[parameters]]
+name = "NCORE"
+topic = "troubleshooting"
+aliases = ["cores per orbital", "band parallelization"]
+zh = ["并行核数", "核数"]
+summary = "Number of compute cores that work on one orbital."
+
+[[parameters]]
+name = "KPAR"
+topic = "troubleshooting"
+aliases = ["k-point parallelization"]
+zh = ["k点并行", "k 点并行"]
+summary = "Number of k-points treated in parallel."
+
+[[parameters]]
+name = "POTIM"
+topic = "relaxation"
+aliases = ["time step", "ionic step size"]
+zh = ["步长", "时间步"]
+summary = "Time step for molecular dynamics or scaling factor for ionic steps."
+
+[[parameters]]
+name = "LDAU"
+topic = "scf"
+aliases = ["dft+u", "hubbard correction"]
+zh = ["DFT+U", "加U", "哈伯德修正"]
+summary = "Switches on the DFT+U correction."
+
+[[parameters]]
+name = "LDAUU"
+topic = "scf"
+aliases = ["hubbard u"]
+zh = ["U值", "哈伯德U"]
+summary = "Hubbard U value per species."
+
+[[parameters]]
+name = "LDAUJ"
+topic = "scf"
+aliases = ["hubbard j"]
+zh = ["J值", "哈伯德J"]
+summary = "Hubbard J value per species."
+
+[[parameters]]
+name = "LDAUL"
+topic = "scf"
+aliases = ["orbital quantum number"]
+zh = ["轨道量子数", "轨道角量子数"]
+summary = "Orbital quantum number l for the DFT+U correction."
+
+[[parameters]]
+name = "LDIPOL"
+topic = "scf"
+aliases = ["dipole correction"]
+zh = ["偶极校正", "偶极修正"]
+summary = "Enables the dipole correction for slabs and molecules."
+
+[[parameters]]
+name = "IDIPOL"
+topic = "scf"
+aliases = ["dipole direction"]
+zh = ["偶极方向", "偶极校正方向"]
+summary = "Direction in which the dipole correction is applied."
+
+[[parameters]]
+name = "DIPOL"
+topic = "scf"
+aliases = ["dipole position", "dipole center"]
+zh = ["偶极中心", "偶极位置"]
+summary = "Position of the dipole correction centre."
+
+[[parameters]]
+name = "NELECT"
+topic = "scf"
+aliases = ["number of electrons"]
+zh = ["电子数", "带电体系"]
+summary = "Number of electrons in the calculation."
+
+[[parameters]]
+name = "LPLANE"
+topic = "troubleshooting"
+aliases = ["plane distribution"]
+zh = ["平面分布", "平面并行"]
+summary = "Distributes data plane-wise in parallel runs."
+
+[[parameters]]
+name = "NSIM"
+topic = "scf"
+aliases = ["band iteration parallelization"]
+zh = ["能带并行", "迭代并行"]
+summary = "Number of bands treated simultaneously in the iterative solver."
+
+[[parameters]]
+name = "LWAVE"
+topic = "scf"
+aliases = ["write wavecar", "wavefunctions"]
+zh = ["波函数写入", "写波函数"]
+summary = "Writes the wavefunctions to WAVECAR."
+
+[[parameters]]
+name = "LCHARG"
+topic = "scf"
+aliases = ["write chgcar", "charge density output", "chgcar"]
+zh = ["电荷密度写入", "电荷密度", "写电荷密度"]
+summary = "Writes the charge density to CHGCAR and CHG."
+
+[[parameters]]
+name = "EMIN"
+topic = "dos"
+aliases = ["lower energy bound"]
+zh = ["能量下限", "能量下界"]
+summary = "Lower bound of the energy grid for DOS output."
+
+[[parameters]]
+name = "EMAX"
+topic = "dos"
+aliases = ["upper energy bound"]
+zh = ["能量上限", "能量上界"]
+summary = "Upper bound of the energy grid for DOS output."
+
+[[parameters]]
+name = "LHFCALC"
+topic = "scf"
+aliases = ["hybrid functional", "hartree-fock"]
+zh = ["杂化泛函", "混合泛函"]
+summary = "Switches on a hybrid functional calculation."
+
+[[parameters]]
+name = "AEXX"
+topic = "scf"
+aliases = ["exact exchange fraction"]
+zh = ["精确交换比例", "精确交换"]
+summary = "Fraction of exact exchange in a hybrid functional."
+
+[[terms]]
+canonical = "hybrid functional"
+en = ["hybrid functional", "hybrid", "HSE06", "exact exchange"]
+zh = ["混合泛函", "杂化泛函"]
+parameters = ["LHFCALC", "AEXX"]
+
+[[terms]]
+canonical = "dipole correction"
+en = ["dipole correction", "dipole", "slab correction"]
+zh = ["偶极校正", "偶极修正"]
+parameters = ["LDIPOL", "IDIPOL", "DIPOL"]
+
+[[terms]]
+canonical = "parallelization"
+en = ["parallelization", "parallel", "MPI"]
+zh = ["并行", "并行计算"]
+parameters = ["NCORE", "KPAR", "NSIM", "LPLANE"]
+
+[[terms]]
+canonical = "displacement"
+en = ["displacement", "displacements"]
+zh = ["位移"]
+parameters = []
+
+[[terms]]
+canonical = "symmetry"
+en = ["symmetry", "symmetries"]
+zh = ["对称性", "对称"]
+parameters = ["ISYM", "SYMPREC"]
+
+[[terms]]
+canonical = "charge density"
+en = ["charge density", "CHGCAR"]
+zh = ["电荷密度"]
+parameters = ["LCHARG", "ICHARG"]
+
+[[terms]]
+canonical = "wavefunction"
+en = ["wavefunction", "wavefunctions", "WAVECAR"]
+zh = ["波函数"]
+parameters = ["LWAVE"]
+
+# ---------------------------------------------------------------- terms
+
+[[terms]]
+canonical = "fermi energy"
+en = ["Fermi energy", "Fermi level", "E_F"]
+zh = ["费米能", "费米能级"]
+parameters = ["EFERMI"]
+
+[[terms]]
+canonical = "band structure"
+en = ["band structure", "electronic band structure", "band dispersion"]
+zh = ["能带", "能带结构", "能带图"]
+parameters = ["KPOINTS", "NBANDS"]
+
+[[terms]]
+canonical = "density of states"
+en = ["density of states", "DOS", "total DOS", "projected DOS", "PDOS"]
+zh = ["态密度", "总态密度", "投影态密度", "分波态密度"]
+parameters = ["NEDOS", "LORBIT"]
+
+[[terms]]
+canonical = "smearing"
+en = ["smearing", "occupation smearing", "Gaussian smearing", "Methfessel-Paxton"]
+zh = ["展宽", "高斯展宽", "占据展宽"]
+parameters = ["ISMEAR", "SIGMA"]
+
+[[terms]]
+canonical = "cutoff energy"
+en = ["cutoff energy", "plane-wave cutoff", "energy cutoff"]
+zh = ["截断能", "平面波截断"]
+parameters = ["ENCUT"]
+
+[[terms]]
+canonical = "convergence test"
+en = ["convergence test", "convergence study", "converged with respect to"]
+zh = ["收敛测试", "收敛性测试", "收敛检验"]
+
+[[terms]]
+canonical = "k-point sampling"
+en = ["k-point sampling", "k-point mesh", "Brillouin zone sampling", "Monkhorst-Pack"]
+zh = ["k点采样", "k点网格", "布里渊区采样"]
+parameters = ["KPOINTS"]
+
+[[terms]]
+canonical = "structure optimisation"
+en = ["structure optimization", "geometry optimization", "ionic relaxation", "relaxation"]
+zh = ["结构优化", "几何优化", "离子弛豫", "弛豫"]
+parameters = ["IBRION", "ISIF", "NSW"]
+
+[[terms]]
+canonical = "static calculation"
+en = ["static calculation", "single point calculation", "self-consistent field", "SCF"]
+zh = ["静态计算", "单点计算", "自洽计算", "自洽场"]
+parameters = ["NSW", "EDIFF"]
+
+[[terms]]
+canonical = "primitive cell"
+en = ["primitive cell", "conventional cell", "supercell"]
+zh = ["原胞", "常规胞", "惯用胞", "超胞"]
+
+[[terms]]
+canonical = "brillouin zone"
+en = ["Brillouin zone", "high-symmetry path", "band path", "k-path"]
+zh = ["布里渊区", "高对称路径", "能带路径", "k点路径"]
+
+[[terms]]
+canonical = "band gap"
+en = ["band gap", "bandgap", "fundamental gap", "direct gap"]
+zh = ["带隙", "禁带宽度", "能隙"]
+
+[[terms]]
+canonical = "spin-orbit coupling"
+en = ["spin-orbit coupling", "spin orbit coupling", "SOC"]
+zh = ["自旋轨道耦合", "自旋轨道"]
+parameters = ["LSORBIT"]
+
+[[terms]]
+canonical = "spin polarisation"
+en = ["spin polarization", "spin polarised", "magnetic moment"]
+zh = ["自旋极化", "磁矩", "自旋"]
+parameters = ["ISPIN"]
+
+[[terms]]
+canonical = "pseudopotential"
+en = ["pseudopotential", "PAW", "projector augmented wave", "POTCAR"]
+zh = ["赝势", "投影缀加波", "PAW"]
+
+[[terms]]
+canonical = "exchange correlation"
+en = ["exchange-correlation", "exchange correlation", "functional", "GGA", "PBE"]
+zh = ["交换关联", "交换相关", "泛函"]
+
+[[terms]]
+canonical = "stress"
+en = ["stress tensor", "stress", "pressure"]
+zh = ["应力", "应力张量", "压强"]
+
+[[terms]]
+canonical = "force"
+en = ["force", "forces", "maximum force", "force convergence"]
+zh = ["力", "原子受力", "力收敛"]
+
+[[terms]]
+canonical = "total energy"
+en = ["total energy", "free energy TOTEN", "energy without entropy"]
+zh = ["总能", "总能量", "自由能"]
+
+[[terms]]
+canonical = "ionic step"
+en = ["ionic step", "ionic iteration", "electronic step"]
+zh = ["离子步", "电子步", "迭代步"]
+
+[[terms]]
+canonical = "lattice constant"
+en = ["lattice constant", "equilibrium lattice", "volume relaxation"]
+zh = ["晶格常数", "平衡晶格", "晶格弛豫"]
+
+[[terms]]
+canonical = "troubleshooting"
+en = ["troubleshooting", "error", "warning", "not correct", "failed"]
+zh = ["报错", "错误", "警告", "排错", "不收敛"]

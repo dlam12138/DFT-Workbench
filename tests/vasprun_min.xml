@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<modeling>
+  <generator>
+    <i name="program" type="string">vasp</i>
+    <i name="version" type="string">6.4.2</i>
+  </generator>
+  <incar>
+    <i name="NSW" type="int">0</i>
+    <i name="ENCUT" type="int">400</i>
+    <i name="NELM" type="int">60</i>
+    <i name="IBRION" type="int">0</i>
+  </incar>
+  <atominfo>
+    <atoms>2</atoms>
+    <types>1</types>
+    <array name="atoms">
+      <dimension dim="1">ion</dimension>
+      <field type="string">element</field>
+      <field type="int">atomtype</field>
+      <set>
+        <rc><c>Si</c><c>1</c></rc>
+        <rc><c>Si</c><c>1</c></rc>
+      </set>
+    </array>
+    <array name="atomtypes">
+      <dimension dim="1">type</dimension>
+      <field type="string">element</field>
+      <field type="string">potcar</field>
+      <field type="string">h1</field>
+      <field type="string">h2</field>
+      <field type="string">h3</field>
+      <set>
+        <rc><c>Si</c><c>Si</c><c>0</c><c>0</c><c>Si 1</c></rc>
+      </set>
+    </array>
+  </atominfo>
+  <parameters>
+    <separator name="electronic">
+      <i name="ENCUT" type="int">400</i>
+      <i name="NELM" type="int">60</i>
+      <i name="IBRION" type="int">0</i>
+    </separator>
+  </parameters>
+  <structure name="initialpos">
+    <crystal>
+      <varray name="basis">
+        <v>5.43 0 0</v>
+        <v>0 5.43 0</v>
+        <v>0 0 5.43</v>
+      </varray>
+    </crystal>
+    <varray name="positions">
+      <v>0 0 0</v>
+      <v>0.25 0.25 0.25</v>
+    </varray>
+  </structure>
+  <calculation>
+    <scstep>
+      <energy>
+        <i name="e_fr_energy">-10.1</i>
+        <i name="e_wo_entrp">-10.0</i>
+        <i name="e_0_energy">-10.1</i>
+      </energy>
+    </scstep>
+    <energy>
+      <i name="e_fr_energy">-10.1</i>
+      <i name="e_wo_entrp">-10.0</i>
+      <i name="e_0_energy">-10.1</i>
+    </energy>
+    <structure>
+      <crystal>
+        <varray name="basis">
+          <v>5.43 0 0</v>
+          <v>0 5.43 0</v>
+          <v>0 0 5.43</v>
+        </varray>
+      </crystal>
+      <varray name="positions">
+        <v>0 0 0</v>
+        <v>0.25 0.25 0.25</v>
+      </varray>
+    </structure>
+  </calculation>
+</modeling>

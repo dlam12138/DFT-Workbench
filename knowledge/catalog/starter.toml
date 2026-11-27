@@ -1,0 +1,81 @@
+schema_version = "1.0"
+catalog_version = "starter-1"
+
+[collections.starter]
+title = "DFT Workbench starter cards"
+description = "Six introductory workflow cards; not a substitute for current primary sources."
+access = "local"
+
+[sources.starter-cards]
+title = "DFT Workbench starter knowledge cards"
+kind = "knowledge_card"
+language = "zh"
+access = "local"
+redistribution = "local_only"
+collection = "starter"
+
+[[documents]]
+id = "starter-relaxation"
+source_id = "starter-cards"
+title = "Workbench starter: relaxation"
+local_path = "topics/relaxation.md"
+topics = [
+    "relaxation",
+]
+version_status = "unknown"
+ingest = "fetch"
+
+[[documents]]
+id = "starter-static-scf"
+source_id = "starter-cards"
+title = "Workbench starter: static-scf"
+local_path = "topics/static-scf.md"
+topics = [
+    "scf",
+]
+version_status = "unknown"
+ingest = "fetch"
+
+[[documents]]
+id = "starter-convergence"
+source_id = "starter-cards"
+title = "Workbench starter: convergence"
+local_path = "topics/convergence.md"
+topics = [
+    "convergence",
+]
+version_status = "unknown"
+ingest = "fetch"
+
+[[documents]]
+id = "starter-dos"
+source_id = "starter-cards"
+title = "Workbench starter: dos"
+local_path = "topics/dos.md"
+topics = [
+    "dos",
+]
+version_status = "unknown"
+ingest = "fetch"
+
+[[documents]]
+id = "starter-bands"
+source_id = "starter-cards"
+title = "Workbench starter: bands"
+local_path = "topics/bands.md"
+topics = [
+    "bands",
+]
+version_status = "unknown"
+ingest = "fetch"
+
+[[documents]]
+id = "starter-troubleshooting"
+source_id = "starter-cards"
+title = "Workbench starter: troubleshooting"
+local_path = "topics/troubleshooting.md"
+topics = [
+    "troubleshooting",
+]
+version_status = "unknown"
+ingest = "fetch"

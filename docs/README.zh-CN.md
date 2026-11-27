@@ -1,0 +1,339 @@
+<div align="center">
+
+<h1>DFT Workbench</h1>
+
+<p>面向计算材料科学的本地、插件化、Agent 无关科研工作台。<br>
+首个计算引擎：VASP。</p>
+
+<p>
+<img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
+<img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
+<img alt="VASP Target: 6.5.0" src="https://img.shields.io/badge/VASP%20Target-6.5.0-2E8B57">
+<img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
+<img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
+</p>
+
+<p><a href="../README.md">English</a> · <strong>简体中文</strong></p>
+
+<p>
+<a href="#features">功能与原则</a> ·
+<a href="#architecture-overview">架构</a> ·
+<a href="#quick-start">快速开始</a> ·
+<a href="#built-in-plugins">插件与工具</a> ·
+<a href="#integrated-projects">接入与参考项目</a> ·
+<a href="#slurm-jobs">Slurm 作业</a> ·
+<a href="#documentation">文档导航</a> ·
+<a href="#validation-scope">验证范围</a>
+</p>
+
+</div>
+
+<a id="features"></a>
+## 为什么选择 DFT Workbench
+
+工作台将科学文件访问、命令执行和证据边界明确分开：
+
+- **原始计算目录只读。** VASP 读取器只检查已登记的计算目录；派生文件写入受配置约束的输出根目录。
+- **三种入口共用一条命令总线。** CLI、Python `Workbench` 与 MCP stdio 共用 `Runtime.call` 实现。
+- **科学状态彼此区分。** `converged`、`not_converged`、`not_applicable` 和 `unknown` 不能互换。
+- **缺失值保持缺失。** 不可用的数据保持 `null` 或省略，不会被转换为 0。
+- **导出后执行核验。** CSV/JSON 数据带有 manifest，并进行回读验证；文件验证不等于科学有效性验证。
+- **本机宿主仅支持 Windows。** 其他本机操作系统会在早期以 `PLATFORM_UNSUPPORTED` 拒绝。Windows 客户端仍可通过 OpenSSH 连接远端 POSIX/Bash Slurm 站点。
+
+> [!NOTE]
+> 本项目以本地运行为主，且不依赖特定 Agent。MCP 使用本地 stdio，不提供远程 HTTP 服务。
+
+### 功能概览
+
+- 通过显式登记的 workspace 读取和比较有界 VASP 数据。
+- 使用可选的 `electronic_structure` 插件分析 DOS/PDOS、能带、采样路径带隙和 d 带中心。
+- 将选定数据集导出为 CSV 或 JSON，并生成溯源 manifest、独立回读核验。
+- 通过可选 Sumo 适配器执行固定绘图和分析操作。
+- 搜索带引用的本地科研资料库；可选 PDF/OCR worker 支持原生文本提取和本地 OCR。
+- 在本机准备 Slurm 作业计划与脚本，再通过受信的 `dftw compute` 命令执行站点检查、逐作业批准、SSH 提交、状态同步和结果取回。
+
+<a id="architecture-overview"></a>
+## 架构概览
+
+```mermaid
+flowchart LR
+    subgraph Interfaces["用户接口"]
+        CLI["CLI：dftw"]
+        Python["Python API：Workbench"]
+        MCP["MCP stdio"]
+        Worker["受限 MCP worker"]
+        MCP --> Worker
+    end
+
+    subgraph Core["Core Runtime 与守卫"]
+        Runtime["Runtime.call"]
+        Registry["命令注册表"]
+        Schema["tools.toml Schema"]
+        Workspace["WorkspaceRegistry"]
+        Output["输出与溯源"]
+        Runtime --> Registry
+        Runtime --> Schema
+        Runtime --> Workspace
+        Runtime --> Output
+    end
+
+    CLI --> Runtime
+    Python --> Runtime
+    Worker --> Runtime
+
+    subgraph Plugins["内置插件"]
+        VASP["vasp"]
+        Analysis["electronic_structure"]
+        Export["data_export"]
+        Sumo["sumo"]
+        Knowledge["knowledge"]
+        Jobs["compute_jobs"]
+    end
+
+    Registry --> VASP
+    Registry --> Analysis
+    Registry --> Export
+    Registry --> Sumo
+    Registry --> Knowledge
+    Registry --> Jobs
+```
+
+Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插件负责；跨插件调用走公开 Runtime 命令。
+
+<a id="built-in-plugins"></a>
+## 内置插件与工具
+
+| 组件 | 默认状态 | 能力 |
+|---|---|---|
+| Core | 始终加载 | Runtime、配置、workspace 注册表、统一结果信封、路径守卫、溯源，以及 CLI/Python/MCP 接口和 `core.echo`。 |
+| `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
+| `data_export` | 默认启用 | CSV/JSON 导出、manifest、回读核验和 `data_export.export_electronic`。 |
+| `electronic_structure` | 可选 | 经 VASP 公共命令派生 DOS/PDOS、能带、采样路径带隙和 d 带中心。 |
+| `sumo` | 可选 | Sumo 3.0.0 能力发现、六个类型化操作，以及兼容的 `sumo.plot` / `sumo.validate` 工具。 |
+| `knowledge` | 可选 | 通过 `knowledge.search` 和 `knowledge.read` 进行带引用的本地检索；维护命令仍是受信本地操作。 |
+| `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
+
+默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **14 个工具**。启用全部六个内置插件时共 **32 个工具**。独立 starter 精确提供 **3 个工具**：`core.echo`、`knowledge.search` 和 `knowledge.read`。
+
+> [!IMPORTANT]
+> 作业结束不代表科学收敛。文件完整性、解析状态、科学适用性和图像审核属于不同证据。
+
+<a id="quick-start"></a>
+## 快速开始
+
+### 独立 Wheel 与本地 Starter
+
+请按[交付指南](DELIVERY.md)构建并安装 wheel。starter 只能初始化到全新、空的 home，或尚不存在的 home。不要先对该 home 运行 `doctor` 等会创建文件的命令。如果当前 PowerShell 会话设置了 `DFTW_CONFIG`，请先移除该环境变量。
+
+```powershell
+# 使用干净 wheel 安装环境中的 dftw
+dftw --home E:\dftw-starter-new starter init
+dftw --home E:\dftw-starter-new knowledge fetch
+dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
+```
+
+starter 导出六张入门知识卡、词表和纯本地 catalog（包括 `catalog/starter.toml`），注册 `starter` workspace，并且只启用 `knowledge`。fetch 只读取这些本地卡片，不访问网络。适用性保持 unknown；不包含私有 GaAs 数据、第三方快照、OCR 资源或 Sumo 环境。
+
+### 开发者快速开始（Windows、Python 3.13）
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[vasp,mcp,dev]"
+
+dftw doctor
+dftw plugins list
+dftw workspace add --name project --path "E:\path\to\vasp-project"
+dftw --json call vasp.scan_workspace --params '{"workspace_id":"project"}'
+dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","calculation_path":"calc-001"}'
+dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
+```
+
+本机运行要求 Windows 与 CPython 3.13。首次检查若不想使用已有配置，请为诊断单独指定一个 home。
+
+### 电子结构分析
+
+启用可选分析插件后，通过共享命令总线调用。`data_export.export_electronic` 由 `data_export` 暴露，并在调用时按需使用分析插件。
+
+```powershell
+dftw plugins enable electronic_structure
+dftw --json call electronic_structure.dos --params '{"workspace_id":"project","calculation_path":"calc-001","energy_reference":"calculation_fermi","limit":64}'
+dftw --json call electronic_structure.band_gap --params '{"workspace_id":"project","calculation_path":"calc-001"}'
+dftw --json call data_export.export_electronic --params '{"workspace_id":"project","calculation_path":"calc-001","dataset":"pdos","elements":["Ga"],"orbitals":["d"],"format":"csv"}'
+```
+
+VASP 原生读取器提供有界 DOSCAR、EIGENVAL、PROCAR 和电子上下文记录。独立分析插件据此计算 DOS/PDOS、能带、采样路径带边和 d 带中心。数据布局和科学验证范围以 [P0_STATUS](P0_STATUS.md) 为准。
+
+<a id="slurm-jobs"></a>
+### VASP 作业提交到 Slurm
+
+桌面环境可用 `dftw compute settings` 打开站点设置表单。无桌面的 Windows 环境可用 `dftw compute init` 创建配置模板。启用可选的 `compute_jobs` 插件并将 `PROFILE`、`INPUT_SET` 替换为已配置的站点和输入集别名，然后依次检查站点、准备计划、审阅并批准具体作业，再用本机 CLI 管理作业：
+
+```powershell
+dftw plugins enable compute_jobs
+dftw compute check PROFILE INPUT_SET
+dftw --json call compute_jobs.prepare --params '{"profile_id":"PROFILE","input_set_id":"INPUT_SET","memory_mib_per_node":2048,"walltime_min":30}'
+dftw compute approve RUN_ID
+dftw compute submit RUN_ID
+dftw compute sync RUN_ID
+dftw compute fetch RUN_ID
+```
+
+`compute_jobs.prepare` 会在派生输出根目录生成可审阅的计划和脚本。受信本机命令负责站点检查、逐作业批准、SSH 提交、状态同步和完整性核验后的结果取回。详见 [Slurm 作业指南](COMPUTE_JOBS.md)。
+
+### Sumo 绘图与操作
+
+安装并配置可选 Sumo 后端，先调用 `sumo.capabilities` 查看已安装 API 的覆盖范围和支持的输入，再选择固定的类型化操作：`sumo.bandplot`、`sumo.dosplot`、`sumo.phonon_bandplot`、`sumo.optplot`、`sumo.bandstats` 或 `sumo.kgen`。兼容的 `sumo.plot` 和 `sumo.validate` 仍可使用。六种操作只接受声明过的类型化参数，不开放任意 CLI flags 或 `kwargs`。
+
+### 科研资料库、PDF、OCR 与 MinerU
+
+使用 `knowledge.search` 和 `knowledge.read` 进行有界、带引用的检索。受信本地维护命令负责 catalog fetch、本地文件入库、索引重建、撤回、校验和评测。没有独立的 `knowledge.import` 命令。
+
+默认 PDF 流程及可选离线 RapidOCR 后端仍可使用。MinerU 4.2.3 是可选的本地 PDF worker，可提取原生文本并对扫描页执行 OCR。OCR 引用保留页码位置，但需要回查源 PDF；OCR 文本不能作为参数值的依据。详见[知识库指南](KNOWLEDGE.md)和[OCR 后端指南](../knowledge/OCR_BACKEND.md)。
+
+### 三种接口保持一致
+
+三种入口调用同一套命令实现：
+
+```powershell
+dftw --json call core.echo --params '{"message":"parity"}'
+```
+
+```python
+from dft_workbench import Workbench
+
+with Workbench.from_config() as workbench:
+    print(workbench.call("core.echo", message="parity").to_jsonable())
+```
+
+```text
+dftw mcp serve
+# MCP 客户端通过 tools/list 发现 core_echo，再用 tools/call 调用。
+```
+
+MCP 工具名将命令中的点替换为下划线，例如 `core.echo` 对应 `core_echo`。MCP 调用在受限 worker 中执行，并使用连接建立时的配置快照。
+
+## Workspace 与安全模型
+
+注册源目录是由受信本机用户执行的操作：
+
+```powershell
+dftw workspace add --name catalyst-project --path "D:\DFT\project"
+dftw workspace list
+```
+
+工具接收 `workspace_id` 和相对路径，不接受模型任意提供的绝对路径。每次读取时都会重新校验解析后的路径及单个文件；遍历路径、绝对路径、链接、超大文件以及越出注册根目录的路径都会被拒绝。原始 VASP 计算目录保持只读。
+
+模型可见结果不会暴露 POTCAR 正文或原始 traceback。结果仅包含有界、已声明的记录；现有 knowledge search/read 契约允许返回有界的规范化引用段落，且段落正文不会进入日志。
+
+<a id="integrated-projects"></a>
+## 接入与参考项目
+
+### 已接入的核心依赖、可选后端与协议
+
+| 项目 | 接入方式与用途 | 随包/环境边界 |
+|---|---|---|
+| [pymatgen](https://github.com/materialsproject/pymatgen) | 版本范围 `>=2026.1,<2027`；VASP XML、结构和输入解析的可选 `vasp` extra，使用 `Vasprun`、`Poscar`、`Incar` 和 `Kpoints`。 | 可选 Python 依赖；不属于 core 安装。 |
+| [Sumo](https://github.com/SMTG-Bham/sumo) | 可选隔离插件使用 `sumo==3.0.0`，提供电子/声子能带、DOS/PDOS、光学响应、能带统计和 k 点路径生成。Sumo 上游 API 还处理其支持的 [Phonopy](https://github.com/phonopy/phonopy) 声子输入和 [SeeK-path](https://github.com/materialscloud-org/seekpath) 高对称 k 路径。 | 通过固定 worker 环境使用可选后端；可用 API 由 `sumo.capabilities` 探测。 |
+| [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) | 固定为 `mcp==2.3.0`，用于本地 stdio 工具服务器和受限 worker 生命周期。 | 可选 `mcp` extra；已验证的 SDK 版本仅此固定版本。 |
+| [Pydantic](https://github.com/pydantic/pydantic) | Pydantic v2 严格模型用于校验版本化、强类型数据契约；声明范围为 `>=2.10,<3`。 | Core 依赖。 |
+| [tomli-w](https://github.com/hukkin/tomli-w) | 写入 TOML 配置；声明范围为 `>=1.0,<2`。 | Core 依赖。 |
+| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` 是固定构建工具链的一部分，用于可复现的 Windows 打包。 | 构建依赖，不是运行时依赖。 |
+| [SQLite FTS5](https://www.sqlite.org/fts5.html) | 为 `knowledge` 插件提供本地全文索引和双语检索。 | 通过 Python 使用本地 SQLite；无需远端检索服务。 |
+| [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / [pypdf](https://github.com/py-pdf/pypdf) | `knowledge` 插件可选的原生 PDF 文本提取后端。 | 单独配置的本地 worker 依赖；基础包不会安装。 |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) + [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 可选离线 CPU OCR 后端；文档所述本地环境固定 `rapidocr-onnxruntime==1.3.25` 和 `onnxruntime==1.31.1`。 | 使用独立本地环境和模型资源；不包含在项目 wheel 中。 |
+| [MinerU](https://github.com/opendatalab/MinerU) | 可选 PDF 专用 worker，固定为 `4.2.3`，用于原生文本提取和扫描页本地 OCR。 | 需要独立本地环境和已核验的模型文件；不随包分发。 |
+| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | 可选 `compute_jobs` 插件准备计划；受信 Windows 命令通过密钥 SSH 执行远端 Slurm 检查和获批作业，涉及 `sbatch`、`squeue`、`sacct`、`srun` 和 `sinfo`。 | Slurm 与远端 VASP 由站点提供；Windows 宿主需提供可用的 OpenSSH 客户端。 |
+
+### 外部协同软件与 Agent 宿主
+
+这些软件和宿主均需由用户或计算站点单独安装，不随 DFT Workbench wheel 分发。
+
+| 软件或宿主 | 与 DFT Workbench 的关系 | 分发与验证边界 |
+|---|---|---|
+| [VASP](https://www.vasp.at/) | 只读解析、电子结构分析和 Slurm 脚本生成所面向的主要 DFT 引擎；当前目标为 `6.5.0`。 | 不随包分发。用户须持有独立 VASP 许可，并由站点提供可执行程序。 |
+| [Origin / OriginPro](https://www.originlab.com/) | 可选外部桌面软件，通过 `vasp-origin-tutorial-plots` skill 支持可编辑 `.opju` 工作流。 | 不是运行时依赖，也不包含在 wheel 中。 |
+| [OpenAI Codex](https://openai.com/codex/)、[DSH](https://www.npmjs.com/package/%40deepseek-ai/dsh)（`@deepseek-ai/dsh`）和 [Claude Code](https://code.claude.com/docs/en/memory) | 外部 Agent 宿主；项目按 Agent 无关原则设计，并记录 MCP 与指令文件兼容方式。 | 各宿主的指令发现和验收范围不同。详见 [Agent 兼容性](AGENT_COMPATIBILITY.md) 和 [P0 状态](P0_STATUS.md)。 |
+
+### 设计参考与科研生态项目
+
+以下公开项目是科研或架构参考，不是 DFT Workbench 的运行时依赖：
+
+| 项目 | 参考主题 |
+|---|---|
+| [VASP Wiki](https://www.vasp.at/wiki/) | VASP 输入、标签、收敛和工作流的主要科研资料来源。 |
+| [ASE](https://gitlab.com/ase/ase) | 原子结构和计算材料工作流。 |
+| [custodian](https://github.com/materialsproject/custodian) | 计算工作流中的错误处理和作业管理边界。 |
+| [AiiDA](https://github.com/aiidateam/aiida-core) 与 [aiida-vasp](https://github.com/aiida-vasp/aiida-vasp) | 保留溯源信息的工作流与 VASP 集成设计。 |
+| [atomate2](https://github.com/materialsproject/atomate2) | 类型化工作流数据和计算材料工作流。 |
+| [pyiron](https://github.com/pyiron/pyiron_base) | 工作流组织和计算材料项目结构。 |
+
+<a id="documentation"></a>
+## 文档导航
+
+### 入门
+
+| 文档 | 说明 |
+|---|---|
+| [项目指令](../AGENTS.md) | 任务路由、工程边界与必读资料 |
+| [English README](../README.md) | 英文项目介绍与快速导航 |
+| [贡献与验证](CONTRIBUTING.md) | 开发流程和只读文档检查 |
+| [CLI 参考](CLI.md) | 本地命令、选项和退出码 |
+| [公共 API](API.md) | CLI、Python、MCP、工具 Schema 和调用契约 |
+| [MCP 接入](MCP.md) | stdio 配置、工具目录、限额和生命周期 |
+| [交付与本地 Starter](DELIVERY.md) | 可复现构建、源码外独立安装与离线 starter |
+
+### 工作流
+
+| 文档 | 说明 |
+|---|---|
+| [Slurm 作业](COMPUTE_JOBS.md) | 桌面配置、无桌面设置、作业审阅、提交和取回 |
+| [Sumo 工作流](SUMO_WORKFLOW.md) | 后端设置及固定绘图/分析操作 |
+| [Sumo Agent 指南](SUMO_AGENT_GUIDE.md) | 操作选择和结果解读 |
+| [科研资料库](KNOWLEDGE.md) | 来源、修订、引用、检索和维护 |
+| [PDF 与 OCR 后端](../knowledge/OCR_BACKEND.md) | 可选本地 PDF 提取和 OCR 设置 |
+| [绘图 Skills](../skills/README.md) | 随源码保留的 Sumo 与 Origin 绘图流程 |
+
+### 契约与验证
+
+| 文档 | 说明 |
+|---|---|
+| [架构](ARCHITECTURE.md) | Runtime 分层、依赖和数据流 |
+| [插件](PLUGINS.md) | 内置插件契约和扩展边界 |
+| [数据 Schema](DATA_SCHEMA.md) | 共用模型、字段和科学状态 |
+| [安全模型](SECURITY.md) | workspace、输出、进程和日志边界 |
+| [验证计划](VALIDATION.md) | 证据类型和验证方法 |
+| [当前状态](P0_STATUS.md) | 唯一权威的实现与验证矩阵 |
+| [Agent 兼容性](AGENT_COMPATIBILITY.md) | 指令发现机制及宿主限制 |
+| [ADR 索引](adr/README.md) | 架构决策及其状态 |
+
+### 历史与规划
+
+| 文档 | 说明 |
+|---|---|
+| [开发任务](DEVELOPMENT_TASKS.md) | 按日期记录的实现任务 |
+| [项目规范](../PROJECT_SPEC.md) | 产品设计历史和原始范围 |
+| [变更日志](../CHANGELOG.md) | 未发布及已发布变更 |
+
+<a id="validation-scope"></a>
+## 验证范围与许可证
+
+当前 VASP 目标版本精确为 **6.5.0**。真实数据接受范围为 VASP 6.5.0 GaAs，条件是 `ISPIN=1`、无 SOC、无 hybrid。该证据不代表已覆盖其他 VASP 版本或更广泛的材料与参数组合。完整实现/验证矩阵见 [P0_STATUS](P0_STATUS.md)。
+
+Trajectory 文件、Parquet 导出和原始 CHGCAR 读取器**尚未实现**。原生读取器不会读取 POTCAR 正文、WAVECAR、CHG 或 CHGCAR。适配器 fixture 或代码已实现本身，不能单独作为科学接受证据。
+
+README 和 docs 是源码分发包（sdist）的构建输入；它们不属于运行时 wheel 文档。因此修改文档会改变 sdist 输入，但不代表已构建或验收新的发布包。
+
+> [!TIP]
+> 查询后端、宿主、数据集或 VASP 参数是否受支持时，请以 `docs/P0_STATUS.md` 中有日期的证据和边界为准。
+
+### 许可证与商业授权
+
+Copyright © 2026 `dlam12138`.
+
+DFT Workbench 采用 **AGPL-3.0 + 商业双许可** 模式：
+
+- **开源许可（[GNU AGPL-3.0](../LICENSE)）**：个人学习、高校/科研院所与开源项目可依据 GNU Affero General Public License v3.0 条款免费使用、修改与分发。
+- **商业授权**：如需在闭源产品、商业集成或商业服务中使用本项目而不受 AGPL-3.0 开源条款约束，请联系版权持有人 `dlam12138` 获取商业许可。
+
+外部软件与可选后端（如 VASP、Origin、Sumo、MinerU 及 OCR 模型）均不随包分发，仍各自遵守其原有许可证。

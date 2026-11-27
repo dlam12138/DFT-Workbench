@@ -1,0 +1,4 @@
+interface:
+  display_name: "VASP Origin 教程绘图"
+  short_description: "Colored tutorial-style VASP figures and editable Origin projects"
+  default_prompt: "Use $vasp-origin-tutorial-plots to plot my validated VASP results in Origin following the supplied tutorial."
