@@ -242,6 +242,18 @@ dftw --json call data_export.export --params '{"workspace_id":"project","calcula
 
 The local host requires Windows and CPython 3.13. Use a fresh diagnostic home for first-run checks if you do not want to touch an existing configuration.
 
+### Optional Backends & Where They Live
+
+You do **not** need to download optional backends or models into the repository folder. DFT Workbench never auto-installs packages or downloads models at runtime; each optional tier lives in its own clean location and is bound through local user configuration (`%APPDATA%\dft-workbench\config.toml`, or `--home` / `DFTW_HOME`):
+
+| Tier | Backends | How to install & bind | Where it lives |
+|---|---|---|---|
+| **Python extras** | `pymatgen` (`[vasp]`), `mcp` (`[mcp]`), `dev` | `pip install "dft-workbench[vasp,mcp]"` or `pip install -e ".[vasp,mcp,dev]"` | Your active Python 3.13 virtual environment |
+| **Isolated local backends** | `Sumo 3.0.0`, `RapidOCR` + ONNX models, `MinerU` | Install in any separate local venv/folder (or use `knowledge/scripts/install_ocr_site.py`), then bind via `dftw setup sumo --python-executable ...` or `[plugins.knowledge]` in `config.toml` | Any local directory outside tracked repo paths (`.venv-sumo` / `.ocr-site` are only git-ignored dev conventions) |
+| **External / site software** | `VASP`, `Slurm`, `Origin` (optional OPJU) | Independently installed/licensed; configure Slurm via `dftw compute settings` or `dftw compute init` | External host / cluster or separate licensed desktop app |
+
+Run the zero-write check `dftw setup check` at any time to see what is configured or missing. If you open this repository with a coding Agent, it follows [AGENTS.md](AGENTS.md) to diagnose with `dftw setup check` first, guide placement outside tracked paths, and ask for your confirmation before installing packages or editing persistent configuration. See [SUMO_WORKFLOW](docs/SUMO_WORKFLOW.md), [OCR_BACKEND](knowledge/OCR_BACKEND.md), [KNOWLEDGE](docs/KNOWLEDGE.md), and [COMPUTE_JOBS](docs/COMPUTE_JOBS.md) for per-backend setup details.
+
 ### Electronic Structure Analysis
 
 Enable the optional analysis plugin, then call its tools through the shared command bus. `data_export.export_electronic` is exposed by `data_export` and calls the analysis plugin on demand.

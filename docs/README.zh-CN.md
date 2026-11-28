@@ -245,6 +245,18 @@ dftw --json call data_export.export --params '{"workspace_id":"project","calcula
 
 本机运行要求 Windows 与 CPython 3.13。首次检查若不想使用已有配置，请为诊断单独指定一个 home。
 
+### 可选后端与安装位置说明
+
+**无需**将可选后端或模型手动下载到项目源码目录中。DFT Workbench 运行时不会自动联网装包或下载模型；三类可选后端各自独立存放，并通过本机用户配置（默认 `%APPDATA%\dft-workbench\config.toml`，或由 `--home` / `DFTW_HOME` 指定）绑定路径：
+
+| 类别 | 对应后端 | 安装与绑定方式 | 存放位置 |
+|---|---|---|---|
+| **Python 可选依赖** | `pymatgen`（`[vasp]`）、`mcp`（`[mcp]`）、`dev` | 执行 `pip install "dft-workbench[vasp,mcp]"` 或 `pip install -e ".[vasp,mcp,dev]"` | 当前使用的 Python 3.13 虚拟环境 |
+| **独立本地后端** | `Sumo 3.0.0`、`RapidOCR` + ONNX 模型、`MinerU` | 安装在任意独立本地目录或虚拟环境（OCR 亦可用 `knowledge/scripts/install_ocr_site.py`），再通过 `dftw setup sumo --python-executable ...` 或 `config.toml` 的 `[plugins.knowledge]` 绑定路径 | 磁盘任意非 Git 跟踪目录（`.venv-sumo` / `.ocr-site` 仅是受 `.gitignore` 忽略的开发惯例） |
+| **外部 / 机群软件** | `VASP`、`Slurm`、`Origin`（可选 OPJU） | 由用户或机群独立安装与授权；Slurm 站点使用 `dftw compute settings` 或 `dftw compute init` 配置 | 远端计算集群或本机独立授权软件 |
+
+随时可运行零写入的 `dftw setup check` 查看哪些组件已就绪或待配置。如果使用编码 Agent 打开本仓库，Agent 会按 [AGENTS.md](../AGENTS.md) 先运行只读诊断、引导将后端安装在仓库跟踪目录之外，并在装包或改写持久配置前征求你的确认。各后端详细配置见 [SUMO_WORKFLOW](SUMO_WORKFLOW.md)、[OCR_BACKEND](../knowledge/OCR_BACKEND.md)、[KNOWLEDGE](KNOWLEDGE.md) 与 [COMPUTE_JOBS](COMPUTE_JOBS.md)。
+
 ### 电子结构分析
 
 启用可选分析插件后，通过共享命令总线调用。`data_export.export_electronic` 由 `data_export` 暴露，并在调用时按需使用分析插件。

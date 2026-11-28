@@ -74,6 +74,17 @@ Knowledge revisions include document id, raw hash, full pipeline policy and fina
 - 桌面使用场景中的多字段配置优先提供表单。标明必填项，提供合理的默认值和必要的示例。本机文件路径可通过文件选择器填写。输入出错时指出字段和修正办法，保存或检查后给出明确反馈。
 - 界面复用现有校验和业务入口，兼顾脚本和无桌面用法。交付前通过实际入口走通首次使用和常见错误恢复，并验证持久设置在重新打开后可以读回。
 
+### 可选后端诊断与安装引导
+
+- 先只读诊断，不盲目重装：在建议或执行任何安装前，先运行零写入的 `dftw setup check`（支持 `--component sumo` / `--component compute`），或在临时诊断 home 上运行 `dftw doctor`，查明缺失项与当前配置。
+- 按三层区分安装方式，**不要求用户把可选后端放进仓库目录**：
+  1. **Python extras**（`vasp`/`pymatgen`、`mcp`、`dev`）：通过 `pip` 直接安装到当前 Python 3.13 主虚拟环境。
+  2. **独立本地后端**（`Sumo`、`RapidOCR`、`MinerU` 及本地 ONNX 模型）：可安装在磁盘任意独立目录或虚拟环境（`.venv-sumo`、`.ocr-site` 仅是受 `.gitignore` 忽略的开发惯例，不是强制路径），再由本机受信任入口 `dftw setup sumo --python-executable ...` 或用户 `config.toml` 的 `[plugins.knowledge]` 绑定路径；运行时绝不自动联网装包或下模型。
+  3. **外部/站点软件**（`VASP`、`Slurm`、`Origin`）：由用户或机群独立安装与授权；Slurm 站点通过 `dftw compute settings` / `dftw compute init` 配置，并用 `dftw setup check --component compute`（离线）与 `dftw compute check`（SSH 只读预检）核验。
+- 严禁把大型虚拟环境、OCR/MinerU 模型、私钥或原始 VASP 计算文件放进 Git 跟踪目录。
+- 任何装包、下载模型、改写持久配置（`config.toml` / `compute.toml`）或连接远端 Slurm 集群的操作，必须先向用户说明落盘位置并获明确确认。
+- 已声明或已安装不等同于可用或科学已验收；启用后核查 `sumo.capabilities`、`dftw setup check` 及 [P0_STATUS](docs/P0_STATUS.md)。详见 [SUMO_WORKFLOW](docs/SUMO_WORKFLOW.md)、[OCR_BACKEND](knowledge/OCR_BACKEND.md) 与 [COMPUTE_JOBS](docs/COMPUTE_JOBS.md)。
+
 ## Engineering rules
 
 1. One business implementation: public scientific calls use `Runtime.call`; never duplicate parser logic in CLI/MCP. Trusted workspace/config/starter administration is local, not a model tool.
