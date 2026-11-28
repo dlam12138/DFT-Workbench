@@ -107,17 +107,84 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 | 组件 | 默认状态 | 能力 |
 |---|---|---|
 | Core | 始终加载 | Runtime、配置、workspace 注册表、统一结果信封、路径守卫、溯源，以及 CLI/Python/MCP 接口和 `core.echo`。 |
-| `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
+| `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较、阶段交接检查，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
 | `data_export` | 默认启用 | CSV/JSON 导出、manifest、回读核验和 `data_export.export_electronic`。 |
 | `electronic_structure` | 可选 | 经 VASP 公共命令派生 DOS/PDOS、能带、采样路径带隙和 d 带中心。 |
 | `sumo` | 可选 | Sumo 3.0.0 能力发现、六个类型化操作，以及兼容的 `sumo.plot` / `sumo.validate` 工具。 |
 | `knowledge` | 可选 | 通过 `knowledge.search` 和 `knowledge.read` 进行带引用的本地检索；维护命令仍是受信本地操作。 |
-| `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
+| `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本，支持 basic、DOS 和 band 结果集；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
 
-默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **14 个工具**。启用全部六个内置插件时共 **32 个工具**。独立 starter 精确提供 **3 个工具**：`core.echo`、`knowledge.search` 和 `knowledge.read`。
+默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **15 个工具**。启用全部六个内置插件时共 **33 个工具**。独立 starter 精确提供 **3 个工具**：`core.echo`、`knowledge.search` 和 `knowledge.read`。
 
 > [!IMPORTANT]
 > 作业结束不代表科学收敛。文件完整性、解析状态、科学适用性和图像审核属于不同证据。
+
+## 效果展示
+
+![Agent 检查合成 Si 的收敛状态](assets/demo/agent-convergence.png)
+*合成 Si（VASP 6.5.0 格式）演示；不是真实计算，也不构成科学验收。*
+
+![合成 Si 的能带与 DOS 图](assets/demo/band-dos.png)
+*合成 Si（VASP 6.5.0 格式）演示；不是真实计算，也不构成科学验收。*
+
+![Workbench 计算设置窗口](assets/demo/compute-settings.png)
+*隔离临时设置窗口中的 example-cluster 占位值；不是实际站点配置或验收，路径仅作演示。*
+
+## v0.2 工作流入口
+
+### 五分钟公开演示（`examples/si650`）
+
+从仓库根目录运行合成 Si 工作流，查看收敛、电子结构分析、数据导出和回读核验。演示使用运行时生成的 fixture，不是 VASP 实算，也不代表硅材料的科学验收。
+
+```powershell
+$work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
+.\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
+```
+
+参见[演示说明](../examples/si650/README.md)和[预期结果](../examples/si650/expected.json)。
+
+### 隔离的三分区用户工作区
+
+`inbox` 必须位于 `security.output_root` 之外；`runs` 和 `deliverables` 位于输出根目录内。
+
+```powershell
+dftw workspace init --id catalyst --name "Catalyst project" --inbox-root "D:\DFT\inbox"
+dftw workspace paths catalyst
+dftw workspace collect catalyst --task review --run-id RUN_ID
+```
+
+### 一条命令检查与配置
+
+```powershell
+dftw setup check
+dftw setup check --component compute --profile SITE_ID
+dftw setup check --component sumo
+dftw setup sumo --python-executable "D:\sumo-env\Scripts\python.exe" --output-root "D:\DFT\output"
+```
+
+`setup check` 在不存在或空 home 上零写入，可先于 `starter init` 运行。Sumo 检查使用隔离临时配置。
+
+### 阶段交接检查
+
+比较松弛阶段 `CONTCAR` 与后续静态计算的 `POSCAR`，并检查源收敛证据和参数差异：
+
+```powershell
+dftw --json call vasp.check_stage_handoff --params '{"source_workspace_id":"project","source_calculation_path":"relax","target_workspace_id":"project","target_calculation_path":"static"}'
+```
+
+字节一致不证明几何等价。
+
+### Slurm `band` 结果取回
+
+`compute_jobs.prepare` 可指定 `result_set="band"`，在七个基础文件外增加 `EIGENVAL` 和 `PROCAR`，结果清单 schema 为 3.0。取回仍受单文件和站点总量限制。
+
+```powershell
+dftw --json call compute_jobs.prepare --params '{"profile_id":"SITE_ID","input_set_id":"INPUT_SET","memory_mib_per_node":8192,"walltime_min":30,"result_set":"band"}'
+```
+
+### 公开研究 Skill
+
+[VASP 研究工作流 Skill](../skills/vasp-research-workflow/README.md) 是基于公开 VASP Wiki 独立撰写的跨 Agent 方法指南。清单驱动安装器支持 `-List`、`-Check` 和 `-TargetDir`；安装后请显式要求 Agent 加载，不会自动更新活跃会话。
 
 <a id="quick-start"></a>
 ## 快速开始
@@ -159,7 +226,7 @@ dftw --home E:\dftw-starter-new knowledge fetch
 dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
 ```
 
-starter 导出六张入门知识卡、词表和纯本地 catalog（包括 `catalog/starter.toml`），注册 `starter` workspace，并且只启用 `knowledge`。fetch 只读取这些本地卡片，不访问网络。适用性保持 unknown；不包含私有 GaAs 数据、第三方快照、OCR 资源或 Sumo 环境。
+starter 导出六张自有知识卡和本地 catalog 资源，注册 `starter` workspace，并且只启用 `knowledge`。fetch 只读取这些本地卡片，不访问网络。适用性保持 unknown；不包含私有 GaAs 数据、第三方快照、OCR 资源或 Sumo 环境。
 
 ### 开发者快速开始（Windows、Python 3.13）
 
@@ -319,7 +386,7 @@ dftw workspace list
 | [Sumo Agent 指南](SUMO_AGENT_GUIDE.md) | 操作选择和结果解读 |
 | [科研资料库](KNOWLEDGE.md) | 来源、修订、引用、检索和维护 |
 | [PDF 与 OCR 后端](../knowledge/OCR_BACKEND.md) | 可选本地 PDF 提取和 OCR 设置 |
-| [绘图 Skills](../skills/README.md) | 随源码保留的 Sumo 与 Origin 绘图流程 |
+| [研究 Skills](../skills/README.md) | 仓库 Skills 和安装边界 |
 
 ### 契约与验证
 

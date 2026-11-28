@@ -54,6 +54,8 @@ flowchart LR
 | `core/plugin_manager.py` | 发现内置插件、校验 Manifest、依赖排序、加载/失败隔离 |
 | `core/config.py` | 配置读取、校验、原子保存、路径基准 |
 | `core/workspace.py` | Workspace 注册表和只读路径解析 |
+| `workspace_layout.py` | 受信本机三分区用户工作区的初始化、路径摘要与已发布结果收集 |
+| `setup_admin.py` | 受信本机冷启动组件诊断与 Sumo 设置引导服务 |
 | `core/security.py` | 路径边界、symlink/junction、大小和输出保护 |
 | `core/tool_schema.py` | 工具参数 Schema 校验和 JSON Schema 生成 |
 | `core/models.py` | 统一数据模型、状态、来源类型、Manifest |
@@ -62,6 +64,7 @@ flowchart LR
 | `interfaces/mcp_server.py` | 官方 MCP SDK stdio 适配层 |
 | `interfaces/python_api.py` | `Workbench` Python API |
 | `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，以及有界 DOSCAR/EIGENVAL/PROCAR 原生读取和电子上下文 |
+| `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
 | `plugins/data_export` | P0 序列及电子分析结果导出：CSV/JSON + Manifest + 回读核验 |
 | `plugins/sumo` | 可选 Integration Plugin：固定 Worker 驱动 Sumo 绘图与校验 |
@@ -71,6 +74,8 @@ flowchart LR
 | `interfaces/compute_settings.py` | 本机服务器设置窗口，复用站点配置模型及只读预检 |
 
 目录前缀为 `src/dft_workbench/`。`__main__.py`/pyproject 的 console entry 指向 CLI；包顶层导出 Workbench。`starter.py` 是受信本地初始化流程，不是插件/模型工具。`knowledge/` 是人工资料输入，`skills/` 是研究方法，`scripts/` 是开发/交付/显式本地维护；这些层不参与插件动态发现。
+
+三分区 workspace 和 setup 管理调用属于受信本机 CLI，不注册为 Runtime/MCP 模型工具。工作区布局服务将用户 inbox 放在 `security.output_root` 之外，并将派生 runs 与 deliverables 放在输出根下；结果收集通过 no-replace 发布及 manifest 记录衔接只读科学数据。`setup check` 对空 home 不写配置，并以本地离线检查诊断可选组件。
 
 ## 3. 启动与插件生命周期
 
@@ -101,6 +106,7 @@ flowchart TB
     Convergence["vasp.check_convergence - electronic / ionic / completion states"]
     Series["vasp.extract_series - ionic energy / SCF / force summary"]
     Compare["vasp.compare_calculations - comparability gates"]
+    Handoff["vasp.check_stage_handoff - bounded stage evidence"]
     Export["data_export.export - CSV / JSON / manifest / read-back"]
     Readers["vasp.read_doscar / read_eigenval / read_procar / read_electronic_context"]
     Analysis["electronic_structure.dos / bands / band_gap / d_band_center"]
@@ -109,6 +115,7 @@ flowchart TB
     Consumers["Origin / Python / other tools"]
 
     Workspace --> Scan --> Inspect --> Convergence --> Series --> Compare --> Export
+    Inspect --> Handoff
     Export --> Readers --> Analysis --> ElectronicExport --> Validate --> Consumers
 ```
 
@@ -145,7 +152,7 @@ knowledge 发布修订的身份包含原始内容、完整策略和最终正文�
 legacy rebuild 保留旧选择；首次 ingest 先从已发布活动索引建立基线，不能扫描未提交规范化目录来选当前修订。
 查询同时检查当前 catalog 和持久 tombstone；撤回/恢复的失败关闭顺序、历史 manifest 与 catalog_metadata 的分离见 [KNOWLEDGE](KNOWLEDGE.md)。
 
-`starter init` 是受信本地管理流程，在新空 home 中导出包内允许的六张入门知识卡/词表并注册本地 workspace；不注册模型维护工具。
+`starter init` 是受信本地管理流程，在新空 home 中导出包内允许的自有六卡/词表并注册本地 workspace；不注册模型维护工具。
 wheel/sdist 的资源与源码外安装边界见 [DELIVERY](DELIVERY.md)。当前实现/验证状态唯一在 [P0_STATUS](P0_STATUS.md)。
 
 ## 8. 实际依赖和隔离流程
@@ -185,9 +192,9 @@ flowchart LR
 2. Sumo 的已登记源/companions → 大小/身份/hash 检查 → 新 run 快照 → 固定上游 API → 图/科学坐标/统计或 k 点 → operation-specific 回读 → manifest。源目录不作 worker cwd。
 3. knowledge 的受信 catalog → fetch/本地读取 → 不可变修订 → 规范化正文/chunks → staging DB/验证 → 发布 generation/active 指针；模型查询读取活动索引并同时施加当前 catalog/tombstone 守卫。PDF/OCR 只在维护提取路径运行。
 
-starter 则在新空 home 导出允许的六张入门知识卡/词表，注册 workspace、只启用 knowledge，再由本地 fetch 建索引；它不交付完整私有语料或科学后端。
+starter 则在新空 home 导出允许的自有六卡/词表，注册 workspace、只启用 knowledge，再由本地 fetch 建索引；它不交付完整私有语料或科学后端。
 
-VASP 计算作业由 `compute_jobs.prepare` 在派生输出根生成脚本和计划。受信本机 `dftw compute` 按本地作业号核对批准并调用 SSH 适配器，使用站端专用运行目录及 Slurm 回执管理作业。确认终态后按批准计划取回固定文件集合，其中 DOS 集合在七个基础文件之外包含 DOSCAR。文件校验后接入现有 Workspace 读取和分析链。[ADR 0013](adr/0013-vasp-compute-jobs.md)
+VASP 计算作业由 `compute_jobs.prepare` 在派生输出根生成脚本和计划。受信本机 `dftw compute` 按本地作业号核对批准并调用 SSH 适配器，使用站端专用运行目录及 Slurm 回执管理作业。确认终态后按批准计划取回固定文件集合：`basic` 为 7 个文件，`dos` 增加 DOSCAR，`band` 增加 EIGENVAL 和 PROCAR（schema 3.0）。文件校验后接入现有 Workspace 读取和分析链。[ADR 0013](adr/0013-vasp-compute-jobs.md)
 
 ## 9. 选型、扩展与开发知识入口
 

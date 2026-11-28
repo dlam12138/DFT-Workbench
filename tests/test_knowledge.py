@@ -73,7 +73,7 @@ catalog_version = "test-1"
 [collections.vasp-preparation]
 title = "Test corpus"
 
-[collections.local-training]
+[collections.example]
 title = "Local test corpus"
 access = "local_private"
 
@@ -85,7 +85,7 @@ collection = "vasp-preparation"
 [sources.local]
 title = "Local notes"
 kind = "local_training"
-collection = "local-training"
+collection = "example"
 access = "local_private"
 redistribution = "local_only"
 
@@ -2281,7 +2281,7 @@ def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(know
         version_status="verified",
         versions=("6.5.0",),
         extra=(
-            'collection = "local-training"\n'
+            'collection = "example"\n'
             'kind = "verified_case"\n'
             'access = "local_private"\n'
             'redistribution = "local_only"\n'
@@ -2300,7 +2300,7 @@ def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(know
         workbench.call(
             "knowledge.search",
             query="metadata migration",
-            collection_id="local-training",
+            collection_id="example",
             source_type="verified_case",
         )
     )["hits"]
@@ -2311,7 +2311,7 @@ def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(know
     read = _data(
         workbench.call(
             "knowledge.read",
-            collection_id="local-training",
+            collection_id="example",
             chunk_id=hits[0]["chunk_id"],
         )
     )
@@ -2338,9 +2338,9 @@ def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(know
         ).fetchone()
     finally:
         connection.close()
-    assert tuple(document) == ("Current directory title", "local-training", "local_private", "local_only")
+    assert tuple(document) == ("Current directory title", "example", "local_private", "local_only")
     assert revision["title"] == "Current directory title"
-    assert revision["collection_id"] == "local-training"
+    assert revision["collection_id"] == "example"
     assert revision["source_type"] == "verified_case"
     assert revision["version_status"] == "verified"
     assert json.loads(revision["versions"]) == ["6.5.0"]

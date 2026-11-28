@@ -1,0 +1,115 @@
+{
+  "schema_version": "1.0",
+  "case_id": "si650",
+  "units": {
+    "energy": "eV",
+    "density_of_states": "states/eV"
+  },
+  "assertions": {
+    "workspace_scan": {
+      "calculation_count": 2
+    },
+    "calculations": {
+      "si-relax": {
+        "convergence": {
+          "electronic": "converged",
+          "ionic": "converged",
+          "completed": "converged"
+        },
+        "ionic_energy": {
+          "row_count": 2,
+          "final_energy_eV": -10.2,
+          "units": "eV"
+        },
+        "scf_energy": {
+          "row_count": 4,
+          "final_energy_eV": -10.2,
+          "units": "eV"
+        }
+      },
+      "si-static": {
+        "convergence": {
+          "electronic": "converged",
+          "ionic": "not_applicable",
+          "completed": "converged"
+        },
+        "ionic_energy": {
+          "row_count": 1,
+          "final_energy_eV": -10.25,
+          "units": "eV"
+        },
+        "scf_energy": {
+          "row_count": 2,
+          "final_energy_eV": -10.25,
+          "units": "eV"
+        }
+      }
+    },
+    "electronic_structure": {
+      "dos": {
+        "point_count": 5,
+        "energy_reference": "calculation_fermi",
+        "fermi_energy_eV": 0.0,
+        "peak_energy_eV": 2.0,
+        "peak_density_states_per_eV": 1.5
+      },
+      "pdos": {
+        "point_count": 20,
+        "selected_element": "Si",
+        "selected_orbitals": ["s", "p"]
+      },
+      "band_gap": {
+        "scope": "sampled_path",
+        "directness": "indirect",
+        "band_gap_eV": 1.1,
+        "minimum_direct_gap_eV": 1.4,
+        "vbm_eV": -0.5,
+        "cbm_eV": 0.6,
+        "is_metal": false
+      }
+    },
+    "exports": {
+      "ionic_energy_csv": {
+        "format": "csv",
+        "row_count": 2,
+        "disk_row_count": 2,
+        "verified": true
+      },
+      "scf_energy_json": {
+        "format": "json",
+        "row_count": 2,
+        "disk_row_count": 2,
+        "verified": true
+      },
+      "dos_csv": {
+        "format": "csv",
+        "row_count": 5,
+        "disk_row_count": 5,
+        "verified": true
+      }
+    },
+    "sumo": {
+      "png_generated": true,
+      "manifest_verified": true,
+      "verified": true,
+      "visual_reviewed": false
+    },
+    "input_integrity": {
+      "verified": true
+    }
+  },
+  "expected_warnings": {
+    "basic": [],
+    "sumo": [
+      "Numerical readback and file integrity do not establish scientific correctness.",
+      "Electronic compatibility has unknown evidence: AEXX, ENCUT, GGA, HFSCREEN, ISPIN, LDAU, LDAUJ, LDAUL, LDAUU, LHFCALC, LNONCOLLINEAR, LSORBIT, METAGGA, NELECT, SAXIS."
+    ]
+  },
+  "non_fixed_fields": [
+    "basic_workflow_elapsed_seconds",
+    "sumo.run_id",
+    "timestamps",
+    "absolute_paths",
+    "temporary_workdir"
+  ]
+}

@@ -15,7 +15,7 @@ from ...compute_admin.config import (
 )
 from ...compute_admin.ledger import LEDGER_FILENAME, ComputeLedger
 from ...compute_admin.paths import plan_relative_path
-from ...compute_admin.plans import RESULT_FILES, PlanResources, load_plan, prepare_plan
+from ...compute_admin.plans import PlanResources, load_plan, prepare_plan, result_set_for_schema
 from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
 
@@ -42,7 +42,7 @@ class ComputeJobsService:
         nodes: int,
         mpi_ranks: int,
         threads_per_rank: int,
-        result_set: Literal["basic", "dos"] = "basic",
+        result_set: Literal["basic", "dos", "band"] = "basic",
     ) -> dict[str, Any]:
         config = load_compute_config(self.context.config.home)
         profile = profile_or_error(config, profile_id)
@@ -73,7 +73,8 @@ class ComputeJobsService:
             "run_id": artifact.run_id,
             "profile_id": artifact.plan.profile_id,
             "input_set_id": artifact.plan.input_set_id,
-            "result_set": "basic" if artifact.plan.result_files == list(RESULT_FILES) else "dos",
+            "schema_version": artifact.plan.schema_version,
+            "result_set": result_set_for_schema(artifact.plan.schema_version),
             "result_files": list(artifact.plan.result_files),
             "resources": artifact.plan.resources.model_dump(mode="json"),
             "job_name": artifact.plan.job_name,
@@ -121,7 +122,8 @@ class ComputeJobsService:
             "run_id": plan.run_id,
             "profile_id": plan.profile_id,
             "input_set_id": plan.input_set_id,
-            "result_set": "basic" if plan.result_files == list(RESULT_FILES) else "dos",
+            "schema_version": plan.schema_version,
+            "result_set": result_set_for_schema(plan.schema_version),
             "result_files": list(plan.result_files),
             "resources": plan.resources.model_dump(mode="json"),
             "job_name": plan.job_name,

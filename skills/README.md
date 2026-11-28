@@ -1,12 +1,25 @@
-# Plotting skills
+# Research Skills
 
-- [Sumo plotting and analysis](vasp-sumo-plots/SKILL.md) describes the six typed
-  operations and the legacy five-figure XML workflow.
-- [Origin tutorial figures](vasp-origin-tutorial-plots/SKILL.md) describes the
-  optional workflow for editable OPJU and validated plotting tables. Supply your
-  own tutorial and configure a compatible Origin host.
+## Public skills
 
-Open the relevant Skill explicitly or load it using your host's supported
-installation procedure. For project development, see [AGENTS.md](../AGENTS.md).
-Distribution and tested scope are recorded in [DELIVERY](../docs/DELIVERY.md),
-[P0_STATUS](../docs/P0_STATUS.md) and [Agent compatibility](../docs/AGENT_COMPATIBILITY.md).
+- vasp-research-workflow — general VASP workflow and evidence review, independently written from public references.
+- vasp-sumo-plots — Sumo plotting and analysis operations; see [the Sumo guide](../docs/SUMO_AGENT_GUIDE.md).
+- vasp-origin-tutorial-plots — optional Origin tutorial figures and editable OPJU workflow.
+
+Each Skill has its own scope and instructions. Load the relevant SKILL.md explicitly or use the discovery procedure supported by your host. Source files in this repository do not prove that a host has discovered or activated a Skill.
+
+## Manifest installer
+
+On Windows, scripts/install-skills.ps1 lists public candidates and installs the manifest-backed vasp-research-workflow package:
+
+```powershell
+.\scripts\install-skills.ps1 -List
+.\scripts\install-skills.ps1 -Skill vasp-research-workflow -Target codex
+.\scripts\install-skills.ps1 -Skill vasp-research-workflow -Target dsh
+.\scripts\install-skills.ps1 -Skill vasp-research-workflow -TargetDir (Join-Path $env:TEMP "AgentSkills\vasp-research-workflow")
+.\scripts\install-skills.ps1 -Skill vasp-research-workflow -TargetDir (Join-Path $env:TEMP "AgentSkills\vasp-research-workflow") -Check
+```
+
+The installer copies only manifest-listed files and verifies their SHA-256 values. It refuses an existing destination by default. With -Force, it stages and checks the replacement and keeps the previous directory as a sibling backup. The plot Skills do not currently have installer manifests; load or install them using your host's supported method.
+
+See [Agent compatibility](../docs/AGENT_COMPATIBILITY.md), [delivery scope](../docs/DELIVERY.md) and [current validation](../docs/P0_STATUS.md).

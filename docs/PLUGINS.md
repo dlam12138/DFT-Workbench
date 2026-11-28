@@ -142,9 +142,13 @@ starter init 只启用 knowledge，最小 MCP 工具为 core.echo、knowledge.se
 存储、版本与失败语义见 [ADR 0009](adr/0009-knowledge-corpus.md)、
 [知识库使用说明](KNOWLEDGE.md) 和 [OCR 后端](../knowledge/OCR_BACKEND.md)。
 
-内置可选 `compute_jobs` 提供 `profiles`、`prepare` 和 `status`。模型通过配置别名选择站点和已备输入，按固定资源字段生成本地 Slurm 脚本，也可选择附带 DOSCAR 的取回计划。受信本机执行器使用独立配置和账本，处理用户批准的 SSH 和 Slurm 操作。[Slurm 作业工作流](COMPUTE_JOBS.md)
+内置可选 `compute_jobs` 提供 `profiles`、`prepare` 和 `status`。模型通过配置别名选择站点和已备输入，按固定资源字段生成本地 Slurm 脚本。结果集合 `basic` 含 7 个文件（schema 1.0），`dos` 增加 DOSCAR（schema 2.0），`band` 增加 EIGENVAL 与 PROCAR（schema 3.0）；新增文件沿用每文件 512 MiB 限制及站点总量上限。受信本机执行器使用独立配置和账本，处理用户批准的 SSH 和 Slurm 操作。[Slurm 作业工作流](COMPUTE_JOBS.md)
 
 VASP 另外公开四个只读原生电子结构命令：`read_electronic_context`、`read_doscar`、`read_eigenval` 和 `read_procar`。它们使用 VASP owner 的固定文件 allowlist、逐文件 Workspace 守卫、有界流式解析和完整行分页。该层只返回原始数值、执行上下文及来源身份；PR 2 的 `electronic_structure` 分析和电子导出位于独立插件，通过公共 `PluginContext.call` 消费这些页，见 [ADR 0015](adr/0015-electronic-structure-phase3.md)。
+
+`vasp.check_stage_handoff` 检查受限阶段交接：固定 basename allowlist 仅含 CONTCAR、POSCAR、INCAR、KPOINTS、OUTCAR、OSZICAR 和 vasprun.xml，并沿用 workspace 单文件大小守卫。它不读取 POTCAR、WAVECAR、CHG 或 CHGCAR；字节完全相同也只证明文件字节相同，不证明结构几何等价。结果分列报告结构交接、源收敛证据、参数检查、冲突和差异。
+
+VASP owner 的公开工具为 `vasp.plugin_info`、`vasp.scan_workspace`、`vasp.inspect_calculation`、`vasp.check_convergence`、`vasp.extract_series`、`vasp.compare_calculations`、`vasp.check_stage_handoff`、`vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval` 和 `vasp.read_procar`。每项输入仍由唯一 `tools.toml` schema 声明；本机 workspace 管理命令不在此模型工具列表中。
 
 每个插件必须说明：
 

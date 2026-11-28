@@ -76,8 +76,8 @@ def staging_root(output_root: Path) -> Path:
     return output_directory(output_root, COMPUTE_DIR, STAGING_DIR)
 
 
-def results_root(output_root: Path) -> Path:
-    return output_directory(output_root, COMPUTE_DIR, RESULTS_DIR)
+def results_root(output_root: Path, *, create: bool = True) -> Path:
+    return output_directory(output_root, COMPUTE_DIR, RESULTS_DIR, create=create)
 
 
 def plan_relative_path(run_id: str, name: str) -> str:

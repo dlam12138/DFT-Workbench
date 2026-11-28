@@ -54,10 +54,31 @@ RESULT_FILES: tuple[str, ...] = (
     "vasprun.xml",
 )
 DOS_RESULT_FILES: tuple[str, ...] = (*RESULT_FILES, "DOSCAR")
+BAND_RESULT_FILES: tuple[str, ...] = (*RESULT_FILES, "EIGENVAL", "PROCAR")
 RESULT_SET_FILES: dict[str, tuple[str, ...]] = {
     "basic": RESULT_FILES,
     "dos": DOS_RESULT_FILES,
+    "band": BAND_RESULT_FILES,
 }
+RESULT_SET_SCHEMA_VERSION: dict[str, str] = {
+    "basic": "1.0",
+    "dos": "2.0",
+    "band": "3.0",
+}
+SCHEMA_VERSION_RESULT_SET: dict[str, str] = {
+    schema_version: result_set for result_set, schema_version in RESULT_SET_SCHEMA_VERSION.items()
+}
+
+
+def result_set_for_schema(schema_version: str) -> str:
+    try:
+        return SCHEMA_VERSION_RESULT_SET[schema_version]
+    except (KeyError, TypeError):
+        raise ValueError("Unsupported compute result schema version.") from None
+
+
+def result_files_for_schema(schema_version: str) -> tuple[str, ...]:
+    return RESULT_SET_FILES[result_set_for_schema(schema_version)]
 
 
 class PlanResources(StrictModel):
@@ -69,7 +90,7 @@ class PlanResources(StrictModel):
 
 
 class ComputePlan(StrictModel):
-    schema_version: Literal["1.0", "2.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0", "3.0"] = "1.0"
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     workbench_version: str
     created_at: str = Field(min_length=20, max_length=40)
@@ -86,7 +107,7 @@ class ComputePlan(StrictModel):
     def _fixed_bindings(self) -> ComputePlan:
         if self.job_name != f"dftw-{self.run_id}":
             raise ValueError("job name must be derived from the run id")
-        expected = RESULT_FILES if self.schema_version == "1.0" else DOS_RESULT_FILES
+        expected = result_files_for_schema(self.schema_version)
         if self.result_files != list(expected):
             raise ValueError("result file set does not match the plan schema")
         return self
@@ -183,7 +204,7 @@ def prepare_plan(
     input_set_id: str,
     input_set_path: str,
     resources: PlanResources,
-    result_set: Literal["basic", "dos"] = "basic",
+    result_set: Literal["basic", "dos", "band"] = "basic",
     run_id: str | None = None,
 ) -> PlanArtifact:
     """Write ``run.sh`` and ``plan.json`` in a new exclusive plan directory."""
@@ -197,7 +218,7 @@ def prepare_plan(
     script = render_script(profile, resources, run_id)
     script_sha256 = sha256_bytes(script)
     plan = ComputePlan(
-        schema_version="1.0" if result_set == "basic" else "2.0",
+        schema_version=RESULT_SET_SCHEMA_VERSION[result_set],
         run_id=run_id,
         workbench_version=WORKBENCH_VERSION,
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),

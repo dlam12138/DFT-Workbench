@@ -24,7 +24,7 @@ from .plugin_manager import PluginManager
 from .registry import CommandRegistry, ToolSpec
 from .workspace import WorkspaceRegistry
 
-WORKBENCH_VERSION = "0.1.0"
+WORKBENCH_VERSION = "0.2.0"
 
 
 class Runtime:

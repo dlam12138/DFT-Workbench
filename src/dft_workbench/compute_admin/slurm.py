@@ -43,7 +43,18 @@ _ARGUMENT_MESSAGE = "The Slurm SSH request is invalid."
 _PROFILE_MESSAGE = "The Slurm SSH profile is invalid."
 
 RESULT_BASENAMES = frozenset(
-    {"INCAR", "POSCAR", "KPOINTS", "CONTCAR", "OUTCAR", "OSZICAR", "vasprun.xml", "DOSCAR"}
+    {
+        "INCAR",
+        "POSCAR",
+        "KPOINTS",
+        "CONTCAR",
+        "OUTCAR",
+        "OSZICAR",
+        "vasprun.xml",
+        "DOSCAR",
+        "EIGENVAL",
+        "PROCAR",
+    }
 )
 
 _MAX_SCRIPT_BYTES = 1024 * 1024
@@ -516,7 +527,7 @@ require_root
 name=$1
 limit=$2
 case "$name" in
-    INCAR|POSCAR|KPOINTS|CONTCAR|OUTCAR|OSZICAR|vasprun.xml|DOSCAR) ;;
+    INCAR|POSCAR|KPOINTS|CONTCAR|OUTCAR|OSZICAR|vasprun.xml|DOSCAR|EIGENVAL|PROCAR) ;;
     *) fail name_invalid ;;
 esac
 case "$limit" in

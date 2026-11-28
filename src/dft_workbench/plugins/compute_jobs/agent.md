@@ -8,12 +8,14 @@ This plugin is **disabled by default**; enable it explicitly with
 
 - `compute_jobs.profiles` — returns profile IDs, input-set aliases, and limits
   only. It never returns hosts, users, local key paths, or server directories.
-- `compute_jobs.prepare` — accepts optional `result_set=basic|dos` (default
+- `compute_jobs.prepare` — accepts optional `result_set=basic|dos|band` (default
   `basic`) and generates `run.sh` and `plan.json` under
   `security.output_root/compute_jobs/plans/<run_id>/` and returns their relative
   `script_path` and `plan_path` for hand-off to the trusted local approval step.
-  The fixed plan binds the ordered result-file list; `dos` appends `DOSCAR`
-  after the seven basic result files. The script is a fixed template with typed
+  The fixed plan binds the ordered result-file list: `basic` contains the seven
+  base files, `dos` appends `DOSCAR`, and `band` appends `EIGENVAL` and `PROCAR`
+  after the base files. These sets use plan/result-manifest schema versions
+  1.0, 2.0, and 3.0 respectively. The script is a fixed template with typed
   `#SBATCH` values, one `srun`, and no free-form command, environment, or argv.
   The call is fully offline.
 - `compute_jobs.status` — reads the local plan and ledger only. It never opens a
@@ -36,9 +38,11 @@ Approval binds the script hash, plan hash, site configuration digest, and
 resources. A consumed approval cannot be reused, and a lost submission reply is
 kept as pending verification instead of being sent again.
 
-Fetched files are limited to `INCAR`, `POSCAR`, `KPOINTS`, `CONTCAR`, `OUTCAR`,
-`OSZICAR`, and `vasprun.xml`; plans using `result_set=dos` also fetch `DOSCAR`.
-All files use a bounded total size and SHA-256 read-back.
+Fetched files are selected from `INCAR`, `POSCAR`, `KPOINTS`, `CONTCAR`, `OUTCAR`,
+`OSZICAR`, and `vasprun.xml`. `dos` adds `DOSCAR`; `band` adds `EIGENVAL` and
+`PROCAR`. Each file is capped at 512 MiB and the configured per-job result limit
+applies to their aggregate. Manifests preserve the requested file order and
+separate confirmed missing files from files not checked after quota exhaustion.
 Results live at `security.output_root/compute_jobs/results/<run_id>/` and can be
 registered as a read-only workspace for the existing VASP readers. A finished
 scheduler job is not proof of scientific convergence.

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope
+from ...core.runtime import WORKBENCH_VERSION
 from ...core.security import is_within, resolve_within, sha256_file
 
 
@@ -174,7 +175,7 @@ class SumoService:
             manifest = {
                 "schema_version": "1.0",
                 "kind": "sumo.plot",
-                "workbench_version": "0.1.0",
+                "workbench_version": WORKBENCH_VERSION,
                 "plugin_name": "sumo",
                 "plugin_version": "0.1.0",
                 "run_id": run_id,
@@ -354,7 +355,7 @@ class SumoService:
         manifest = {
             "schema_version": "1.0",
             "kind": "sumo.plot",
-            "workbench_version": "0.1.0",
+            "workbench_version": WORKBENCH_VERSION,
             "plugin_name": "sumo",
             "plugin_version": "0.1.0",
             "run_id": run_id,

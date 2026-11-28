@@ -611,6 +611,16 @@ def test_fetch_accepts_empty_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert slurm.SlurmSSH(make_profile(tmp_path)).fetch(RUN_ID, "INCAR", 10) == b""
 
 
+@pytest.mark.parametrize("name", ["EIGENVAL", "PROCAR"])
+def test_fetch_accepts_band_result_basenames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    payload = f"{name}-fixture\n".encode()
+    calls = serve(monkeypatch, fetch_response(payload))
+    assert slurm.SlurmSSH(make_profile(tmp_path)).fetch(RUN_ID, name, 100) == payload
+    assert remote_parts(calls[0])[7] == name
+
+
 @pytest.mark.parametrize("status", ["missing"])
 def test_fetch_missing_returns_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     serve(monkeypatch, f"DFTW-SLURM-FETCH-1\nstatus={status}\n".encode())
@@ -644,12 +654,13 @@ def test_fetch_controlled_rejections_are_errors(
         b"\xff\xfe",
     ],
 )
+@pytest.mark.parametrize("name", ["OUTCAR", "EIGENVAL", "PROCAR"])
 def test_fetch_rejects_corrupt_or_oversized_results(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: bytes
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: bytes, name: str
 ) -> None:
     serve(monkeypatch, response)
     with pytest.raises(WorkbenchError) as excinfo:
-        slurm.SlurmSSH(make_profile(tmp_path)).fetch(RUN_ID, "OUTCAR", 10)
+        slurm.SlurmSSH(make_profile(tmp_path)).fetch(RUN_ID, name, 10)
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
@@ -661,7 +672,10 @@ def test_fetch_rejects_size_above_limit(tmp_path: Path, monkeypatch: pytest.Monk
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
-@pytest.mark.parametrize("name", ["POTCAR", "outcar", "OUTCAR\n", "../OUTCAR", "OUTCAR/..", "", None])
+@pytest.mark.parametrize(
+    "name",
+    ["POTCAR", "CHGCAR", "outcar", "OUTCAR\n", "../OUTCAR", "OUTCAR/..", "PROCAR/..", "", None],
+)
 def test_fetch_rejects_unlisted_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: object
 ) -> None:
@@ -1492,18 +1506,39 @@ def test_local_fetch_reads_only_fixed_result_names(local_env: LocalEnv) -> None:
     run_dir = local_env.root_path / RUN_ID
     payload = b"free  energy   TOTEN  =  -12.345 eV\n"
     doscar_payload = b"2 2 1\nsynthetic DOSCAR\n"
+    eigenval_payload = b"EIGENVAL synthetic\n"
+    procar_payload = b"PROCAR synthetic\n"
     (run_dir / "OUTCAR").write_bytes(payload)
     (run_dir / "DOSCAR").write_bytes(doscar_payload)
+    (run_dir / "EIGENVAL").write_bytes(eigenval_payload)
+    (run_dir / "PROCAR").write_bytes(procar_payload)
     transport = LocalSSH(local_env.profile)
 
     assert transport.fetch(RUN_ID, "OUTCAR", 4096) == payload
     assert transport.fetch(RUN_ID, "DOSCAR", 4096) == doscar_payload
+    assert transport.fetch(RUN_ID, "EIGENVAL", 4096) == eigenval_payload
+    assert transport.fetch(RUN_ID, "PROCAR", 4096) == procar_payload
     assert transport.fetch(RUN_ID, "CONTCAR", 4096) is None
     with pytest.raises(WorkbenchError) as excinfo:
         transport.fetch(RUN_ID, "POTCAR", 4096)
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._ARGUMENT_MESSAGE)
     with pytest.raises(WorkbenchError) as excinfo:
         transport.fetch(RUN_ID, "OUTCAR", 4)
+    assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
+
+
+@pytest_local
+@pytest.mark.parametrize("name", ["POTCAR", "../OUTCAR", "PROCAR/.."])
+def test_local_fetch_bash_case_rejects_unlisted_names(local_env: LocalEnv, name: str) -> None:
+    run_local_submit(local_env)
+    transport = LocalSSH(local_env.profile)
+    response = transport._call(
+        slurm._FETCH_REMOTE,
+        [local_env.root, RUN_ID, "FETCH", name, "10"],
+        stdout_limit=slurm._MAX_OPERATION_BYTES,
+    )
+    with pytest.raises(WorkbenchError) as excinfo:
+        slurm._parse_fetch(response, 10)
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 

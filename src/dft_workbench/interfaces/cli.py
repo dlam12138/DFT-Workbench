@@ -9,12 +9,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from ..core.config import Config, require_windows_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.runtime import Runtime
 from ..core.workspace import WorkspaceRegistry
+from ..setup_admin import configure_sumo_backend, run_setup_check
+from ..workspace_layout import (
+    collect_slurm_run,
+    collect_sumo_deliverable,
+    get_user_workspace_paths,
+    init_user_workspace,
+)
 
 
 def _json_dump(value: Any) -> str:
@@ -74,6 +82,34 @@ def _build_parser() -> argparse.ArgumentParser:
     workspace_remove = workspace_commands.add_parser("remove", help="Remove a workspace registration")
     workspace_remove.add_argument("workspace_id")
     workspace_remove.set_defaults(func=_cmd_workspace_remove)
+    workspace_init = workspace_commands.add_parser("init", help="Create a three-directory user workspace")
+    workspace_init.add_argument("--id", required=True, dest="workspace_id")
+    workspace_init.add_argument("--name")
+    workspace_init.add_argument("--inbox-root", type=Path)
+    workspace_init.set_defaults(func=_cmd_workspace_init)
+    workspace_paths = workspace_commands.add_parser("paths", help="Show a user workspace's directories")
+    workspace_paths.add_argument("workspace_id")
+    workspace_paths.set_defaults(func=_cmd_workspace_paths)
+    workspace_collect = workspace_commands.add_parser("collect", help="Collect a verified run or Sumo deliverable")
+    workspace_collect.add_argument("workspace_id")
+    workspace_collect.add_argument("--task", required=True, dest="task_name")
+    collect_source = workspace_collect.add_mutually_exclusive_group(required=True)
+    collect_source.add_argument("--run-id")
+    collect_source.add_argument("--sumo-manifest", type=Path)
+    workspace_collect.set_defaults(func=_cmd_workspace_collect)
+
+    setup = groups.add_parser("setup", help="Check and configure optional local components")
+    setup_commands = setup.add_subparsers(dest="setup_command", required=True)
+    setup_check = setup_commands.add_parser("check", help="Run zero-write local setup diagnostics")
+    setup_check.add_argument("--component", choices=("all", "sumo", "compute"), default="all")
+    setup_check.add_argument("--profile", dest="profile_id")
+    setup_check.set_defaults(func=_cmd_setup_check)
+    setup_sumo = setup_commands.add_parser("sumo", help="Configure the local Sumo Python backend")
+    setup_sumo.add_argument("--python-executable", required=True, type=Path)
+    setup_sumo.add_argument("--output-root", type=Path)
+    setup_sumo.add_argument("--timeout-seconds", type=int)
+    setup_sumo.add_argument("--no-probe", action="store_true")
+    setup_sumo.set_defaults(func=_cmd_setup_sumo)
 
     tools = groups.add_parser("tools", help="Inspect exposed model tools")
     tool_commands = tools.add_subparsers(dest="tool_command", required=True)
@@ -272,6 +308,91 @@ def _cmd_workspace_remove(args: argparse.Namespace) -> int:
         print(_json_dump({"ok": True, "removed": args.workspace_id}))
     else:
         print(f"Removed workspace: {args.workspace_id}")
+    return 0
+
+
+def _cmd_workspace_init(args: argparse.Namespace) -> int:
+    paths = init_user_workspace(
+        _config(args),
+        workspace_id=args.workspace_id,
+        name=args.name,
+        inbox_root=args.inbox_root,
+    )
+    if args.as_json:
+        print(_json_dump(paths))
+    else:
+        print(f"Initialized workspace {paths['workspace_id']}: {paths['name']}")
+        print(f"  inbox: {paths['inbox_path']}")
+        print(f"  runs: {paths['runs_path']}")
+        print(f"  deliverables: {paths['deliverables_path']}")
+    return 0
+
+
+def _cmd_workspace_paths(args: argparse.Namespace) -> int:
+    paths = get_user_workspace_paths(_config(args), args.workspace_id)
+    if args.as_json:
+        print(_json_dump(paths))
+    else:
+        print(f"Workspace {paths['workspace_id']}: {paths['name']}")
+        print(f"  inbox: {paths['inbox_path']}")
+        print(f"  runs: {paths['runs_path']}")
+        print(f"  deliverables: {paths['deliverables_path']}")
+    return 0
+
+
+def _cmd_workspace_collect(args: argparse.Namespace) -> int:
+    config = _config(args)
+    if args.run_id is not None:
+        result = collect_slurm_run(
+            config,
+            workspace_id=args.workspace_id,
+            task_name=args.task_name,
+            run_id=args.run_id,
+        )
+    else:
+        result = collect_sumo_deliverable(
+            config,
+            workspace_id=args.workspace_id,
+            task_name=args.task_name,
+            manifest_path=str(args.sumo_manifest),
+        )
+    if args.as_json:
+        print(_json_dump(result))
+    else:
+        print(f"Collected {len(result['files'])} files into {result['collection_path']}")
+    return 0
+
+
+def _cmd_setup_check(args: argparse.Namespace) -> int:
+    result = run_setup_check(
+        home=Path(args.home) if args.home is not None else None,
+        config_path=Path(args.config) if args.config is not None else None,
+        component=args.component,
+        profile_id=args.profile_id,
+    )
+    if args.as_json:
+        print(_json_dump(result))
+    else:
+        print(f"Setup check ({result['component']}): {'OK' if result['ok'] else 'needs attention'}")
+        for check in result["checks"]:
+            print(f"  {check['id']}: {check['status']} ({check['reason']}; action: {check['action']})")
+    return int(result["exit_code"])
+
+
+def _cmd_setup_sumo(args: argparse.Namespace) -> int:
+    result = configure_sumo_backend(
+        python_executable=args.python_executable,
+        home=args.home,
+        config_path=args.config,
+        output_root=args.output_root,
+        timeout_seconds=args.timeout_seconds,
+        probe=not args.no_probe,
+    )
+    if args.as_json:
+        print(_json_dump(result))
+    else:
+        print(f"Sumo backend configured (probe: {result['probe_status']}).")
+        print(f"  worker timeout: {result['timeout_seconds']} seconds")
     return 0
 
 

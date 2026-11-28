@@ -38,16 +38,17 @@ RUNTIME_FILES = {
     *(f"plugins/{plugin}/{name}" for plugin in ("vasp", "data_export", "electronic_structure", "sumo", "knowledge", "compute_jobs")
       for name in ("plugin.toml", "tools.toml", "agent.md")),
 }
-RETAINED_SKILLS = {"vasp-origin-tutorial-plots", "vasp-sumo-plots"}
+RETAINED_SKILLS = {"vasp-research-workflow", "vasp-origin-tutorial-plots", "vasp-sumo-plots"}
 EXCLUDED_SDIST_PREFIXES = {
     "docs/research",
     "knowledge/cases",
     "knowledge/evaluation",
     "knowledge/evaluations",
+    "knowledge/private",
     "knowledge/sources",
     "skills/dft-vasp-research-workflow",
 }
-EXCLUDED_SDIST_FILES = {"scripts/install-skills.ps1", "scripts/install-skills.sh"}
+EXCLUDED_SDIST_FILES = {"scripts/install-skills.sh"}
 EXCLUDED_SDIST_DIRECTORY_NAMES = {"history", "historical", "internal", "private"}
 PRIVATE_SUFFIXES = {".pdf", ".docx", ".sqlite", ".sqlite3", ".db", ".onnx", ".pkl", ".pth", ".pyc"}
 PRIVATE_NAMES = {"potcar", "wavecar", "chgcar", "chg", "outcar", "oszicar", "eigenval", "doscar", "procar"}
@@ -92,7 +93,7 @@ def audit_entries(entries: dict[str, bytes], kind: str) -> list[dict]:
             if name.startswith("dft_workbench/") and path.suffix not in {".py", ".pyi"} and "/_starter_resources/" not in name:
                 assert name.removeprefix("dft_workbench/") in RUNTIME_FILES, f"Runtime resource not allowlisted: {name}"
         elif kind == "sdist":
-            assert path.parts[0] in {"src", "tests", "docs", "skills", "scripts", "knowledge"} or name in {
+            assert path.parts[0] in {"src", "tests", "docs", "skills", "scripts", "knowledge", "examples"} or name in {
                 "README.md", "LICENSE", "AGENTS.md", "CHANGELOG.md", "PROJECT_SPEC.md", "pyproject.toml", "PKG-INFO",
                 "requirements-build.lock", "requirements-smoke.lock",
             }, name
@@ -109,7 +110,17 @@ def audit_entries(entries: dict[str, bytes], kind: str) -> list[dict]:
         assert "LICENSE" in entries
         assert "skills/README.md" in entries
         assert {f"skills/{skill}/SKILL.md" for skill in RETAINED_SKILLS} <= entries.keys()
-        assert {f"skills/{skill}/agents/openai.yaml" for skill in RETAINED_SKILLS} <= entries.keys()
+        plot_skills = {"vasp-origin-tutorial-plots", "vasp-sumo-plots"}
+        assert {f"skills/{skill}/agents/openai.yaml" for skill in plot_skills} <= entries.keys()
+        public_manifest_path = "skills/vasp-research-workflow/manifest.json"
+        assert public_manifest_path in entries
+        manifest = json.loads(entries[public_manifest_path].decode("utf-8"))
+        declared = manifest.get("files")
+        assert isinstance(declared, list) and declared
+        declared_paths = {item["path"] for item in declared if isinstance(item, dict) and isinstance(item.get("path"), str)}
+        assert len(declared_paths) == len(declared)
+        assert "manifest.json" in declared_paths
+        assert {f"skills/vasp-research-workflow/{path}" for path in declared_paths} <= entries.keys()
         assert "knowledge/scripts/install_ocr_site.py" in entries
         assert "knowledge/catalog/ocr-model.json" in entries
     return inventory

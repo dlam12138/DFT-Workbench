@@ -9,6 +9,7 @@ from ...core.models import ResultEnvelope
 from ...core.registry import CommandRegistry
 from .electronic import read_doscar, read_eigenval, read_electronic_context, read_procar
 from .services import ServiceResult, VaspService
+from .stage_handoff import check_stage_handoff
 
 CAPABILITIES = [
     "scan_workspace",
@@ -20,6 +21,7 @@ CAPABILITIES = [
     "read_doscar",
     "read_eigenval",
     "read_procar",
+    "check_stage_handoff",
 ]
 
 
@@ -124,6 +126,11 @@ def register(registry: CommandRegistry, context: PluginContext) -> None:
     registry.command("vasp.read_doscar", read_doscar, description="Read bounded total DOS or one site's DOSCAR projection.")
     registry.command("vasp.read_eigenval", read_eigenval, description="Read bounded EIGENVAL band-state records and raw occupations.")
     registry.command("vasp.read_procar", read_procar, description="Read bounded dimensionless PROCAR projection weights.")
+    registry.command(
+        "vasp.check_stage_handoff",
+        check_stage_handoff,
+        description="Check read-only VASP relaxation-to-static structure, convergence, and setting evidence.",
+    )
     context.log("vasp_plugin_loaded")
 
 

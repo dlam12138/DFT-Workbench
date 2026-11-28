@@ -5,10 +5,11 @@
 | 项 | 内容 |
 |---|---|
 | 本机交付目标 | Windows x64 / CPython 3.13.3；MCP 验证固定为 `mcp==2.3.0` |
+| 产品/Runtime 版本 | `0.2.0`；目标 wheel 名为 `dft_workbench-0.2.0-py3-none-win_amd64.whl`；本次洁净构建和安装验收待完成，实际制品身份以新构建的外置 manifest 为准 |
 | 交付流程 | 固定 wheelhouse 与两份干净源码快照 → 两份 sdist / 三份 wheel → hash 与库存审计 → 两路源码外安装 smoke |
 | 当前状态 | 产品实现与验收边界以 [P0_STATUS](P0_STATUS.md) 为准；历史制品身份只适用于其冻结输入 |
 
-本页定义可复现构建与洁净交付流程。第 5 节说明如何核验制品身份。验收范围见 [P0_STATUS](P0_STATUS.md)。
+本页定义可复现构建与洁净交付流程。第 5 节记录 `91cfd6f` 冻结输入的制品身份和验证结果；该历史身份不代表 `0.2.0` 制品已构建或验收。验收范围见 [P0_STATUS](P0_STATUS.md)。
 核心/MCP/starter 的干净安装与外部 Sumo/OCR、私有 GaAs 的配置验收分开，不能称“新机全部复现”。
 
 > [!NOTE]
@@ -44,8 +45,8 @@ editable 安装保留给 Windows 开发，Hatchling 会将其标签重置为 `py
 
 ```powershell
 # 为本次构建选择新的空示例目录；不要把历史 stage3 目录作为输出。
-py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/delivery-check/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
-py -3.13 -I scripts/build_delivery.py --wheelhouse output/delivery-check/wheelhouse --output output/delivery-check/release
+py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/release-v0.2.0/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
+py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.2.0/wheelhouse --output output/release-v0.2.0/release
 ```
 
 构建脚本只读源码及 wheelhouse；输出必须是新/空目录，不复用非空结果。已有历史 wheelhouse 可继续作为离线 `--wheelhouse` 输入，但它不是构建输出；不要把新 wheel 写入旧 release 目录。它用系统临时目录的独立 build/smoke venv，锁定依赖且不借用项目 venv/system-site-packages，显式固定 epoch。脚本在创建输出前额外断言 CPython 3.13、`sys.platform == "win32"` 和 `sysconfig.get_platform() == "win-amd64"`；锁定离线依赖只覆盖 Windows x64。
@@ -56,14 +57,16 @@ py -3.13 -I scripts/build_delivery.py --wheelhouse output/delivery-check/wheelho
 wheel/sdist 显式纳入项目 Python/插件运行文件和声明资源。当前 wheel 的非 Python runtime 资源为 `core/tools.toml` 与六个内置插件各自的 `plugin.toml`、`tools.toml`、`agent.md`，共 19 项，逐项 force-include。`electronic_structure` 加入这些运行资源但不加入强依赖。`compute_jobs` 的服务器配置模板由命令在本机生成，SSH 身份和作业账本在本机保管。另有 8 项 starter 资源；inventory 拒绝未知 runtime 资源。starter 只映射仓库 `knowledge/topics/*.md` 的六张自有卡、`knowledge/catalog/vocabulary.toml` 及 `knowledge/catalog/starter.toml`（共八项），wheel 中位于 `dft_workbench/_starter_resources`。sdist 包含同一组原始输入，源码运行使用同一 allowlist fallback，避免维护另一套卡片正文。
 starter catalog 是同一 allowlist 中的维护输入，初始化原样导出，只声明这六张本地 knowledge_card，无远程抓取项，版本 unknown。
 
+当前源码分发 allowlist 还显式包含 `examples/si650/`、`docs/` 和 `skills/`，因此公开 Si 演示、文档展示图（图像文件存在时）及 `skills/vasp-research-workflow/` 属于 sdist 输入；它们不增加 wheel 的 19 项运行资源或 8 项 starter 资源。`examples/si650` 只含合成数据生成/演示代码，不把裸 VASP 计算文件加入包。
+
 以下资产不属于可安装包资源：
 
-- 未授权培训材料、原始 VASP 计算、POTCAR/WAVECAR/CHG/CHGCAR。
+- 未授权培训资料、原始 VASP 计算及 POTCAR/WAVECAR/CHG/CHGCAR 文件.
 - 官方网页/论坛/PDF 原始快照、规范化生产语料、SQLite 索引、jobs/reports、运行 output。
 - 完整来源 catalog、GaAs 私有/案例运行证据、OCR 模型/wheel/site、Sumo/Origin 外部环境。
-- 本地虚拟环境、验证输出、机器配置、凭证、用户 profile、已安装技能副本。
+- .venv/.validation/.dsh、机器配置、凭证、用户 profile、已安装技能副本。
 
-sdist 包含[两份绘图 Skill](../skills/README.md)和 [LICENSE](../LICENSE) 文件。构建审计逐项检查归档成员。外部软件、教程、培训资料和生产语料由使用者按各自授权管理。构建的具体成员与路径由 inventory 审计，不能仅凭排除规则文字声称包已洁净。
+sdist 保留三套公开 Skill：VASP 研究流程、Sumo 绘图与 Origin 绘图。研究流程 Skill 由公开来源独立编写，并由 manifest 安装器逐文件校验；构建 inventory 会审计所有实际成员。
 
 ## 4. 源码之外安装
 
@@ -78,25 +81,20 @@ sdist 包含[两份绘图 Skill](../skills/README.md)和 [LICENSE](../LICENSE) �
 
 手工复核时在 checkout 外运行安装。将示例中的 checkout 和输出路径替换为目标提交对应的路径，以该次构建的外置 manifest 核对 wheel 身份。下面用 `release/wheel-source` 的 direct-source wheel。另一条路径以新的独立 venv/home 安装 `release/wheel-b` 的 sdist-derived wheel。
 
-```powershell
-# 在 checkout 根执行。路径沿用第 2 节的构建输出。
-$dftwBuildRoot = (Resolve-Path output/delivery-check).Path
-$dftwSmokeLock = (Resolve-Path requirements-smoke.lock).Path
-$dftwInstallRoot = Join-Path $env:TEMP ("dftw-install-" + [guid]::NewGuid().ToString('N'))
-$dftwStarterHome = Join-Path $dftwInstallRoot starter-home
-$dftwWheel = Get-ChildItem -LiteralPath "$dftwBuildRoot/release/wheel-source" -Filter '*.whl'
-py -3.13 -m venv $dftwInstallRoot
-& "$dftwInstallRoot/Scripts/python.exe" -I -m pip install --no-index --find-links "$dftwBuildRoot/wheelhouse" --require-hashes -r $dftwSmokeLock
-& "$dftwInstallRoot/Scripts/python.exe" -I -m pip install --no-index --no-deps $dftwWheel.FullName
-Set-Location $dftwInstallRoot
-& .\Scripts\dftw.exe --home $dftwStarterHome starter init
-& .\Scripts\dftw.exe --home $dftwStarterHome knowledge fetch
-& .\Scripts\dftw.exe --home $dftwStarterHome knowledge search "ENCUT" --limit 3
-& .\Scripts\dftw.exe --home $dftwStarterHome doctor
-```
+> [!WARNING]
+> `starter init` 必须使用空或不存在的 home；不要先在该 home 运行 `doctor` 等会创建文件的命令。它拒绝 `--config`、环境变量 `DFTW_CONFIG` 和非空 home；若当前终端设置了 `DFTW_CONFIG`，先将其移除。
 
-`$dftwStarterHome` 必须为空或不存在。`starter init` 拒绝 `--config`、环境 `DFTW_CONFIG` 和非空 home。
-先初始化，再执行 doctor。
+```powershell
+$dftwInstallRoot = Join-Path $env:TEMP "dftw-install"
+$dftwStarterHome = Join-Path $env:TEMP "dftw-starter"
+$dftwPython = Join-Path $dftwInstallRoot "Scripts/python.exe"
+$dftwWheelhouse = "path/to/wheelhouse"
+$dftwWheel = "path/to/dft_workbench-0.2.0-py3-none-win_amd64.whl"
+py -3.13 -m venv $dftwInstallRoot
+& $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r .\requirements-smoke.lock
+& $dftwPython -I -m pip install --no-index --no-deps $dftwWheel
+& $dftwPython -I -m dft_workbench --home $dftwStarterHome starter init
+```
 
 命令示例中的新 home/venv 路径是用户自行选取的本地目录，不会自动触碰已有生产 home。
 
@@ -124,17 +122,14 @@ MCP 可用 `dftw --home NEW mcp serve`，保持 stdout 仅协议；Python API �
 
 ### 历史冻结证据
 
-历史构建和安装结果绑定各自冻结的源码、依赖与制品身份，仅适用于对应输入。
-当前实现和已接受的验证范围以 [P0_STATUS](P0_STATUS.md) 为准。
+旧构建报告和制品身份只适用于各自冻结的源码、依赖与环境。本页不将历史结果当作 v0.2.0 的构建或安装验收。
 
-### 本轮变更的复验要求
+### v0.2.0 公开候选复验
 
-- README 和文档属于 sdist 输入。本次文档变更提交后，按新提交 SHA 重新冻结、构建、审计，并复验字节复现和两路源码外安装。新制品的身份以该次构建的外置 manifest 为准。`91cfd6f` 的 wheel 身份和验收记录仅适用于该冻结候选。
-- 完整源码回归、资源扫描、重复构建、核心/MCP/starter 洁净安装分别需要证据。
-- Sumo/OCR、真实私有 GaAs 和完整 LLM/UI 仍需显式环境及独立验收；其他本机平台不是交付目标。
-- MCP 取消/超时/断连作用终止不承诺已完成输出回滚。
-- 本阶段不自动迁移生产资料、不修改全局配置、不同步 installed skills，也不执行 commit/push/publish。
-
+- README、文档、公开 Skill、演示资源、源码与测试均属于 sdist 输入；本轮更新后需按最终源码重新冻结、构建和审计。
+- 本轮测试、Ruff、链接检查和脱敏扫描结果只说明相应检查范围；它们不替代重复构建、源码外安装或可选科学后端验收。
+- Sumo/OCR、真实计算环境和 Agent UI 仍需各自的明确环境与独立验收。取消、超时或断连不承诺撤销已完成的副作用。
+- 本轮不执行 commit、push 或 publish。
 
 ## 6. 开发指令与文档分发
 

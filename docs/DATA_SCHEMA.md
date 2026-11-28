@@ -400,7 +400,7 @@ search 返回 `partial`，并明确提示“这不是 6.5 的确认表述”。
 
 本机 `dftw --json compute check PROFILE INPUT_SET` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。`checks` 是固定字段的对象，状态取 `ok`、`failed` 或 `skipped`。只有输入目录检查失败时，四个输入文件项为 `skipped`。所有项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
 
-`run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
+`run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
 
 提交回执包含 Slurm 作业号和可选集群标识。刷新状态时使用已保存的回执，以调度器观测、退出码与观测时间表示作业进度。回执缺失或观测不确定时保留待核实状态。终态作业清单的 `files` 记录取回文件的名字、字节数和 SHA-256，`missing_files` 记录已确认缺失的文件，`unfetched_files` 记录额度耗尽后尚未检查的文件。这三个列表合起来覆盖该计划请求的文件，每个文件恰好出现一次。科学收敛使用 VASP 的 `electronic`、`ionic` 和 `completed` 证据。[作业工作流](COMPUTE_JOBS.md)
 
@@ -411,3 +411,17 @@ search 返回 `partial`，并明确提示“这不是 6.5 的确认表述”。
 | `COMPUTE_PLAN_CHANGED` | 配置、计划或脚本的绑定校验失败 |
 | `COMPUTE_SSH_FAILED` | SSH、调度查询或回执处理失败。提交阶段出现此错误后应刷新作业状态查看回执 |
 | `COMPUTE_RESULT_INVALID` | SSH 响应、结果传输或本地结果清单未通过完整性校验 |
+
+## 受信本机 Setup 检查（schema 1.0）
+
+`dftw setup check` 返回 `schema_version`、`ok`、`exit_code`、`component` 与 `checks[]`。每项检查含固定 `id`、组件、`status`（`ok|warn|error|skipped`）、原因码和建议操作码，不返回本地路径、凭据或异常文本。退出码 `0` 表示就绪或可选项已跳过，`1` 表示发现可修复问题，`2` 表示参数、平台或主配置错误。不存在或空 home 可在 `starter init` 前零写入诊断。此结果是受信本机 CLI 的管理摘要，不是 MCP 工具结果。
+
+## 三分区用户工作区与 collection manifest（schema 1.0）
+
+`dftw workspace init/paths` 返回 schema `1.0` 的布局摘要：`workspace_id`、`name`、`inbox_path`、`runs_path`、`deliverables_path`、`runs_relative`、`deliverables_relative` 和 `created_at`。`inbox` 必须与 `security.output_root` 物理分离；`runs` 与 `deliverables` 位于输出根目录下。
+
+`collection_manifest.json` 包含 `schema_version`、`workspace_id`、`task_name`、来源标识（`source_run_id` 或 `source_manifest_path`）、`files[]` 与时间字段。文件项记录 `source_relative_path`、目标 `relative_path`、`size_bytes` 和 SHA-256；Sumo 收集还记录被校验源 manifest 的 `source_manifest_sha256`。收集目标采用 no-replace 发布；重试只复用内容完全相符的既有清单和文件。
+
+## `vasp.check_stage_handoff`
+
+返回字段包括 `verdict`（`match|mismatch|unknown`）、`structure_handoff`、`source_convergence`、`parameter_checks`、`conflicts`、`differences`，并附带源/目标计算身份、阶段角色、`source_files` 与 warnings。结构字节一致不等同于几何等价；缺失关键证据保留 `unknown`，冲突列入 `conflicts`，参数差异列入 `differences`。

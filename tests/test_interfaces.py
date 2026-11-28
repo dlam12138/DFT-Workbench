@@ -19,6 +19,21 @@ from dft_workbench.interfaces import cli
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 
 
+def _run_dftw(home: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop("DFTW_CONFIG", None)
+    env["DFTW_HOME"] = str(home)
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "dft_workbench", "--home", str(home), *arguments],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+        check=False,
+    )
+
+
 def test_python_api_calls_registry(dftw_home: Path) -> None:
     workbench = Workbench.from_config(home=dftw_home)
     result = workbench.call("core.echo", message="python")
@@ -62,6 +77,223 @@ def test_cli_calls_same_command(dftw_home: Path) -> None:
     payload = json.loads(completed.stdout)
     assert payload["status"] == "ok"
     assert payload["data"]["message"] == "cli"
+
+
+def test_workspace_cli_init_paths_and_collect_sumo_json(dftw_home: Path, tmp_path: Path) -> None:
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["sumo"])
+    output_root = config.security.output_root
+    run_root = output_root / "sumo" / "cli-fixture"
+    run_root.mkdir(parents=True)
+    (run_root / "plot.png").write_bytes(b"synthetic plot\n")
+    (run_root / "data.csv").write_text("energy,dos\n0,1\n", encoding="utf-8")
+    (run_root / "validation.json").write_text('{"numeric_readback":true}\n', encoding="utf-8")
+    output_files = []
+    for name in ("plot.png", "data.csv", "validation.json"):
+        path = run_root / name
+        output_files.append(
+            {
+                "relative_path": f"sumo/cli-fixture/{name}",
+                "size_bytes": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    manifest_relative = "sumo/cli-fixture/manifest.json"
+    (run_root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "kind": "sumo.plot",
+                "status": "partial",
+                "output_files": output_files,
+                "validation_path": "sumo/cli-fixture/validation.json",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    initialized = _run_dftw(
+        dftw_home,
+        "--json",
+        "workspace",
+        "init",
+        "--id",
+        "cli-project",
+        "--name",
+        "CLI project",
+        "--inbox-root",
+        str(tmp_path / "inboxes"),
+    )
+    assert initialized.returncode == 0, initialized.stderr
+    init_payload = json.loads(initialized.stdout)
+    assert init_payload["workspace_id"] == "cli-project"
+    assert Path(init_payload["inbox_path"]).is_dir()
+
+    listed = _run_dftw(dftw_home, "--json", "workspace", "paths", "cli-project")
+    assert listed.returncode == 0, listed.stderr
+    paths_payload = json.loads(listed.stdout)
+    assert paths_payload["inbox_path"] == init_payload["inbox_path"]
+    assert Path(paths_payload["runs_path"]).is_dir()
+    assert Path(paths_payload["deliverables_path"]).is_dir()
+
+    collected = _run_dftw(
+        dftw_home,
+        "--json",
+        "workspace",
+        "collect",
+        "cli-project",
+        "--task",
+        "dos-plot",
+        "--sumo-manifest",
+        manifest_relative,
+    )
+    assert collected.returncode == 0, collected.stderr
+    collect_payload = json.loads(collected.stdout)
+    assert collect_payload["task_name"] == "dos-plot"
+    assert {item["relative_path"] for item in collect_payload["files"]} == {
+        "plot.png",
+        "data.csv",
+        "validation.json",
+    }
+    assert (Path(paths_payload["deliverables_path"]) / "dos-plot" / "collection_manifest.json").is_file()
+
+
+def test_workspace_collect_run_id_dispatch_and_argument_errors(
+    dftw_home: Path,
+    tmp_path: Path,
+) -> None:
+    from test_compute_jobs import (
+        BAND_RESULT_FILES,
+        RUN_ID,
+        FakeAdapter,
+        _complete_files,
+        _make_environment,
+        _terminal_run,
+    )
+
+    from dft_workbench.workspace_layout import init_user_workspace
+
+    config, home, _output_root = _make_environment(tmp_path, enabled=("compute_jobs",))
+    fake = FakeAdapter(files=_complete_files(BAND_RESULT_FILES))
+    _artifact, service = _terminal_run(config, fake, result_set="band")
+    service.fetch(RUN_ID)
+    paths = init_user_workspace(config, workspace_id="run-id-project", inbox_root=tmp_path / "inboxes")
+    completed = _run_dftw(
+        home,
+        "--json",
+        "workspace",
+        "collect",
+        "run-id-project",
+        "--task",
+        "relax",
+        "--run-id",
+        RUN_ID,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["workspace_id"] == "run-id-project"
+    assert payload["task_name"] == "relax"
+    assert len(payload["files"]) == len(BAND_RESULT_FILES) + 3
+    assert (Path(paths["runs_path"]) / "relax" / RUN_ID / "collection_manifest.json").is_file()
+
+    prefix = ["--home", str(dftw_home), "--json", "workspace", "collect", "project"]
+    for arguments in (
+        [*prefix, "--task", "relax"],
+        [*prefix, "--task", "relax", "--run-id", RUN_ID, "--sumo-manifest", "sumo/manifest.json"],
+        [*prefix, "--run-id", RUN_ID],
+    ):
+        with pytest.raises(SystemExit) as caught:
+            cli.main(arguments)
+        assert caught.value.code == 2
+
+    with pytest.raises(SystemExit) as missing_workspace_id:
+        cli.main(["--home", str(dftw_home), "--json", "workspace", "init"])
+    assert missing_workspace_id.value.code == 2
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, 2])
+def test_setup_check_cli_returns_diagnostic_exit_code_without_runtime(
+    dftw_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exit_code: int,
+) -> None:
+    observed: dict[str, object] = {}
+
+    def run_check(**kwargs: object) -> dict[str, object]:
+        observed.update(kwargs)
+        return {
+            "schema_version": "1.0",
+            "ok": exit_code == 0,
+            "exit_code": exit_code,
+            "component": "compute",
+            "checks": [],
+        }
+
+    monkeypatch.setattr(cli, "run_setup_check", run_check)
+    monkeypatch.setattr(cli, "_runtime", lambda _args: pytest.fail("setup check must not create a Runtime"))
+    monkeypatch.setattr(cli, "_config", lambda _args: pytest.fail("setup check must not load Config in the CLI"))
+    home = tmp_path / "not-created-home"
+    config_path = tmp_path / "config.toml"
+    result = cli.main(
+        [
+            "--home",
+            str(home),
+            "--config",
+            str(config_path),
+            "--json",
+            "setup",
+            "check",
+            "--component",
+            "compute",
+            "--profile",
+            "site",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert result == exit_code
+    assert payload["exit_code"] == exit_code
+    assert observed == {
+        "home": home,
+        "config_path": config_path,
+        "component": "compute",
+        "profile_id": "site",
+    }
+
+
+def test_setup_check_leaves_empty_home_for_starter_init(tmp_path: Path) -> None:
+    empty_home = tmp_path / "setup-check-home"
+    checked = _run_dftw(empty_home, "setup", "check")
+    assert checked.returncode in {0, 1}, checked.stderr
+    assert not empty_home.exists() or not any(empty_home.iterdir())
+
+    initialized = _run_dftw(empty_home, "starter", "init")
+    assert initialized.returncode == 0, initialized.stderr
+    assert (empty_home / "config.toml").is_file()
+
+
+def test_setup_sumo_no_probe_persists_and_reads_back_config(tmp_path: Path) -> None:
+    home = tmp_path / "sumo-setup-home"
+    configured = _run_dftw(
+        home,
+        "--json",
+        "setup",
+        "sumo",
+        "--python-executable",
+        sys.executable,
+        "--no-probe",
+    )
+    assert configured.returncode == 0, configured.stderr
+    payload = json.loads(configured.stdout)
+    assert payload["saved"] is True
+    assert payload["probe_status"] == "skipped"
+
+    reopened = Config.load(home=home)
+    sumo_options = reopened.raw["plugins"]["sumo"]
+    assert Path(sumo_options["python_executable"]) == Path(sys.executable).resolve()
+    assert sumo_options["timeout_seconds"] == payload["timeout_seconds"]
+    assert "sumo" in reopened.enabled_plugins
 
 
 def test_cli_json_is_utf8_under_gbk_console_encoding(
@@ -373,6 +605,50 @@ def _read_message(proc: subprocess.Popen[str]) -> dict:
     return json.loads(line)
 
 
+def _mcp_tools_list(dftw_home: Path) -> list[dict]:
+    env = os.environ.copy()
+    env.pop("DFTW_CONFIG", None)
+    env["DFTW_HOME"] = str(dftw_home)
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "-m", "dft_workbench", "--home", str(dftw_home), "mcp", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "pytest-tools-list", "version": "1"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        _read_message(proc)
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+        proc.stdin.flush()
+        return _read_message(proc)["result"]["tools"]
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+        if proc.stderr:
+            proc.stderr.close()
+
+
 def _mcp_tool_result(dftw_home: Path, name: str, arguments_json: str) -> dict:
     env = os.environ.copy()
     env["DFTW_HOME"] = str(dftw_home)
@@ -428,6 +704,26 @@ def _mcp_tool_payload(dftw_home: Path, name: str, arguments: dict) -> dict:
     return json.loads(result["content"][0]["text"])
 
 
+def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) -> None:
+    config = Config.load(home=dftw_home)
+    default_python_tools = Workbench(config).list_tools()
+    assert len(default_python_tools) == 15
+    assert "vasp_check_stage_handoff" in {tool["name"] for tool in default_python_tools}
+
+    config.set_enabled_plugins(["vasp", "data_export", "compute_jobs"])
+    python_tools = Workbench(config).list_tools()
+    cli_result = _run_dftw(dftw_home, "--json", "tools", "list")
+    assert cli_result.returncode == 0, cli_result.stderr
+    cli_tools = json.loads(cli_result.stdout)
+    mcp_tools = _mcp_tools_list(dftw_home)
+
+    for tools in (python_tools, cli_tools, mcp_tools):
+        names = {tool["name"] for tool in tools}
+        assert "vasp_check_stage_handoff" in names
+        compute_tool = next(tool for tool in tools if tool["name"] == "compute_jobs_prepare")
+        assert compute_tool["inputSchema"]["properties"]["result_set"]["enum"] == ["basic", "dos", "band"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="The local compute workflow is Windows-host only.")
 def test_compute_prepare_result_sets_match_through_all_three_entries(
     dftw_home: Path,
@@ -476,17 +772,20 @@ def test_compute_prepare_result_sets_match_through_all_three_entries(
         ]
         if result_set == "dos":
             expected_files.append("DOSCAR")
+        elif result_set == "band":
+            expected_files.extend(["EIGENVAL", "PROCAR"])
         assert data["result_set"] == result_set
         assert data["result_files"] == expected_files
         plan_path = config.security.output_root / data["plan_path"]
         plan = json.loads(plan_path.read_bytes())
-        assert plan["schema_version"] == ("1.0" if result_set == "basic" else "2.0")
+        expected_schema = {"basic": "1.0", "dos": "2.0", "band": "3.0"}[result_set]
+        assert plan["schema_version"] == expected_schema
         assert plan["result_files"] == expected_files
 
     monkeypatch.setattr(cli, "require_windows_platform", lambda: None)
-    for result_set in ("basic", "dos"):
+    for result_set in ("basic", "dos", "band"):
         arguments = dict(common)
-        if result_set == "dos":
+        if result_set != "basic":
             arguments["result_set"] = result_set
 
         python_result = Workbench(config).call("compute_jobs.prepare", **arguments)
@@ -645,7 +944,8 @@ def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
         names = {tool["name"] for tool in listed["result"]["tools"]}
         assert {"core_echo", "vasp_plugin_info", "data_export_export", "data_export_validate"} <= names
         assert "data_export_export_electronic" in names
-        assert len(names) == 14
+        assert "vasp_check_stage_handoff" in names
+        assert len(names) == 15
         assert not any(name.startswith("electronic_structure_") for name in names)
 
         proc.stdin.write(
@@ -709,8 +1009,9 @@ def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
         proc.stdin.flush()
         names = {tool["name"] for tool in _read_message(proc)["result"]["tools"]}
-        assert len(names) == 11
+        assert len(names) == 12
         assert "vasp_plugin_info" in names
+        assert "vasp_check_stage_handoff" in names
         assert "data_export_export" not in names
         assert "data_export_validate" not in names
     finally:

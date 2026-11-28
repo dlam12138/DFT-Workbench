@@ -7,7 +7,7 @@
 - `build_delivery.py` 冻结允许输入、双干净源构建、库存/凭据模式审计和字节复验；创建输出前断言 Windows x64/CPython 3.13。`smoke_delivery.py` 在源码外验证已安装 CLI/Python/MCP/starter。
 - `hatch_build.py` 是 `pyproject.toml` 声明的固定 Hatchling build hook：标准 wheel 使用 `sysconfig.get_platform()` 写入 Windows 平台标签，非 Windows 构建在任何目标上提前拒绝，editable 保留给 Windows 开发。不要另加自定义后端或第二种标签来源。
 - `prepare_host_acceptance.py`、`host_acceptance_support.py`、`verify_codex_host.py`、`verify_dsh_host.mjs` 是显式本地宿主验证流程，不能当普通单元测试自动调用。
-- `configure_sumo.py` 写本地配置/注册表；`dev.ps1` 串行调用检查，但没有可靠汇总每个 native 命令失败的 fail-fast 逻辑。PowerShell 脚本在操作前检查 Windows。
+- `configure_sumo.py` 写本地配置/注册表；`install-skills.ps1` 复制用户/项目技能（原 `install-skills.sh` 已删除）；`dev.ps1` 串行调用检查，但没有可靠汇总每个 native 命令失败的 fail-fast 逻辑。PowerShell 脚本在操作前检查 Windows。
 - `starter.py` 导出同一八项资源 allowlist，并以同卷 hard link/no-replace 发布新 home 的配置和注册表；原有 home 不作为初始化目标。
 
 ## 独有约束与风险
@@ -19,7 +19,7 @@
 - build/smoke 用独立 venv/cwd、无 system-site-packages/PYTHONPATH/用户凭证；输出必须新/空，禁止重用非空历史 release 目录。
 - 交付目标是 Windows x64：锁定离线 wheel 只覆盖该平台，标准 wheel 标签由当前构建解释器决定（`py3-none-win_amd64`），editable 会被 Hatchling 重置为 `py3-none-any`，不能把 editable 当发布制品。非 Windows 的源码入口和构建均提前失败，不宣称跨平台构建。
 - starter 不接受 --config/DFTW_CONFIG，不得先在目标 home 执行 doctor；NTFS 已验证的 hard-link 条件不能外推到其他文件系统。失败仅清理可证明属于本次调用的完整文件，残留先核查，不递归删除 home 重试。
-- 绘图技能按宿主文档独立加载。源文件检查和真实宿主触发需要各自的证据。
+- 技能安装默认拒绝覆盖；Force 路径会递归删除目的副本，不能在例行文档验证中执行。安装器当前只处理 research-workflow，一个技能成功不等于三个都已安装。
 - 宿主/配置/OCR/Sumo 环境和全局技能同步是独立维护操作。普通文档验证只用 help、list 或临时配置，不重启 provider、不复制凭证、不复用活跃会话。
 
 ## 验证与同步

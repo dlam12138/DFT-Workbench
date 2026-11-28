@@ -4,10 +4,10 @@
 
 ## 文件与使用者
 
-- `catalog/starter.toml` 登记六张入门知识卡，正文在 `topics/`。`catalog/vocabulary.toml` 参与索引和查询。
-- 额外来源、案例和评测题由本地维护者配置，并按来源权限使用。
+- `catalog/sources.toml` 是完整来源目录；`catalog/starter.toml` 是仅六张自有卡的本地子集；`vocabulary.toml` 参与同一建索引/查询策略。
+- `topics/*.md` 是六张人工知识卡；`cases/gaas-6.5.0-summary.md` 是限定材料/版本的脱敏案例；`evaluation/queries.toml` 与 `environment.md` 记录标注和评测范围。
 - `catalog/ocr-model.json` 与 `scripts/` 是可选 OCR 身份/安装核验资料，模型与安装 site 不进仓库。
-- 使用者是 knowledge 插件和 starter。starter 的八项源资源在 `starter.py` 与 pyproject 映射/构建白名单中交叉验证。
+- 使用者是 knowledge 插件、研究 Skill 和 starter。starter 的八项源资源在 `starter.py` 与 pyproject 映射/构建白名单中交叉验证。
 
 ## 资料规则与风险
 
@@ -15,7 +15,7 @@
 - 卡片写清依据、前置条件、失败分支、验证方式；官方说明、本地约定和单一案例分开。不要从 OCR 公式/数字或 GaAs 经验创造通用参数。
 - URL 登记不自动授权网络抓取；本次文档任务不 fetch/rebuild/tombstone/unlock 生产库，也不联系历史任务书中的会话。变更 catalog 会即时影响访问守卫，撤回/恢复须先确认维护范围。
 - 标注 expect 是替代支持文档集，主指标为 Hit@5；不能把它改称标准 Recall，不能为凑分修改无答案/冲突集。人工标注与合成容量数据分开。
-- 源代码和目录按常规审查；知识卡正文与外部材料须核实来源和再分发条件。快照、提取正文、索引、OCR 页面、第三方/私有材料留在忽略的 output。可构建不等于已获公开再分发许可。
+- 源代码、目录和版本化自有卡可审查提交；快照、提取正文、索引、OCR 页面、第三方/私有材料留在忽略的 output。可构建不等于已获公开再分发许可。
 
 ## 验证与同步
 

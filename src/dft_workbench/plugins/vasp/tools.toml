@@ -355,3 +355,43 @@ description = "Dataset ID returned by the preceding page; required for continuat
 pattern = "^[0-9a-f]{64}$"
 min_length = 64
 max_length = 64
+
+[tools."vasp.check_stage_handoff"]
+title = "Check VASP stage handoff"
+description = "Compare a relaxation CONTCAR with a static POSCAR and report bounded convergence and parameter evidence. Raw files are never modified."
+read_only = true
+required = ["source_workspace_id", "source_calculation_path", "target_workspace_id", "target_calculation_path"]
+
+[tools."vasp.check_stage_handoff".parameters]
+
+[tools."vasp.check_stage_handoff".parameters.source_workspace_id]
+type = "string"
+description = "Registered workspace containing the source relaxation."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.check_stage_handoff".parameters.source_calculation_path]
+type = "string"
+description = "Source relaxation directory relative to its workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+
+[tools."vasp.check_stage_handoff".parameters.target_workspace_id]
+type = "string"
+description = "Registered workspace containing the target static calculation."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.check_stage_handoff".parameters.target_calculation_path]
+type = "string"
+description = "Target static directory relative to its workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+
+[tools."vasp.check_stage_handoff".parameters.handoff_type]
+type = "string"
+description = "Supported stage transition."
+enum = ["relax_to_static"]
+default = "relax_to_static"

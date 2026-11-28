@@ -494,8 +494,8 @@ def test_real_gaas_all_five_plots_and_original_zero(config):
     assert metadata["source_hashes_unchanged"]
     assert all(Path(s["relative_path"]).name in {"vasprun.xml", "OUTCAR", "KPOINTS"} for s in metadata["source_files"])
     assert not (manifest.parent / ".inputs").exists()
-    # Compare against a locally supplied independent extraction when present.
-    previous = Path(__file__).parents[1] / "output/gaas-sumo-reference/data/band_structure_sumo_unique.csv"
+    # Compare against the separately reviewed pre-integration extraction, when present.
+    previous = Path(__file__).parents[1] / "output/gaas-sumo-reviewed-20261109/data/band_structure_sumo_unique.csv"
     if previous.exists():
         import csv
 

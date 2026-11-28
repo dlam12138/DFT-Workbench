@@ -203,6 +203,47 @@ def load_compute_config_snapshot(home: Path) -> ComputeConfigSnapshot:
     return ComputeConfigSnapshot(config, hashlib.sha256(content).hexdigest())
 
 
+def load_compute_profile_local_paths(
+    home: Path, *, expected_revision: str | None = None
+) -> dict[str, tuple[Path, Path | None]]:
+    """Return configured local paths before Pydantic resolves link aliases.
+
+    Callers must first validate the same file with ``load_compute_config_snapshot``.
+    This read-only projection lets local diagnostics reject a configured symlink or
+    junction even though ``ComputeProfile`` stores its canonical target path.
+    """
+    content = _read_config_bytes(compute_config_path(home))
+    if content is None:
+        if expected_revision is not None:
+            raise WorkbenchError(ErrorCode.CONFIG_INVALID, "The compute configuration changed during diagnostics.")
+        return {}
+    revision = hashlib.sha256(content).hexdigest()
+    if expected_revision is not None and revision != expected_revision:
+        raise WorkbenchError(ErrorCode.CONFIG_INVALID, "The compute configuration changed during diagnostics.")
+    try:
+        raw = tomllib.loads(content.decode("utf-8"))
+    except (UnicodeError, tomllib.TOMLDecodeError):
+        raise WorkbenchError(
+            ErrorCode.CONFIG_INVALID, "The compute configuration is unreadable or invalid TOML."
+        ) from None
+    profiles = raw.get("profiles") if isinstance(raw, dict) else None
+    if not isinstance(profiles, dict):
+        return {}
+    result: dict[str, tuple[Path, Path | None]] = {}
+    for profile_id, profile in profiles.items():
+        if not isinstance(profile_id, str) or not isinstance(profile, dict):
+            continue
+        known_hosts = profile.get("known_hosts")
+        identity_file = profile.get("identity_file")
+        if not isinstance(known_hosts, str):
+            continue
+        result[profile_id] = (
+            Path(known_hosts).expanduser(),
+            Path(identity_file).expanduser() if isinstance(identity_file, str) else None,
+        )
+    return result
+
+
 def load_compute_config(home: Path) -> ComputeConfig:
     """Load and validate ``compute.toml``; a missing file means no profiles."""
     return load_compute_config_snapshot(home).config

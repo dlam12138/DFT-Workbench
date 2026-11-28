@@ -9,7 +9,7 @@ import pytest
 
 from dft_workbench.core.config import Config
 from dft_workbench.core.models import ResultEnvelope
-from dft_workbench.core.runtime import Runtime
+from dft_workbench.core.runtime import WORKBENCH_VERSION, Runtime
 from dft_workbench.plugins.sumo.operation_services import SumoOperationService
 
 _REAL_SUBPROCESS_RUN = subprocess.run
@@ -258,7 +258,9 @@ def test_legacy_spin_request_routes_through_typed_operation_and_keeps_validation
     assert result.data["component_manifests"]
     assert any("routed" in warning for warning in result.warnings)
     manifest = runtime.config.security.output_root / result.data["manifest_path"]
-    assert json.loads(manifest.read_text(encoding="utf-8"))["scientific_status"] == "not_assessed"
+    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert manifest_data["scientific_status"] == "not_assessed"
+    assert manifest_data["workbench_version"] == WORKBENCH_VERSION
     checked = runtime.call("sumo.validate", {"manifest_path": result.data["manifest_path"]})
     assert checked.data["verified"] is True
     assert (source / "vasprun.xml").read_text(encoding="utf-8") == "<modeling />"

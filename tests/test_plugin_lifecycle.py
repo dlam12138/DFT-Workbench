@@ -21,9 +21,10 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
         "vasp_check_convergence",
         "vasp_extract_series",
         "vasp_compare_calculations",
+        "vasp_check_stage_handoff",
     } <= {tool["name"] for tool in runtime.list_tools()}
     tool_names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(tool_names) == 14
+    assert len(tool_names) == 15
     assert "data_export_export_electronic" in tool_names
     assert not any(name.startswith("electronic_structure_") for name in tool_names)
 
@@ -32,7 +33,7 @@ def test_electronic_structure_is_optional_and_all_builtin_tools_register(config:
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure"])
     runtime = Runtime(config)
     names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(names) == 18
+    assert len(names) == 19
     assert {
         "electronic_structure_dos",
         "electronic_structure_bands",
@@ -43,7 +44,11 @@ def test_electronic_structure_is_optional_and_all_builtin_tools_register(config:
 
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "sumo", "knowledge", "compute_jobs"])
     all_enabled = Runtime(config)
-    assert len(all_enabled.list_tools()) == 32
+    assert len(all_enabled.list_tools()) == 33
+
+    config.set_enabled_plugins(["knowledge"])
+    starter = Runtime(config)
+    assert len(starter.list_tools()) == 3
 
 
 def test_disabling_plugin_removes_tools_and_calls(config: Config) -> None:

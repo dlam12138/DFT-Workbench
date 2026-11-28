@@ -49,6 +49,80 @@ class ServiceResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _handoff_flag_status(value: Any) -> str:
+    if type(value) is bool:
+        return ConvergenceStatus.CONVERGED.value if value else ConvergenceStatus.NOT_CONVERGED.value
+    return ConvergenceStatus.UNKNOWN.value
+
+
+def _evaluate_handoff_convergence(
+    parameters: dict[str, Any],
+    outcar: dict[str, Any],
+    vasprun: dict[str, Any],
+    oszicar_ionic_steps: int,
+    parameter_sources: dict[str, list[str]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Assess the three independent source-stage convergence/completion axes."""
+    parameter_sources = parameter_sources or {}
+    outcar_electronic = outcar.get("electronic_converged")
+    xml_electronic = vasprun.get("converged_electronic")
+    if type(outcar_electronic) is bool and type(xml_electronic) is bool and outcar_electronic != xml_electronic:
+        electronic = ConvergenceStatus.UNKNOWN.value
+    elif type(outcar_electronic) is bool:
+        electronic = _handoff_flag_status(outcar_electronic)
+    else:
+        electronic = _handoff_flag_status(xml_electronic)
+    electronic_files = []
+    if type(outcar_electronic) is bool:
+        electronic_files.append("OUTCAR")
+    if type(xml_electronic) is bool:
+        electronic_files.append("vasprun.xml")
+
+    nsw = parameters.get("NSW")
+    ibrion = parameters.get("IBRION")
+    if type(nsw) is int and nsw == 0 or type(ibrion) is int and ibrion == -1:
+        ionic = ConvergenceStatus.NOT_APPLICABLE.value
+        ionic_files = list(dict.fromkeys(parameter_sources.get("NSW", []) + parameter_sources.get("IBRION", [])))
+        ionic_evidence = "No ionic relaxation was requested by the reported stage settings."
+    elif outcar.get("ionic_reached_accuracy") is True:
+        ionic = ConvergenceStatus.CONVERGED.value
+        ionic_files = ["OUTCAR"]
+        ionic_evidence = "OUTCAR reports reached required accuracy."
+    elif type(vasprun.get("converged_ionic")) is bool:
+        ionic = _handoff_flag_status(vasprun["converged_ionic"])
+        ionic_files = ["vasprun.xml"]
+        ionic_evidence = "vasprun.xml reports ionic convergence."
+    elif type(nsw) is int and nsw > 0 and oszicar_ionic_steps >= nsw:
+        ionic = ConvergenceStatus.NOT_CONVERGED.value
+        ionic_files = list(dict.fromkeys(parameter_sources.get("NSW", []) + ["OSZICAR"]))
+        ionic_evidence = "OSZICAR reached the requested NSW step count without convergence evidence."
+    else:
+        ionic = ConvergenceStatus.UNKNOWN.value
+        ionic_files = []
+        ionic_evidence = "No decisive ionic-convergence evidence was found."
+
+    completed = (
+        ConvergenceStatus.CONVERGED.value
+        if outcar.get("completed") is True
+        else ConvergenceStatus.UNKNOWN.value
+    )
+    return {
+        "electronic": {
+            "status": electronic,
+            "evidence_files": electronic_files,
+            "evidence": "Electronic convergence evidence was read from OUTCAR and/or vasprun.xml."
+            if electronic_files else "No electronic-convergence evidence was found.",
+        },
+        "ionic": {"status": ionic, "evidence_files": ionic_files, "evidence": ionic_evidence},
+        "job_completed": {
+            "status": completed,
+            "evidence_files": ["OUTCAR"] if outcar else [],
+            "evidence": "OUTCAR reports the general timing/accounting block."
+            if completed == ConvergenceStatus.CONVERGED.value else "Normal job-completion evidence is unavailable.",
+        },
+    }
+
+
 def _try_parse(path: Path | None, parser: Callable[[Path], Any], label: str, warnings: list[str]) -> Any:
     if path is None:
         return None

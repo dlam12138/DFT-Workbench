@@ -127,17 +127,6 @@ The fixed safe adapters also address installed public API behavior: explicit DOS
 The flat schema uses numeric band_gap_values or mixed band_gaps selectors (decimal/null/auto/guarded XML), per-mode decimal/null/auto axis arrays and a bounded image_formats list. Core schema is unchanged. Current-request local_evidence is unvalidated; actual executed combinations belong to the external evidence matrix. No old wheel, frozen delivery or host evidence is reused as proof of this increment.
 
 
-## Independent v3 closure
+## Current acceptance
 
-The v3 independent tester and reviewer completed the source-level scope recorded
-in [P0_STATUS](../P0_STATUS.md).
-
-These records complete source-level engineering validation for the frozen v3
-implementation. They do not provide broad scientific or visual acceptance. The
-existing real-data science scope remains VASP 6.5.0 GaAs with ISPIN=1 and no
-SOC/hybrid; other materials and feature combinations remain scientifically
-unconfirmed. Operation manifests retain scientific_status=not_assessed; figures
-remain visual_reviewed=false, while non-figure statistics and kgen results use null.
-The stage 3 wheel predates these six operations, and no new wheel or host was
-accepted. Questaal density remains at upstream/native values; its Jacobian and
-normalization have not been scientifically confirmed.
+The accepted implementation and scientific scope are maintained in [P0_STATUS](../P0_STATUS.md). This decision records the fixed operation boundary and artifact checks; it does not imply general scientific or host acceptance.

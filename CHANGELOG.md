@@ -4,6 +4,20 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
+### Version
+
+- Set the package and Runtime version to `0.2.0`; retain plugin versions and data-export V2 metadata versions for manifest compatibility.
+
+### 2026-11-27 v0.2 workflow & onboarding increment
+
+- Add three-zone user workspaces, zero-write setup diagnostics and Sumo configuration guidance, plus manifest-validated collection of Slurm and Sumo outputs (ADR 0016).
+- Add an independently written public VASP research Skill and a manifest-driven installer with explicit cross-agent loading guidance.
+- Extend Slurm retrieval with `result_set="band"` (schema 3.0; EIGENVAL and PROCAR), and add the bounded `vasp.check_stage_handoff` evidence check.
+- Add a synthetic Si VASP 6.5.0-format public demo and bilingual showcase/workflow documentation; these fixtures are not real VASP calculations or scientific acceptance.
+- At the time of this increment, new-site and real band-run acceptance, clean delivery rebuild, and visual review remained pending.
+
 ### Slurm DOS result retrieval
 
 - Allow `compute_jobs.prepare` to request `result_set="dos"`, adding DOSCAR to the approved fetch list for electronic export. Existing jobs and default requests retain their seven-file result sets.
@@ -56,15 +70,15 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 - Restrict the local workbench host to native Windows. CLI, Python API and MCP stdio check the platform before reading configuration, creating a home or starting workers and return the stable `PLATFORM_UNSUPPORTED` error; MCP entry failures keep stdout empty even with top-level `--json`, while ordinary `--json` commands still emit a JSON error. See [ADR 0014](docs/adr/0014-windows-host-only.md).
 - Remove unused local POSIX fallbacks: the MCP worker parent-liveness pipe/watcher, `start_new_session`/`killpg`, the `fcntl` branch of the compute-settings lock, Linux default home selection, the per-file/manifest-last fallback for Windows compute-result publication, and `scripts/install-skills.sh`. Windows Job Objects, `msvcrt` locking with revision checks, and same-volume `os.rename` no-replace publication remain.
 - Use `DFTW_HOME`, then `%APPDATA%\dft-workbench`, then `Path.home()/AppData/Roaming/dft-workbench` as default home; a missing `APPDATA` does not fall back to `~/.config`.
-- Add the `Operating System :: Microsoft :: Windows` classifier and a fixed-Hatchling wheel build hook that tags standard release wheels with the build interpreter's Windows platform (for example `py3-none-win_amd64`). Non-Windows standard builds fail early, editable installs remain available for Windows development, and the locked delivery script asserts CPython 3.13 on Windows x64. Product SemVer remains `0.1.0`.
+- Add the `Operating System :: Microsoft :: Windows` classifier and a fixed-Hatchling wheel build hook that tags standard release wheels with the build interpreter's Windows platform (for example `py3-none-win_amd64`). Non-Windows standard builds fail early, editable installs remain available for Windows development, and the locked delivery script asserts CPython 3.13 on Windows x64. At that point, product SemVer remained `0.1.0`.
 - Preserve remote POSIX/Bash Slurm scripts, LF line endings, remote paths and OpenSSH behavior; archive/manifest POSIX-style syntax, strict V2 per-file no-replace export, starter no-replace commit and all path/platform guards are unchanged.
 
 ### 2026-11-25 P0 delivery candidate and Slurm scope
 
 - Record the F01–F05 P0 remediation in product documentation: finite parameter and declaration validation, fixed-field audit with safe MCP/worker diagnostics, benchmark metric 2.0 with explicit denominators and run identity, purpose-aware comparison evidence, and `manifest-last-no-replace-v1` data-export publication with V1 read compatibility. The five acceptance summaries and their boundaries now live in [P0_STATUS](docs/P0_STATUS.md); the publication decision is [ADR 0012](docs/adr/0012-data-export-publication.md).
 - Fix OUTCAR version evidence to read only line-start run headers, so documentation, copyright and compatibility references in the body no longer produce false `unrecognized` or conflicting versions. All 30 private GaAs VASP 6.5.0 OUTCARs now report only `6.5.0`; malformed or byte-glued headers and CR-only multi-header files remain fail-closed.
-- Record the existing optional Slurm workflow in this unreleased line: desktop `dftw compute settings`, read-only `dftw compute check`, per-job approval, SSH submission/query/retrieval, and local job state. The 2026-11-25 live acceptance used the `02240cb` install candidate for one GaAs static SCF job on one site; see [P0_STATUS](docs/P0_STATUS.md#slurm-现场验收) and [COMPUTE_JOBS](docs/COMPUTE_JOBS.md).
-- Keep product SemVer `0.1.0`, with each artifact identified by its actual Git commit and build hash. Package, scientific, host-UI and visual acceptance remain tracked by their separate records.
+- Record the existing optional Slurm workflow in the then-unreleased line: desktop `dftw compute settings`, read-only `dftw compute check`, per-job approval, SSH submission/query/retrieval, and local job state. Live acceptance at the time covered one VASP static SCF job on a single Slurm site; current evidence and limits are summarized in [P0_STATUS](docs/P0_STATUS.md) and [COMPUTE_JOBS](docs/COMPUTE_JOBS.md).
+- At that point, product SemVer remained `0.1.0`, with each artifact identified by its actual Git commit and build hash. Package, scientific, host-UI and visual acceptance remain tracked by their separate records.
 
 ### 2026-11-14 Agent-Native documentation
 
@@ -82,18 +96,18 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 - Guard explicit and exact-name companion inputs with WorkspaceRegistry, immutable per-run snapshots, source identity/hash checks and isolated workers. Add schema 2.0 operation manifests with file hashes, numeric readback, backend versions and separate scientific/visual status.
 - Add safe YAML/JSON/HDF5 checks, bounded plot output, phonopy 4.10 public-method compatibility, VASP/CASTEP/Questaal format dispatch, and code-specific kgen readback.
 - Keep legacy `sumo.plot` / `sumo.validate`; route spin-polarized, SOC, noncollinear and hybrid legacy inputs through the typed operation APIs with an explicit shared reference and interpretation warnings.
-- Add focused service tests and update the Sumo workflow, security model, Agent guidance and operation ADR. See [P0_STATUS](docs/P0_STATUS.md) for verified coverage.
+- Add focused service tests and update the Sumo workflow, security model, Agent guidance and operation ADR. Fixture and self-check evidence covered the adapter; independent scientific, visual, tester and reviewer acceptance remained separate.
 
 ### 2026-11-13 consistency and delivery increment
 
 - Document current-state acceptance once in [P0_STATUS](docs/P0_STATUS.md); retain previous mixed status/test records under `docs/history/` and separate historical designs from implemented contracts.
 - Document immutable knowledge identity (document/raw hash/full policy/final text hash), latest-success current state, fail-closed withdrawal/restore, immutable historical citations and dual applicability filtering.
-- Add a local starter with six introductory cards and vocabulary. The [delivery guide](docs/DELIVERY.md) describes the empty home requirement, package resource list, locked builds and independent installs. A frozen candidate passed the reproducibility, archive audit and two source-external core/MCP/starter smoke checks.
+- Add a local starter protocol and [reproducible delivery guide](docs/DELIVERY.md): self-owned cards/vocabulary only, fresh empty home, explicit package resource allowlist, fixed build dependencies, reproducibility and source-external install gates. The frozen candidate passed independent reproducibility, archive/resource audit and two source-external core/MCP/starter install paths; exact results and limitations are maintained in the status matrix.
 - Record the starter filesystem requirement (same-volume hard-link no-replace publication; NTFS tested) and safe recovery boundary for partial writes or foreign changes. Runtime assets use an explicit 13-file allowlist alongside the eight starter inputs.
-- Record artifact identity in external build manifests. Changes to bundled documentation require a new build and validation.
+- Keep final artifact identity and validation in an external release manifest and completion record; candidate evidence did not certify the documentation-updated final package, and no final artifact hash was embedded in bundled docs.
 - Preserve the accepted stage 2 Windows MCP/installed-host evidence and its direct-call, cancellation, reconnection and scientific limitations. No commit, publication, production corpus migration, global configuration or installed-skill synchronization is implied.
 
-### Historical unreleased increments (2026-11-08–10)
+### 2026-11-08–10 increments (previously unreleased)
 
 The following dated development/validation records describe their original runs. Current acceptance is maintained in P0_STATUS; earlier corpus or test counts are not refreshed here.
 

@@ -57,6 +57,8 @@ dftw compute settings
 
 填写配置后，可从本机终端检查指定站点和输入集合。将 `example` 和 `static` 替换为 `compute.toml` 中的别名。
 
+若只需检查本机配置和 SSH 预检条件，可运行 `dftw setup check --component compute --profile example`。它使用本地 `ssh-keygen -F` 查找已登记的 known_hosts 项，不连接计算站点；完整站点状态仍由下方 `dftw compute check` 经 SSH 查询。
+
 ```powershell
 dftw --json compute check example static
 ```
@@ -84,6 +86,12 @@ dftw --json call compute_jobs.prepare --params '{"profile_id":"example","input_s
 `prepare` 离线生成本地作业号，并返回 `script_path`、`plan_path`、`result_set` 和 `result_files`。两个文件位于 `security.output_root/compute_jobs/plans/<run_id>/`。MPI 进程数是作业总数，内存按每节点 MiB 配置，运行时限用分钟。查看脚本及计划中的资源、输入和站点配置绑定后再批准。
 
 准备 DOS 作业时，在相同的 `prepare` JSON 参数中加入 `"result_set":"dos"`。默认值 `basic` 取回七个基础文件，`dos` 在其后增加 `DOSCAR`。请使用会生成可分析 DOSCAR 的站端输入集合。该选项只选择取回文件，运行脚本与 VASP 输入保持原样。批准预览列出文件，计划哈希绑定这份文件清单。
+
+需要能带文件时，使用 `result_set="band"`。该集合采用 schema `3.0`，在七个基础文件后追加 `EIGENVAL` 和 `PROCAR`，共九个固定文件。两个新增文件各自沿用 512 MiB 单文件上限，并受站点取回总量上限约束；该选项只控制允许取回的结果，不改写 VASP 输入或脚本。
+
+```powershell
+dftw --json call compute_jobs.prepare --params '{"profile_id":"example","input_set_id":"static","nodes":1,"mpi_ranks":8,"threads_per_rank":1,"memory_mib_per_node":8192,"walltime_min":30,"result_set":"band"}'
+```
 
 ## 3. 批准、提交并跟踪
 
@@ -125,5 +133,14 @@ dftw --json call vasp.check_convergence --params '{"workspace_id":"slurm-results
 dftw --json call data_export.export_electronic --params '{"workspace_id":"slurm-results","calculation_path":"RUN_ID","dataset":"dos","format":"csv","energy_reference":"file","output_path":"slurm-export/dos.csv"}'
 dftw --json call data_export.validate --params '{"manifest_path":"slurm-export/dos.csv.manifest.json"}'
 ```
+
+结果需要归档到用户工作区时，`workspace collect --run-id` 会先对本地已发布的作业结果做只读核验，再复制计划、脚本、结果 manifest 与通过校验的结果文件到 `runs/<task>/<run_id>/`。归档不连接 SSH；manifest/文件用 no-replace 方式发布。
+
+```powershell
+dftw workspace init --id catalyst --name "Catalyst project" --inbox-root "D:\DFT\inbox"
+dftw workspace collect catalyst --task band-review --run-id RUN_ID
+```
+
+有关结果集合 schema 和清单字段，见 [DATA_SCHEMA](DATA_SCHEMA.md)；三分区目录边界见 [ADR 0016](adr/0016-user-workspace.md)。
 
 Slurm 的完成和退出码是作业执行记录。电子、离子及正常结束的科学证据来自现有 VASP 检查。源码与现场验证范围见 [P0_STATUS](P0_STATUS.md)。

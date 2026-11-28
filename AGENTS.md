@@ -2,7 +2,7 @@
 
 ## 项目、环境与任务启动
 
-本仓库是本地、插件化、Agent 无关的科研数据工作台；包名 `dft-workbench`，入口 `dftw` / `python -m dft_workbench` / `Workbench`。本机宿主仅支持原生 Windows，远端 Slurm 使用 Windows OpenSSH 连接 POSIX/Bash 站点。若项目处于上层工作区，显式阅读实际存在的上级指令。保持原始计算只读，派生结果受 `security.output_root` 约束。
+本仓库（亦称 dftbench）是本地、插件化、Agent 无关的科研数据工作台；包名 dft-workbench，入口 dftw / python -m dft_workbench / Workbench。Core、科学插件、CLI/Python/MCP 和研究 Skills 各司其职。本机宿主仅支持原生 Windows：三个入口在读写配置或创建 home 前统一拒绝其他操作系统；远端 Slurm 仍使用 Windows OpenSSH 连接 POSIX/Bash 站点。若工作树位于上层工作区，显式阅读其 AGENTS.md；不假设宿主会越过 Git 根加载它。原始计算只读；派生结果受 security.output_root 约束。
 
 技术栈以 [pyproject.toml](pyproject.toml) 为准：Python `>=3.13,<3.14`、Pydantic 2、tomli-w；pymatgen、固定 MCP SDK、Sumo 为可选依赖；pytest/Ruff 用于开发，Hatchling 用于构建。声明依赖不表示后端已经安装或已验收。
 
@@ -49,14 +49,14 @@
 | 文档/指令治理 | CONTRIBUTING、Agent 兼容性、ADR 0011 |
 | 发布 | [CHANGELOG](CHANGELOG.md)、pyproject、DELIVERY、P0_STATUS；SemVer 与制品身份分别记录 |
 
-历史设计用于追溯。产品当前进度维护在 P0_STATUS，任务权限来自当前会话与适用指令。
+历史设计和实施记录仅用于追溯，不产生新任务授权或覆盖当前契约。产品当前进度只维护在 P0_STATUS。
 
 ## Read first
 
 - `PROJECT_SPEC.md` separates current implementation increments from the historical product design.
 - `docs/P0_STATUS.md` is the single authoritative current implementation-versus-validation matrix.
 - `docs/ARCHITECTURE.md`, `docs/PLUGINS.md`, `docs/SECURITY.md`, `docs/DATA_SCHEMA.md`, `docs/KNOWLEDGE.md` and `docs/MCP.md` define behavior.
-- `docs/DELIVERY.md` defines reproducible build/install and starter scope.
+- docs/DELIVERY.md defines reproducible build/install and starter scope.
 
 ## Current target and status
 

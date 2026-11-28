@@ -38,4 +38,4 @@
 
 docs 已纳入 sdist，因此能随维护源码分发；新文件不会进入 wheel runtime allowlist。root CLAUDE 作为 checkout-only 指针不放宽分发列表。内容变更仍改变 sdist 制品身份，旧构建记录不自动覆盖本次文档。
 
-未来若单独授权修改验证/打包实现，可评估源码原生嵌套指令的精确 allowlist/排除与链接一致性检查、持久静态规则及 CI。即使采用原生布局，也保留按任务显式读取普通文档的要求。宿主与加载边界见 [兼容性](../AGENT_COMPATIBILITY.md)。
+未来若单独授权修改验证/打包实现，可评估源码原生嵌套指令的精确 allowlist/排除与链接一致性检查、持久静态规则及 CI。即使采用原生布局，也保留按任务显式读取普通文档的要求。宿主兼容边界见 [兼容性](../AGENT_COMPATIBILITY.md)；当前产品范围见 [P0_STATUS](../P0_STATUS.md)。

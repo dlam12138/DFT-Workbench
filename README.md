@@ -104,17 +104,84 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 | Component | Default status | What it provides |
 |---|---|---|
 | Core | Always loaded | Runtime, configuration, workspace registry, shared result envelopes, path guards, provenance, CLI/Python/MCP interfaces, and `core.echo`. |
-| `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
+| `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
 | `data_export` | Enabled by default | CSV/JSON exports, manifests, read-back verification, and `data_export.export_electronic`. |
 | `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
 | `sumo` | Optional | Sumo 3.0.0 capability discovery, six typed operations, and compatible `sumo.plot` / `sumo.validate` tools. |
 | `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
-| `compute_jobs` | Optional | Offline Slurm plan and script preparation through the model-tool interface; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
+| `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
 
-With the default `vasp` and `data_export` plugins, the model tool catalog has **14 tools**. Enabling all six built-in plugins exposes **32 tools**. The standalone starter exposes exactly **3 tools**: `core.echo`, `knowledge.search`, and `knowledge.read`.
+With the default `vasp` and `data_export` plugins, the model tool catalog has **15 tools**. Enabling all six built-in plugins exposes **33 tools**. The standalone starter exposes exactly **3 tools**: `core.echo`, `knowledge.search`, and `knowledge.read`.
 
 > [!IMPORTANT]
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
+
+## Visual Showcase
+
+![Agent convergence check on synthetic Si](docs/assets/demo/agent-convergence.png)
+*Synthetic Si in VASP 6.5.0 file format. Illustrative output only; this is not a real calculation or scientific acceptance.*
+
+![Band and DOS views for synthetic Si](docs/assets/demo/band-dos.png)
+*Synthetic Si in VASP 6.5.0 file format. Illustrative output only; this is not a real calculation or scientific acceptance.*
+
+![Workbench compute settings window](docs/assets/demo/compute-settings.png)
+*Example-cluster placeholder values in an isolated temporary settings window; this is not a live site setup or acceptance, and the paths are illustrative.*
+
+## v0.2 Workflow Highlights
+
+### 5-Minute Public Demo (`examples/si650`)
+
+Run the self-contained synthetic Si workflow from the repository root. It demonstrates convergence, electronic analysis, exports, and read-back checks using generated fixtures; it is not a VASP run or evidence of scientific acceptance.
+
+```powershell
+$work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
+.\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
+```
+
+See the [demo instructions](examples/si650/README.md) and [expected results](examples/si650/expected.json).
+
+### Isolated 3-Zone User Workspace
+
+Keep source calculations in an inbox outside `security.output_root`; Workbench places `runs` and `deliverables` below the output root.
+
+```powershell
+dftw workspace init --id catalyst --name "Catalyst project" --inbox-root "D:\DFT\inbox"
+dftw workspace paths catalyst
+dftw workspace collect catalyst --task review --run-id RUN_ID
+```
+
+### One-Command Setup Check
+
+```powershell
+dftw setup check
+dftw setup check --component compute --profile SITE_ID
+dftw setup check --component sumo
+dftw setup sumo --python-executable "D:\sumo-env\Scripts\python.exe" --output-root "D:\DFT\output"
+```
+
+`setup check` is a zero-write local diagnostic for a missing or empty home and can run before `starter init`.
+
+### Stage Handoff Check
+
+Compare relaxation `CONTCAR` with the next static calculation's `POSCAR`, along with convergence and parameter evidence:
+
+```powershell
+dftw --json call vasp.check_stage_handoff --params '{"source_workspace_id":"project","source_calculation_path":"relax","target_workspace_id":"project","target_calculation_path":"static"}'
+```
+
+Matching bytes do not establish geometric equivalence.
+
+### Slurm `band` Retrieval
+
+`compute_jobs.prepare` accepts `result_set="band"` to request the seven basic result files plus `EIGENVAL` and `PROCAR` (schema 3.0). The fixed set remains subject to per-file and site transfer limits.
+
+```powershell
+dftw --json call compute_jobs.prepare --params '{"profile_id":"SITE_ID","input_set_id":"INPUT_SET","memory_mib_per_node":8192,"walltime_min":30,"result_set":"band"}'
+```
+
+### Public Research Skill
+
+The independently written [VASP research workflow Skill](skills/vasp-research-workflow/README.md) is based on public VASP Wiki material. Use the manifest-driven installer with `-List`, `-Check`, or `-TargetDir`, then explicitly ask the target Agent to load the Skill; installing files does not update an active session.
 
 ## Quick Start
 
@@ -156,7 +223,7 @@ dftw --home E:\dftw-starter-new knowledge fetch
 dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
 ```
 
-The starter exports six introductory knowledge cards, vocabulary, and a local-only catalog including `catalog/starter.toml`, registers the `starter` workspace, and enables only `knowledge`. Its fetch reads those local cards without network access. Applicability remains unknown; private GaAs data, third-party snapshots, OCR assets, and a Sumo environment are not included.
+The starter exports six self-owned knowledge cards and local catalog resources, registers the `starter` workspace, and enables only `knowledge`. Its fetch reads those local cards without network access. Applicability remains unknown; private GaAs data, third-party snapshots, OCR assets, and a Sumo environment are not included.
 
 ### Developer Quick Start (Windows, Python 3.13)
 
@@ -315,7 +382,7 @@ These public projects are scientific or architectural references, not DFT Workbe
 | [Sumo agent guide](docs/SUMO_AGENT_GUIDE.md) | Choosing operations and reading their outputs |
 | [Knowledge corpus](docs/KNOWLEDGE.md) | Sources, revisions, citations, retrieval, and maintenance |
 | [PDF and OCR backend](knowledge/OCR_BACKEND.md) | Optional local PDF extraction and OCR setup |
-| [Plotting skills](skills/README.md) | The retained Sumo and Origin plotting workflows |
+| [Research skills](skills/README.md) | Repository skills and installation boundaries |
 
 ### Contracts & Validation
 

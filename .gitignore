@@ -15,6 +15,7 @@ dist/
 htmlcov/
 
 # Local runtime data
+user-workspace/
 .dftw/
 .dsh/
 .lody/

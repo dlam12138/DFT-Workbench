@@ -3,7 +3,9 @@
 [← README](../README.md) · [简体中文说明](README.zh-CN.md) · [当前验证范围](P0_STATUS.md) · [项目规范](../PROJECT_SPEC.md) · [ADR 索引](adr/README.md)
 
 > [!IMPORTANT]
-> 本页规划 **v0.1.0 公开之后的演进方向与已知短板补齐计划**，**不代表以下功能已实现或已验收**。当前已实现能力与实测范围唯一以 [P0_STATUS](P0_STATUS.md) 为准。涉及安全边界或既有架构决定变更的事项（例如恢复非 Windows 宿主支持），实施前须先立项对应 ADR 并获显式授权。
+> 本页记录当前版本之后的演进方向与已知短板。v0.2.0 的实现和验证状态以 [P0_STATUS](P0_STATUS.md) 为准。涉及安全边界或既有架构决定变更的事项，实施前须先立项对应 ADR 并获显式授权。
+
+历史任务记录不属于本公开目录；未完成事项应以当前路线与状态矩阵为准。
 
 ---
 
@@ -32,24 +34,21 @@
 
 ## 三、分阶段开发路线图
 
-### 阶段 A（近期 · v0.2）：降低冷启动门槛、补齐 Demo 与体验闭环
+### 阶段 A（近期 · v0.2）：降低冷启动门槛、补齐 Demo 与体验闭环（开发实现已推进，待独立验收）
 
 *目标：在不破坏现有架构边界的前提下，让新用户 5 分钟内跑通真实可见的 Agent 工作流。*
 
 1. **公开演示算例与视觉素材**
-   - 提供可公开分发的轻量标准算例（如 Si / H₂ 合成或公开小体系），附端到端复现脚本与预期输出摘要。
-   - 在中英文 README 补充真实展示图（Agent 调出收敛检查 + 电子结构/Sumo 联图、`dftw compute settings` 桌面配置窗）。
-   - 基于最终 `AGPL-3.0` 源码重新执行锁定构建并发布正式 GitHub Release `v0.1.0`（附 wheel/sdist 与校验清单）。
+   - 已在 `examples/si650/` 提供可公开分发的合成 Si（VASP 6.5.0 格式）演示脚本与预期摘要；它不是 VASP 实算或硅材料科学验收。
+   - 中英文 README 已加入三张展示图的说明与引用；图像已落盘，设置窗口显示的是隔离临时配置中的示例占位值，独立视觉终审待完成。
+   - 本轮尚未对新源码/文档输入执行洁净交付构建；v0.2 保持未发布状态。新制品需绑定新提交并完成独立复验。
 2. **面向用户的隔离工作区与冷启动引导**
-   - 规划专门的 Git 忽略用户工作目录（与源码层和内部运行态/staging 彻底隔离），采用直观三分区设计：
-     - `inbox/`：用户直接拖入待分析的 VASP 计算目录或初始结构文件（`POSCAR`/`CIF`），对工具保持**严格只读**；
-     - `runs/`：按任务名归档的派生输入计划与 Slurm 取回结果；
-     - `deliverables/`：面向用户直接查看和取用的最终成品（图表 PNG/PDF/SVG、整理后的 CSV/JSON 与汇总报告），避免在深层内部缓存目录里翻找文件。
-   - 增加一键诊断/引导命令，辅助检查与配置 Sumo 独立环境、SSH `known_hosts` 与 `compute.toml` 常见错误。
-   - 整理完全脱敏、仅基于公开 VASP 官方文档的通用研究 Skill，提供清晰的跨 Agent 发现与加载指引。
+   - 三分区用户工作区已落地：`inbox/` 与 `security.output_root` 物理分离并只读，`runs/` 与 `deliverables/` 位于输出根下；Slurm/Sumo 收集使用已核验清单和 no-replace 发布。
+   - `dftw setup check` 与 `dftw setup sumo` 已落地；Setup 检查可在空 home 零写入，compute SSH 预检离线检查本机 known_hosts。
+   - 公开通用 `skills/vasp-research-workflow/` 与清单安装器、Codex/DSH/Claude Code 显式加载说明已加入；宿主实际发现与活跃会话加载待独立验收。
 3. **Slurm 作业流增强**
-   - 在现有 `result_set = "basic" | "dos"` 基础上，按需增加受限电子结构取回集合（例如 `band` 集合按上限取回 `EIGENVAL`/`PROCAR`）。
-   - 提供多阶段接续辅助校验（如松弛 `CONTCAR` → 静态 SCF `POSCAR` 的哈希与参数一致性核对），并扩展多站点现场实测。
+   - `result_set="band"` 已按 schema 3.0 固定取回七个基础文件加 `EIGENVAL`/`PROCAR`，继续受每文件及站点总量上限约束；真实 band 作业待验。
+   - `vasp.check_stage_handoff` 已提供松弛 `CONTCAR` → 静态 `POSCAR` 的结构字节、收敛和参数证据核对；新站点及该命令的真实计算验收待完成。
 
 ---
 

@@ -6,7 +6,7 @@
 |---|---|
 | 状态 | 已实现；当前验证边界唯一见 [P0_STATUS](P0_STATUS.md)，旧质量/容量数字见历史快照 |
 | 契约更新 | 2026-11-25 |
-| 设计依据 | [ADR 0009](adr/0009-knowledge-corpus.md) |
+| 当前契约 | 本文与 [ADR 0009](adr/0009-knowledge-corpus.md) |
 | 插件 | 可选内置 `knowledge`（`plugin.toml`、`tools.toml`、`agent.md`） |
 | 模型工具 | `knowledge.search`、`knowledge.read`（只读） |
 | 本地维护 | `dftw knowledge fetch / rebuild / tombstone / verify / bench / status / sources` |
@@ -19,9 +19,9 @@ flowchart LR
     ingest --> revision["Immutable Revision: manifest / text / chunks"]
     revision --> index["SQLite FTS5 Generation / active.json"]
     index --> query["knowledge.search / knowledge.read"]
-    catalog --> guard["Current catalog + tombstone deny"]
+    catalog --> guard["Real-time catalog + tombstone deny"]
     tombstones["state/tombstones.json"] --> guard
-    query --> guard --> result["Allowed results and citations"]
+    query --> guard --> result["Currently allowed results and citations"]
 ```
 
 ## 1. 它解决什么问题
@@ -38,12 +38,12 @@ flowchart LR
 
 ```text
 knowledge/
-  catalog/starter.toml      六张入门知识卡的本地来源目录
+  catalog/sources.toml      来源与文档登记、集合、主题、版本适用性、抓取模式
   catalog/vocabulary.toml   参数名、中英文术语、问答扩展词
-  topics/*.md               六张入门知识卡（来源、前置条件、参数、失败分支、验收）
+  topics/*.md               六张人工编写知识卡（来源、前置条件、参数、失败分支、验收）
+  cases/gaas-6.5.0-summary.md  脱敏 GaAs 6.5.0 案例总结（不含原始 VASP 数据）
+  evaluation/queries.toml   人工标注问题集（日期与测量见历史快照）（中英文、参数、版本、无答案、冲突）
 ```
-
-可用 [starter](DELIVERY.md#4-源码之外安装) 初始化六卡示例。额外来源须按使用权限登记在本地目录，评测题由维护者提供。
 
 运行数据（在 `security.output_root/knowledge`，默认被 Git 忽略）：
 
@@ -61,28 +61,26 @@ jobs/、reports/、state/tombstones.json、state/current.json、state/writer.loc
 
 ## 3. 配置
 
-以下示例使用一个已注册的 `knowledge-local` workspace，根目录是 checkout 的 `knowledge/`。PDF/OCR 路径采用本机实际安装位置。
-
 ```toml
 [core]
 enabled_plugins = ["vasp", "data_export", "sumo", "knowledge"]
 
 [plugins.knowledge]
-workspace_id = "knowledge-local"
-catalog_path = "catalog/starter.toml"
-vocabulary_path = "catalog/vocabulary.toml"
+workspace_id = "example"                                   # 已注册 workspace
+catalog_path = "DFT-Workbench/knowledge/catalog/sources.toml"
+vocabulary_path = "DFT-Workbench/knowledge/catalog/vocabulary.toml"
 fetch_timeout_seconds = 30
 fetch_max_bytes = 8388608
 fetch_delay_ms = 300
-pdf_python_executable = "C:/path/to/pdf-venv/Scripts/python.exe"
+pdf_python_executable = "C:/path/to/python.exe"
 pdf_timeout_seconds = 120
 pdf_max_pages = 400
 pdf_backend = "native"                                  # "native" (default) | "mineru"
 ocr_enabled = true
-ocr_python_executable = "C:/path/to/pdf-venv/Scripts/python.exe"
+ocr_python_executable = "C:/path/to/python.exe"
 ocr_site_packages = "C:/path/to/ocr-site"
 ocr_engine = "rapidocr"
-ocr_model_manifest = "catalog/ocr-model.json"
+ocr_model_manifest = "DFT-Workbench/knowledge/catalog/ocr-model.json"
 ocr_dpi = 200
 ocr_min_native_chars = 40
 ocr_max_pages = 12
@@ -101,7 +99,7 @@ pdf_backend = "mineru"
 pdf_python_executable = "<mineru-venv>/Scripts/python.exe"  # 实际 MinerU 4.2.3 解释器
 mineru_site_packages = ""                                    # 可选：隔离 site 目录
 mineru_model_dir = "<absolute MinerU model.base_dir>"        # 含 MinerU-4_models_onnx
-mineru_model_manifest = "catalog/mineru-model.json"
+mineru_model_manifest = "DFT-Workbench/knowledge/catalog/mineru-model.json"
 mineru_timeout_seconds = 600
 # ocr_enabled / ocr_min_native_chars / ocr_max_pages /
 # ocr_max_chars_per_page / ocr_max_render_pixels 与 pdf_max_pages 复用为 MinerU 边界
@@ -119,13 +117,12 @@ dftw --json knowledge status                 # 目录、已入库、代次、PDF
 dftw --json knowledge sources                # 每篇文档的入库状态、revision、chunks
 dftw --json knowledge fetch                  # 抓取目录中所有 fetch 条目并增量重建
 dftw --json knowledge fetch --topic convergence
-dftw --json knowledge fetch --document starter-convergence --force
+dftw --json knowledge fetch --document vasp-wiki-encut --force
 dftw --json knowledge rebuild --incremental  # 复用未变化修订
 dftw --json knowledge tombstone --document X --reason "withdrawn"
 dftw --json knowledge tombstone --document X --reason "restore" --restore
 dftw --json knowledge verify                 # 完整性、快照哈希、chunk 定位抽样
-# 将 evaluation/queries.toml 换成本地 workspace 中实际准备的评测题集。
-dftw --json knowledge bench --queries "evaluation/queries.toml" --synthetic "10000,100000"
+dftw --json knowledge bench --queries "DFT-Workbench/knowledge/evaluation/queries.toml" --synthetic "10000,100000"
 ```
 
 抓取只读取目录中已登记的 URL/本地路径；不存在“给一个 URL 就下载”的参数。
@@ -137,7 +134,7 @@ dftw --json knowledge bench --queries "evaluation/queries.toml" --synthetic "100
 | 参数 | 边界 |
 |---|---|
 | `query` | 1–512 字符，规范化后最多 64 个词项 |
-| `collection_id` | 目录中声明的集合，例如 `starter` |
+| `collection_id` | 目录中声明的集合（`vasp-preparation`、`example`） |
 | `target_version` | 例如 `6.5`、`6.5.0`，受限字符集 |
 | `topic` | `relaxation/scf/convergence/dos/bands/troubleshooting` |
 | `source_type` | 官方手册/教程/论坛、软件文档、方法论文、本地培训/脚本、验证案例、知识卡 |
@@ -163,51 +160,63 @@ cursor 记录 `generation_id`、查询哈希和检索游标版本 `v`（当前�
 
 ## 6. 修订、当前选择、撤回与引用语义
 
-- `revision_id = hash(document_id + 原始内容哈希 + 完整 pipeline policy + 最终规范化正文哈希)`。策略含解析/分段/分词版本、PDF/OCR 限额和核验后的实际 engine/runtime/config/model 身份。相同字节但策略或正文不同产生新修订；`--force` 不覆盖已发布 manifest/text/chunks，同 id 必须核对正文一致。
-- `chunk_id` 由修订、序号和段落正文决定。旧引用在更新后仍指向原文并可标 `stale=true`，但必须通过当前访问守卫；不存在或撤回时明确失败，不替换相近段落。
-- `state/current.json` 保存每篇文档最近一次**成功观测**的 revision_id/observed_at；immutable manifest 的 fetched_at 是首次抓取时间，重复观测不能改它。A→B→A 选择最后成功观测的 A，不按首次 fetched_at 猜测。
-- legacy 库无 current.json 时，rebuild 保留原 fetched_at 选择；首次新 ingest 先从已发布活动索引冻结安全基线。失败留下的规范化 orphan 不进入当前选择/历史 fallback，损坏的 current.json 失败关闭，不回退扫描目录。
-- 当前 catalog 的 withdrawn/缺失条目和 `state/tombstones.json` 在每次 search/read 都构成实时 deny，涵盖旧 generation 和历史规范化 fallback。撤回先持久化 deny，再重建；重建失败仍禁读。恢复必须先将 catalog 设为 active，在 deny 仍存在时构建并发布候选，成功后才解除 tombstone；发布或解除失败继续禁读。
-- 历史 citation 的 URL/本地来源、首次 fetched_at、reviewed_at、适用版本与 provenance 来自**该修订 immutable manifest**。当前目录 source_id/source_type/reviewed_at/适用性单列 `catalog_metadata`，不能把新目录说明或新版本声明写进旧 citation。返回顶层 title 是当前目录的显示标题，不能据它改写历史引用的来源身份。
-- `target_version` 查询同时核对当前 catalog 和 immutable revision：任一明确不兼容就排除；任一 unknown 都不能被另一侧提升为 verified。返回历史修订本身的适用性；保留 unknown 的结果会有 partial/warning。
-- `verified` 仅表示明确范围内的本机观测，`declared` 是来源声明，`unknown` 是未声明；三者不互换。OCR 警告独立于来源适用性。
+> [!IMPORTANT]
+> 已发布的 manifest、规范化正文与 chunks 不可改写；每次 `knowledge.search` / `knowledge.read` 都按当前 catalog 与持久 tombstone 实时拒绝访问，包括历史修订和 fallback。
+
+- **修订身份。** `revision_id = hash(document_id + 原始内容哈希 + 完整 pipeline policy + 最终规范化正文哈希)`。策略含解析/分段/分词版本、PDF/OCR 限额和核验后的实际 engine/runtime/config/model 身份。相同字节但策略或正文不同产生新修订；`--force` 不覆盖已发布 manifest/text/chunks，同 id 必须核对正文一致。
+- **段落引用。** `chunk_id` 由修订、序号和段落正文决定。旧引用在更新后仍指向原文并可标 `stale=true`，但必须通过当前访问守卫；不存在或撤回时明确失败，不替换相近段落。
+- **最近成功观测。** `state/current.json` 保存每篇文档最近一次**成功观测**的 revision_id/observed_at；immutable manifest 的 fetched_at 是首次抓取时间，重复观测不能改它。A→B→A 选择最后成功观测的 A，不按首次 fetched_at 猜测。
+- **Legacy 基线。** legacy 库无 current.json 时，rebuild 保留原 fetched_at 选择；首次新 ingest 先从已发布活动索引冻结安全基线。
+- **失败与损坏状态。** 失败留下的规范化 orphan 不进入当前选择/历史 fallback，损坏的 current.json 失败关闭，不回退扫描目录。
+- **实时访问拒绝。** 当前 catalog 的 withdrawn/缺失条目和 `state/tombstones.json` 在每次 search/read 都构成实时 deny，涵盖旧 generation 和历史规范化 fallback。
+- **撤回顺序。** 撤回先持久化 deny，再重建；重建失败仍禁读。
+- **恢复顺序。** 恢复必须先将 catalog 设为 active，在 deny 仍存在时构建并发布候选，成功后才解除 tombstone；发布或解除失败继续禁读。
+- **历史 citation。** URL/本地来源、首次 fetched_at、reviewed_at、适用版本与 provenance 来自**该修订 immutable manifest**。
+- **当前目录元数据。** 当前目录 source_id/source_type/reviewed_at/适用性单列 `catalog_metadata`，不能把新目录说明或新版本声明写进旧 citation。返回顶层 title 是当前目录的显示标题，不能据它改写历史引用的来源身份。
+- **版本过滤。** `target_version` 查询同时核对当前 catalog 和 immutable revision：任一明确不兼容就排除；任一 unknown 都不能被另一侧提升为 verified。返回历史修订本身的适用性；保留 unknown 的结果会有 partial/warning。
+- **适用性状态。** `verified` 仅表示明确范围内的本机观测，`declared` 是来源声明，`unknown` 是未声明；三者不互换。OCR 警告独立于来源适用性。
 
 ## 7. 中文与解析策略
 
-- 分词策略 `cjk-seg-v1`：先按术语表做最长匹配，再对剩余汉字取二元组；建索引和查询共用
+- **中文分词。** 分词策略 `cjk-seg-v1`：先按术语表做最长匹配，再对剩余汉字取二元组；建索引和查询共用
   同一函数与版本号。
-- ASCII/参数名用 AND，CJK 二元组用 OR；另有基于术语表的跨语言扩展，排序略低于同等
+- **匹配与扩展。** ASCII/参数名用 AND，CJK 二元组用 OR；另有基于术语表的跨语言扩展，排序略低于同等
   主匹配，避免“中文提问只能命中中文材料”。
-- 参数精确匹配独立加权重（`chunk_parameters`），例如 `ENCUT` 查询优先返回 ENCUT 页面。
-- HTML（MediaWiki/教程/论坛）、Markdown、纯文本、DOCX、文本 PDF。`pdf_backend="native"`
+- **参数匹配。** 参数精确匹配独立加权重（`chunk_parameters`），例如 `ENCUT` 查询优先返回 ENCUT 页面。
+- **格式与 PDF 后端。** HTML（MediaWiki/教程/论坛）、Markdown、纯文本、DOCX、文本 PDF。`pdf_backend="native"`
   时 PDF 通过隔离 worker 调用本机配置的解释器（当前为 PyMuPDF），原生文本优先，缺失页
   再走可选的离线 RapidOCR；`pdf_backend="mineru"` 时 PDF 改走下面 §7.2 的固定
   MinerU 4.2.3 worker，仍保留旧默认与已发布修订。
 
 ### 7.1 OCR（可选、离线）
 
-- 引擎 `rapidocr-onnxruntime 1.3.25` + `onnxruntime 1.31.1`（CPU），模型随 wheel 提供
+> [!WARNING]
+> OCR 可能误识别公式、下标、符号和数字；必须对照页面图核验。OCR 段落不能作为公式或参数值依据，混合 PDF 的原生文字也不能使 OCR 部分变可靠。
+
+- **引擎与模型身份。** 引擎 `rapidocr-onnxruntime 1.3.25` + `onnxruntime 1.31.1`（CPU），模型随 wheel 提供
   （PP-OCRv4 det/rec + mobile cls）；模型与 wheel 的 SHA256 记录在
   `knowledge/catalog/ocr-model.json`，并计入修订身份。安装与配置见
   [OCR_BACKEND](../knowledge/OCR_BACKEND.md)。
-- 原生文本 ≥ `ocr_min_native_chars` 的页不 OCR；其余页按 `ocr_dpi` 渲染，最多
+- **逐页选择与边界。** 原生文本 ≥ `ocr_min_native_chars` 的页不 OCR；其余页按 `ocr_dpi` 渲染，最多
   `ocr_max_pages` 页，逐页记录 `native|ocr|native+ocr|none`、引擎/版本、置信度、页面图路径。
-- 模型准入不是“改 manifest 文字”：服务在入库前用固定 probe 读取实际 engine/runtime/config/
+- **模型准入。** 模型准入不是“改 manifest 文字”：服务在入库前用固定 probe 读取实际 engine/runtime/config/
   model 哈希并与 manifest 比对，worker 再复核一次；不符返回
   `KNOWLEDGE_OCR_MODEL_MISMATCH`，缺失返回 `KNOWLEDGE_OCR_UNAVAILABLE`，都不静默 OCR。
-- 页码、DPI、渲染像素、逐页字符数都有硬上下界；`pdf_max_pages`、`ocr_max_chars_per_page`、
+- **策略指纹。** 页码、DPI、渲染像素、逐页字符数都有硬上下界；`pdf_max_pages`、`ocr_max_chars_per_page`、
   `ocr_max_render_pixels` 等影响正文的选项全部进入修订策略指纹。
-- 混合 PDF 保留原生层；OCR 失败或缺后端时，原生页仍入库，扫描页明确报告；全扫描 PDF
+- **混合与扫描 PDF。** 混合 PDF 保留原生层；OCR 失败或缺后端时，原生页仍入库，扫描页明确报告；全扫描 PDF
   在 OCR 不可用时失败，不产生空文档。
-- 每个 OCR 段落都带 `extraction` 元数据，search/read 会附加“公式、下标、符号和数字
+- **OCR 内容警告。** 每个 OCR 段落都带 `extraction` 元数据，search/read 会附加“公式、下标、符号和数字
   可能误识别，请对照页面图”的警告。`native+ocr` 页的原生层逐字保留，但 OCR 部分仍
   不可靠；混合页不能整体当作可靠文本。实现只丢弃孤立的符号/噪声行；同一页里的**错误
   公式片段仍会留在正文中**，不能把 OCR 段落当作公式或参数值的依据。OCR 文本不会被标成
   官方或 verified。
-- 已发布的规范化修订不可改写：`revision_id` 由原始内容、完整策略和**最终正文哈希**共同
+- **不可变修订。** 已发布的规范化修订不可改写：`revision_id` 由原始内容、完整策略和**最终正文哈希**共同
   决定；`--force` 只重读来源，遇到同 id 会校验正文哈希并返回 unchanged，绝不覆盖。
 
 ### 7.2 MinerU 4.2.3（可选，仅 PDF）
+
+#### 启用条件与上游依赖
 
 - 只有受信任本机配置显式设置 `pdf_backend="mineru"` 且输入是 PDF 时才启用。默认
   `"native"`、所有非 PDF 格式和旧已发布修订的 parser/policy/revision 输出保持不变；
@@ -250,30 +259,57 @@ cursor 记录 `generation_id`、查询哈希和检索游标版本 `v`（当前�
 - 生成模型清单：用隔离解释器按 `mineru_model_dir` 与 `ocr_enabled=true` 跑固定 worker
   probe，审核返回的 Python/依赖版本与排序后的 13 个文件 SHA256/字节数，把该对象保存为
   Workspace 相对的 `mineru_model_manifest`。适配器不写清单；配置后可先用
-  `knowledge status` 比较 live identity 与清单。MinerU 的当前样本和验收边界见
-  [P0_STATUS](P0_STATUS.md)。
+  `knowledge status` 比较 live identity 与清单。真实 4.2.3 环境已由主协调完成验收，
+  详见任务证据目录的 `real-mineru/source-pages/result.json`。
 
 ## 8. 当前验证与历史实验
 
-当前实现与验证范围见 [P0_STATUS](P0_STATUS.md)。开发期检索质量和容量数据只适用于当时的题集与索引。
+### 当前状态与历史范围
+
+- 当前实现/验证矩阵见 [P0_STATUS](P0_STATUS.md)。
+- 历史语料规模、标注和检索指标只适用于各自的测试集与索引，不代表当前库统计。
 
 ### metric 2.0 评分定义
 
-当前评测报告采用 `metric_version=2.0`：`mrr_at_k_answerable` 与 `hit_at_k_answerable` 只以 A 组（expect 非空且 no_answer=false）为分母；`mrr_answerable` 是回显 cutoff 的兼容别名。N 组（no_answer=true 且 expect 为空）的 `no_answer_accuracy` 单列，服务错误算作失败；U 组（两类标签均空）只计数、不评分。Hit 按前 k 个实际 chunk 位置匹配任一替代 `document_id`，不去重 chunk。仅当 `cutoff_k=5` 时填写 `hit_at_5_answerable` 和 deprecated Recall alias；否则为 null。旧报告是 metric v1，保留原字节，不与 v2 直接比较。`hit_rate` 与 withdrawn `forbidden_hits` 另行报告。合成模板容量档只代表性能，不代表科学覆盖或检索质量。
+- 当前评测报告采用 `metric_version=2.0`。
+- `mrr_at_k_answerable` 与 `hit_at_k_answerable` 只以 A 组（expect 非空且 no_answer=false）为分母；`mrr_answerable` 是回显 cutoff 的兼容别名。
+- N 组（no_answer=true 且 expect 为空）的 `no_answer_accuracy` 单列，服务错误算作失败；U 组（两类标签均空）只计数、不评分。
+- Hit 按前 k 个实际 chunk 位置匹配任一替代 `document_id`，不去重 chunk。
+- 仅当 `cutoff_k=5` 时填写 `hit_at_5_answerable` 和 deprecated Recall alias；否则为 null。
+- 旧报告是 metric v1，保留原字节，不与 v2 直接比较。
+- `hit_rate` 与 withdrawn `forbidden_hits` 另行报告。
+- 合成模板容量档只代表性能，不代表科学覆盖或检索质量。
 
 ### bench 的运行身份与核验
 
-bench 报告的 `identity.run_state` 绑定活动 generation/index revision 与有效撤回集合。tombstone 缺失和合法空文件分别标记；身份保存持久 deny 数、合并当前 catalog withdrawn 后的有效 deny 数及规范化文档 ID 集合 SHA256，不包含撤回原因或 ID 正文。`changed` 表示检查时已观察到撤回文件变化，hash/计数为 null 并以 `KNOWLEDGE_INDEX_BUSY` 失败；`invalid_or_unreadable` 表示状态无法读取或解析，hash/计数为 null 并以 `KNOWLEDGE_SCHEMA_INVALID` 失败。catalog、active 指针和 tombstone 分时读取，不构成跨文件原子快照；bench 在开始、每次质量/延迟搜索（含预期错误）后及完整报告写入前核验身份，但最后检查与报告写入之间仍有窗口。身份变化会保留 failed 报告。稳定身份下的预期搜索错误仍保留在原组分母。bench/verify 报告保存的目录、序列化、路径守卫与写入错误统一为 `KNOWLEDGE_SCHEMA_INVALID`。
+- bench 报告的 `identity.run_state` 绑定活动 generation/index revision 与有效撤回集合。
+- tombstone 缺失和合法空文件分别标记；身份保存持久 deny 数、合并当前 catalog withdrawn 后的有效 deny 数及规范化文档 ID 集合 SHA256，不包含撤回原因或 ID 正文。
+- `changed` 表示检查时已观察到撤回文件变化，hash/计数为 null 并以 `KNOWLEDGE_INDEX_BUSY` 失败。
+- `invalid_or_unreadable` 表示状态无法读取或解析，hash/计数为 null 并以 `KNOWLEDGE_SCHEMA_INVALID` 失败。
+- catalog、active 指针和 tombstone 分时读取，不构成跨文件原子快照；bench 在开始、每次质量/延迟搜索（含预期错误）后及完整报告写入前核验身份，但最后检查与报告写入之间仍有窗口。
+- 身份变化会保留 failed 报告。稳定身份下的预期搜索错误仍保留在原组分母。
+- bench/verify 报告保存的目录、序列化、路径守卫与写入错误统一为 `KNOWLEDGE_SCHEMA_INVALID`。
 
 ### 身份检查失败观测
 
-因身份检查失败的 bench 报告另含本次调用私有的 `failure_observation`（阶段、观测状态、固定比较/错误码/原因及当时的安全 `run_state`）；初始 `identity` 保持原样。中途采集为 `changed` 或 `invalid_or_unreadable` 时撤回 hash/计数为 null；采集到稳定但不同的身份时状态仍记 `verified`、比较标为 `differs_from_initial_identity`，并记录实际观测到的安全 hash/计数。若无法取得新观测，使用 `unavailable` 与 null 字段和固定原因，不以初始身份冒充。普通 evaluator 错误不会携带先前 run 的观测；异常文本、路径、撤回原因和正文不会进入该字段。
+- 因身份检查失败的 bench 报告另含本次调用私有的 `failure_observation`（阶段、观测状态、固定比较/错误码/原因及当时的安全 `run_state`）；初始 `identity` 保持原样。
+- 中途采集为 `changed` 或 `invalid_or_unreadable` 时撤回 hash/计数为 null。
+- 采集到稳定但不同的身份时状态仍记 `verified`、比较标为 `differs_from_initial_identity`，并记录实际观测到的安全 hash/计数。
+- 若无法取得新观测，使用 `unavailable` 与 null 字段和固定原因，不以初始身份冒充。
+- 普通 evaluator 错误不会携带先前 run 的观测；异常文本、路径、撤回原因和正文不会进入该字段。
 
 ### Search 响应身份变化
 
-质量或延迟阶段的 search 响应若返回不同的 generation/index revision，也会以 `KNOWLEDGE_INDEX_BUSY` 失败并在 `failure_observation.source="search_response"` 记录响应来源阶段、固定比较与错误码，以及安全的 `search_response_identity`。记录的是该阶段聚合身份集合中排序后的第一个不一致组合（`selection="first_sorted_mismatch"`）；不归因到具体查询或时刻。此来源不会伪装成完整运行时状态，`run_state` 为 null，`runtime_state_observation` 为 `not_observed`。质量阶段发现差异时保留 `partial_quality` 并停止，不继续延迟测量；延迟阶段差异则保留已完成的质量与延迟 partial。无效或不安全的响应身份字段以 null 和固定原因表示，不序列化原值。
+- 质量或延迟阶段的 search 响应若返回不同的 generation/index revision，也会以 `KNOWLEDGE_INDEX_BUSY` 失败并在 `failure_observation.source="search_response"` 记录响应来源阶段、固定比较与错误码，以及安全的 `search_response_identity`。
+- 记录的是该阶段聚合身份集合中排序后的第一个不一致组合（`selection="first_sorted_mismatch"`）；不归因到具体查询或时刻。
+- 此来源不会伪装成完整运行时状态，`run_state` 为 null，`runtime_state_observation` 为 `not_observed`。
+- 质量阶段发现差异时保留 `partial_quality` 并停止，不继续延迟测量；延迟阶段差异则保留已完成的质量与延迟 partial。
+- 无效或不安全的响应身份字段以 null 和固定原因表示，不序列化原值。
 
 ## 9. 不联网的入门资料
 
-新空 home 可用 `dftw --home NEW starter init` 导出六张入门知识卡、词表和纯本地 catalog，注册 `starter` workspace；随后 `knowledge fetch` 只读这些卡片，不抓取网上资料。详见 [DELIVERY](DELIVERY.md)。
+> [!WARNING]
+> 运行 `starter init` 时选用空或不存在的 home；不要先在该 home 运行 `doctor`。该命令拒绝 `--config` 和 `DFTW_CONFIG`。完整入门与恢复边界见 [DELIVERY](DELIVERY.md)。
+
+新空 home 可用 `dftw --home NEW starter init` 导出六张自有知识卡、词表和纯本地 catalog，注册 `starter` workspace；随后 `knowledge fetch` 只读这些卡片，不抓取网上资料。详见 [DELIVERY](DELIVERY.md)。
 starter 不携带生产索引、私有培训/案例、OCR 模型或第三方页面，版本适用性保持 unknown，不能替代真实 GaAs 或外部软件环境验收。

@@ -43,13 +43,13 @@ from .paths import (
     staging_root,
 )
 from .plans import (
-    DOS_RESULT_FILES,
-    RESULT_FILES,
     RUN_ID_PATTERN,
     TRANSPORT_MAX_FILE_BYTES,
     PlanArtifact,
     load_plan,
     render_script,
+    result_files_for_schema,
+    result_set_for_schema,
     sha256_bytes,
     validate_resources,
 )
@@ -89,7 +89,7 @@ class ResultFile(StrictModel):
 
 
 class ResultManifest(StrictModel):
-    schema_version: Literal["1.0", "2.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0", "3.0"] = "1.0"
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     profile_id: str = Field(pattern=ID_PATTERN)
     input_set_id: str = Field(pattern=ID_PATTERN)
@@ -121,9 +121,15 @@ class ResultManifest(StrictModel):
             or set(self.missing_files) & set(self.unfetched_files)
         ):
             raise ValueError("a result file is in more than one state")
-        expected = RESULT_FILES if self.schema_version == "1.0" else DOS_RESULT_FILES
+        expected = result_files_for_schema(self.schema_version)
         if set(names) | set(self.missing_files) | set(self.unfetched_files) != set(expected):
             raise ValueError("result file set does not match the manifest schema")
+        if self.schema_version == "3.0":
+            expected_position = {name: index for index, name in enumerate(expected)}
+            for group in groups:
+                positions = [expected_position[name] for name in group]
+                if positions != sorted(positions):
+                    raise ValueError("result files are not in the schema order")
         if self.status == "complete" and (self.missing_files or self.unfetched_files):
             raise ValueError("complete result has unretrieved files")
         if self.status == "partial" and not (self.missing_files or self.unfetched_files):
@@ -242,7 +248,7 @@ class ComputeService:
         return artifact, profile, input_path
 
     def approval_preview(self, run_id: str) -> dict[str, Any]:
-        artifact, _profile, _input_path = self._plan_context(run_id)
+        artifact, profile, _input_path = self._plan_context(run_id)
         try:
             script = artifact.script_bytes.decode("utf-8")
         except UnicodeError:
@@ -251,7 +257,13 @@ class ComputeService:
             "run_id": artifact.run_id,
             "profile_id": artifact.plan.profile_id,
             "input_set_id": artifact.plan.input_set_id,
+            "schema_version": artifact.plan.schema_version,
+            "result_set": result_set_for_schema(artifact.plan.schema_version),
             "result_files": list(artifact.plan.result_files),
+            "result_limits": {
+                "max_file_bytes": TRANSPORT_MAX_FILE_BYTES,
+                "max_total_bytes": profile.max_result_bytes,
+            },
             "resources": artifact.plan.resources.model_dump(mode="json"),
             "job_name": artifact.plan.job_name,
             "plan_path": plan_relative_path(artifact.run_id, "plan.json"),
@@ -465,6 +477,60 @@ class ComputeService:
         adapter = self._adapter(profile)
         return self._download(adapter, profile, artifact, job)
 
+    def verify_published_result(self, run_id: str) -> dict[str, Any]:
+        """Verify one already-published result using only local read access."""
+        artifact, _profile, _input_path = self._plan_context(run_id)
+        ledger = ComputeLedger(self.config.home, read_only=True)
+        job = ledger.get_job(run_id)
+        if (
+            job is None
+            or job.run_id != run_id
+            or job.profile_id != artifact.plan.profile_id
+            or job.state not in _TERMINAL_STATES
+            or job.receipt is None
+        ):
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_RESULT_INVALID,
+                "The published result has no matching terminal job record.",
+            )
+        try:
+            receipt = _validate_receipt(job.receipt)
+        except WorkbenchError:
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_RESULT_INVALID,
+                "The published result has no valid local job receipt.",
+            ) from None
+
+        stored = ledger.get_approval(run_id)
+        if stored is None:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run has no recorded approval.")
+        approval, consumed = stored
+        if not consumed:
+            raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run has not consumed its approval.")
+        self._verify_approval(approval, artifact)
+
+        root = results_root(self.config.security.output_root, create=False)
+        result_dir = root / run_id
+        summary = self._verify_result(root, result_dir, artifact, job)
+        relative_manifest_path = summary["manifest_path"]
+        summary.update(
+            {
+                "profile_id": artifact.plan.profile_id,
+                "input_set_id": artifact.plan.input_set_id,
+                "job_id": receipt["job_id"],
+                "cluster": receipt.get("cluster"),
+                "schema_version": artifact.plan.schema_version,
+                "result_set": result_set_for_schema(artifact.plan.schema_version),
+                "plan_sha256": artifact.plan_sha256,
+                "config_digest": artifact.plan.config_digest,
+                "plan_dir": str(artifact.plan_path.parent),
+                "result_dir": str(result_dir),
+                "manifest_path": str(result_dir / "manifest.json"),
+                "manifest_relative_path": relative_manifest_path,
+            }
+        )
+        return summary
+
     def _download(
         self,
         adapter: SlurmAdapter,
@@ -670,6 +736,8 @@ class ComputeService:
             "run_id": manifest.run_id,
             "result_path": result_relative_path(manifest.run_id),
             "manifest_path": result_relative_path(manifest.run_id, "manifest.json"),
+            "schema_version": manifest.schema_version,
+            "result_set": result_set_for_schema(manifest.schema_version),
             "status": manifest.status,
             "state": manifest.state,
             "slurm_state": manifest.slurm_state,

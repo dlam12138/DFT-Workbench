@@ -1,0 +1,75 @@
+{
+  "package_id": "vasp-research-workflow",
+  "version": "0.2.0",
+  "redistribution": "public",
+  "redistribution_basis": "Independently written workflow text using only public VASP Wiki sources checked on 2026-11-27.",
+  "verified_at": "2026-11-27",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "purpose": "Agent entry point, public tool routing, evidence boundaries, and safety rules.",
+      "sha256": "9141cac45d855f1b4dbb67ee91e74f13643befec00cb8ab0cb0921a49d2c2783",
+      "sha256_crlf": "80b38a302bcf73f9ee484f7f92e827fa2de3d2399c5b822024a527d104cecc6b"
+    },
+    {
+      "path": "README.md",
+      "purpose": "Package scope, installation, and explicit cross-agent loading guidance.",
+      "sha256": "5f8796f8eec2c83f8eac9b7eb0c316982a9a8808bf67b7c0e7d4230d73eae49a",
+      "sha256_crlf": "cb3a4c3a089b7ef9bc59064a230ea422b19a4cd0ef5b250af44affee70a9ffcf"
+    },
+    {
+      "path": "references/vasp.md",
+      "purpose": "Topic-indexed, verified public VASP Wiki references.",
+      "sha256": "3ab109ba03daefaa1363c8a8a62dccec5b567843d380d3e8142ab4010b2b01b4",
+      "sha256_crlf": "a80f7b548de696ab2c8f6d83c6dd7dff7dfc71ab64e571722949d0355245cd03"
+    },
+    {
+      "path": "templates/review.md",
+      "purpose": "Reusable calculation review and evidence handoff template.",
+      "sha256": "b713b61aa407b6892f8b0980cbb7280f7264c3aee736458e168d96954c35e48a",
+      "sha256_crlf": "65e4f6e96c96ba77d3200b8a2ad28cc2759b8e4e32495e0fc682c50b027c87ee"
+    },
+    {
+      "path": "workflows/relax-static.md",
+      "purpose": "Relaxation, convergence review, and static SCF handoff.",
+      "sha256": "d2fc899f7fa3de3073cb09ee630c6fc4283989ee88462b75a405d68a2456a445",
+      "sha256_crlf": "2610cbec77a5a9d546d68000520865ad18f101cb7f3f7c7d6521950940695149"
+    },
+    {
+      "path": "workflows/convergence.md",
+      "purpose": "Cutoff, k-point, smearing, and cell convergence workflow.",
+      "sha256": "20bf706e98075d4c5f1c867220453791d153c4daf83f309e8bf1d6fdea91b5d6",
+      "sha256_crlf": "8540b52a9314d42d59e65c9941f9b7cb9751db2e0ef32eb8bac518e899849c40"
+    },
+    {
+      "path": "workflows/surfaces.md",
+      "purpose": "Slab models, electrostatics, adsorption references, and dispersion.",
+      "sha256": "28c7a38a4d0943220462feac23380f349e59e705d7506611bd027e6e250b0908",
+      "sha256_crlf": "8997caf198c0b2c55dc69c27095caa0a932dbc7899962a81f8dbe3a4b6947dde"
+    },
+    {
+      "path": "workflows/electronic.md",
+      "purpose": "DOS/PDOS, sampled-path band analysis, and plotting workflow.",
+      "sha256": "e061776c00b3cb95a2a819256ccbb8b82eb3010d5d7f735fe8e9b35d4ad959f0",
+      "sha256_crlf": "5269a3721a1f3b788bc8530c086fd28697870eb3f5f7e11575fcdfec0cdafc57"
+    },
+    {
+      "path": "workflows/stability.md",
+      "purpose": "Finite-difference/DFPT phonons, elastic checks, and AIMD review.",
+      "sha256": "2a99bb68f549477fc439dd8017f00a4b1e9035db9f48100056432791a4646d96",
+      "sha256_crlf": "e3dde2cefba76ed620a33f3ecb0393b5be78de9188c3cb54a2c8fbd831d09d31"
+    },
+    {
+      "path": "workflows/troubleshooting.md",
+      "purpose": "SCF/ionic diagnostics and explicit limits for warning-string evidence.",
+      "sha256": "c97a67ca8114a1a6c9f0ab7bebc89108236783742bda6e301a37c323bfdc27e4",
+      "sha256_crlf": "81fd95eeebe04192393ff5db5331516dd83b8afaaa9a8334029de0ef10c70fac"
+    },
+    {
+      "path": "manifest.json",
+      "purpose": "Package file inventory; the installer checks this file against the source manifest bytes.",
+      "sha256": null
+    }
+  ],
+  "hash_policy": "Exact SHA-256 of file bytes; both LF and CRLF text-file variants are recorded for Git checkout portability."
+}

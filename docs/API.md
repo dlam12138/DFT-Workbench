@@ -59,7 +59,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 ## 2. 当前模型工具索引
 
-六个内置插件全部启用时，此表对应 32 个工具。默认配置启用 vasp/data_export，共 14 个工具并包含四个 VASP 原生读取工具及电子导出入口；`electronic_structure` 分析工具需显式启用。starter 仍精确启用 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
+六个内置插件全部启用时，此表对应 33 个工具。默认配置启用 vasp/data_export，共 15 个工具并包含四个 VASP 原生读取工具、阶段交接检查及电子导出入口；`electronic_structure` 分析工具需显式启用。starter 仍精确启用 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
 
 | 命令 | Schema 必填参数 | 返回与重要约定 |
 |---|---|---|
@@ -70,6 +70,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `vasp.check_convergence` | workspace_id | electronic/ionic/completed 各自状态、证据与警告 |
 | `vasp.extract_series` | workspace_id, series_name | ionic_energy/scf_energy/force_summary；缺失或不可信 series 可为 null |
 | `vasp.compare_calculations` | workspace_id, calculation_paths | 2–20 个目录；可选 purpose/energy_quantity/scan_protocol；报告可比性与证据限制，不执行或输出能量排序 |
+| `vasp.check_stage_handoff` | source_workspace_id, source_calculation_path, target_workspace_id, target_calculation_path | 检查松弛 CONTCAR 到静态 POSCAR 的字节交接、源收敛证据及参数差异；`handoff_type` 默认 `relax_to_static`，几何等价保持未验证 |
 | `vasp.read_electronic_context` | workspace_id | summary/sites/kpath 上下文；有限页、来源身份；不触碰 POTCAR |
 | `vasp.read_doscar` | workspace_id | summary/total/site；site 视图还要求 site_index；分别返回 states/eV 的总 DOS 或位点 PDOS |
 | `vasp.read_eigenval` | workspace_id | summary/states；保留原始占据值和 k/band/spin 顺序 |
@@ -93,7 +94,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `knowledge.search` | query | query 1–512 字符、最多 64 词项；limit 默认 5，范围 1–20；返回 hits/cursor/引用线索 |
 | `knowledge.read` | collection_id, chunk_id | ck_ + 24 hex；offset 默认 0、max_chars 默认 6000，范围 100–16000；正文/历史 citation/适用性/catalog_metadata |
 | `compute_jobs.profiles` | 无 | 已配置站点与输入集合的别名，及作业资源上限 |
-| `compute_jobs.prepare` | profile_id, input_set_id, memory_mib_per_node, walltime_min | 离线生成 Slurm 脚本、计划和本地作业号。可选 `result_set` 默认为 `basic`，`dos` 额外取回 `DOSCAR` |
+| `compute_jobs.prepare` | profile_id, input_set_id, memory_mib_per_node, walltime_min | 离线生成 Slurm 脚本、计划和本地作业号。`result_set=basic` 为 7 个基础文件（schema 1.0）；`dos` 在基础集合上增加 `DOSCAR`（schema 2.0）；`band` 增加 `EIGENVAL`、`PROCAR`（schema 3.0） |
 | `compute_jobs.status` | run_id | 本地已保存的作业状态与调度观测 |
 
 `vasp.extract_series` 的 `scf_energy` 和 `ionic_energy` 在 OSZICAR 存在但因权限拒绝无法读取时返回

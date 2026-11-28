@@ -1,10 +1,10 @@
 # 验证方法与证据入口
 
 当前实现/验证矩阵、最新接受的测试数字、宿主版本及阶段 3 候选/最终制品边界统一在 [P0_STATUS](P0_STATUS.md)。
-开发期间的原始验证记录独立保存。
+历史记录不属于当前验收范围；本页不重复维护历史测试数字。
 本页说明如何解释证据，不另维护当前测试统计。
 
-开发者按 [CONTRIBUTING](CONTRIBUTING.md) 选择模块测试、隔离诊断 home 以及链接、工具表、版本和静态依赖检查。[API](API.md) 说明公共入口。
+开发者按 [CONTRIBUTING](CONTRIBUTING.md) 选择模块测试、隔离诊断 home 及可复用的链接/工具表/版本/静态依赖检查；[API](API.md) 是待核对的公共入口。当前产品科学/宿主验收范围以 [P0_STATUS](P0_STATUS.md) 为准。
 
 ## 验证层次
 
@@ -43,5 +43,5 @@ Windows 文件 symlink 权限不足可造成相应 skip；必须保留其原因�
 
 冻结候选已由独立 tester 完成一次完整源码回归、Ruff、隔离 doctor 和离线可复现构建；资源/环境另经独立复核。实际结果、skip/warning 原因及原始报告统一在 [P0_STATUS](P0_STATUS.md)。
 两条源码外非 editable 安装分别来自 direct-source wheel 与独立 sdist 派生 wheel，实际 console CLI、Python API、MCP 与 starter 闭环通过，环境不含可选科学后端。源码科学回归使用已有的显式本地环境，不能据此称新机科学环境全部重现，也未新增宿主/LLM/UI/视觉验收。
-文档是构建输入。最终制品身份和复验结果以该次构建的外置 manifest 和安装报告为准。
+文档回填改变构建输入；该候选报告不自动覆盖最终制品。最终制品身份和定点复验结果只认外置 `output/stage3-20261113/release/manifest.json` 与 `output/stage3-20261113/completion.json`，不把最终 hash 写回 bundled docs。
 NTFS hard link/no-replace 条件、部分写入残留与新空 home 恢复要求见 [DELIVERY](DELIVERY.md)。文档/链接检查不能替代最终包定点验收。

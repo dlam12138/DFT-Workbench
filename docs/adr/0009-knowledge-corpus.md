@@ -2,22 +2,21 @@
 
 - Date: 2026-11-10
 - Status: accepted for the user-authorized local implementation
-- Updated: 2026-11-13 supersedes the original revision and OCR decisions. 2026-11-25 adds the optional MinerU PDF backend. Extends ADR 0001–0005.
+- Updated: 2026-11-13; 2026-11-25 adds the optional MinerU PDF backend. Later accepted revisions supersede earlier revision/OCR details. Extends ADR 0001–0005.
 - Current acceptance is maintained only in [P0_STATUS](../P0_STATUS.md).
 
 ## Context
 
 The Workbench needs a local, citable knowledge base for VASP preparation questions.
-The design fixes the product boundaries: Python,
+The public behavior in docs/KNOWLEDGE.md and this ADR fixes the product boundaries: Python,
 SQLite/FTS5, immutable revisions, reviewed knowledge cards in the repository, private
 snapshots under the ignored output root, and two read-only model tools. Source
 maintenance must not be reachable from a model tool.
 
 ## Decision
 
-1. **Files are the source of truth.** The local configuration selects a catalog.
-   The repository supplies a starter catalog (`knowledge/catalog/starter.toml`)
-   and vocabulary (`vocabulary.toml`). Raw snapshots,
+1. **Files are the source of truth.** A curated catalog (`knowledge/catalog/sources.toml`)
+   and vocabulary (`vocabulary.toml`) live in the repository. Raw snapshots,
    normalized `document.txt`/`chunks.jsonl`/`manifest.json`, SQLite, jobs and reports
    live under `security.output_root/knowledge` and are never committed.
 2. **Revisions are immutable.** `revision_id = hash(document_id + raw content hash + full pipeline policy + final normalized text hash)` (content-addressed `rv_` id). Parser/chunker/tokenizer, PDF/OCR policy and verified actual model identity are included. Changed extraction creates a new revision; published manifest/text/chunks are never rewritten, including with `--force`. The original “parser upgrade under the same revision” rule is superseded.
@@ -81,7 +80,7 @@ Current catalog plus persistent tombstones deny reads in real time, including hi
 
 Citations, source identity and applicability are read from immutable revision manifests. Current management attributes are exposed separately as `catalog_metadata`. Target-version filtering excludes a passage if either current catalog or immutable revision explicitly conflicts; unknown is never upgraded by the other side.
 
-The optional six-card starter is a local delivery subset, not a redistribution of this full corpus. Its catalog does not establish redistribution rights. Resource, license and install boundaries are in [DELIVERY](../DELIVERY.md); local-only restrictions remain in force.
+The optional self-owned six-card starter is a local delivery subset, not a redistribution of this full corpus. Resource/license/install boundaries are in [DELIVERY](../DELIVERY.md). Historical licensing and local-only restrictions remain in force.
 
 ## 2026-11-25 optional MinerU 4.2.3 PDF backend
 

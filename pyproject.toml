@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dft-workbench"
-version = "0.1.0"
+version = "0.2.0"
 description = "Plugin-based, agent-agnostic DFT data reading and analysis workbench"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -82,8 +82,10 @@ include = [
     "/tests",
     "/docs",
     "/skills/README.md",
+    "/skills/vasp-research-workflow",
     "/skills/vasp-origin-tutorial-plots",
     "/skills/vasp-sumo-plots",
+    "/examples/si650",
     "/scripts",
     "/README.md",
     "/LICENSE",
@@ -118,7 +120,6 @@ exclude = [
     "/knowledge/evaluations",
     "/knowledge/private",
     "/knowledge/sources",
-    "/scripts/install-skills.ps1",
     "/scripts/install-skills.sh",
     "/skills/dft-vasp-research-workflow",
 ]

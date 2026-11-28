@@ -9,7 +9,7 @@ ADR 记录决定及其范围；当前产品实现/验收仍只看 [P0_STATUS](..
 | [0003](0003-workspace-and-path-security.md) | 注册工作区、逐文件路径/大小/输出保护 | 接受；现实现限制另见 SECURITY |
 | [0004](0004-result-envelope-and-error-codes.md) | 结果信封与稳定错误码 | 接受；实际状态映射由 errors.py 维护 |
 | [0005](0005-interface-parity-and-mcp-transport.md) | CLI/Python/MCP 同路与本地 stdio | 接受；限额、worker 生命周期与限定宿主证据在 MCP/P0_STATUS |
-| [0006](0006-skill-adaptation.md) | DFT/VASP 专业技能与可再分发边界 | 接受；公开再分发许可待确认 |
+| [0006](0006-skill-adaptation.md) | 公开研究与绘图 Skill 的分发边界 | 接受；manifest 安装器及宿主加载边界见 0006 |
 | [0007](0007-dataset-export-and-manifest.md) | CSV/JSON、manifest、回读和插件调用 | 接受；原有仅合成样本的验证叙述为历史，真实范围查状态矩阵 |
 | [0008](0008-sumo-plotting-adapter.md) | 可选隔离 Sumo XML 五图 adapter | 基线继续有效；spin/SOC/hybrid 拒绝与操作范围由 0010 扩展/替代 |
 | [0009](0009-knowledge-corpus.md) | 本地引用语料、不可变修订、FTS5、单写者 | 接受；2026-11-13 澄清已包含 current/withdrawal/citation，原版本有历史快照 |
@@ -19,5 +19,6 @@ ADR 记录决定及其范围；当前产品实现/验收仍只看 [P0_STATUS](..
 | [0013](0013-vasp-compute-jobs.md) | 按需生成 VASP 脚本、经 SSH 提交 Slurm 作业并接回结果 | 接受首版 Slurm over SSH 设计。实测范围见 [P0_STATUS](../P0_STATUS.md) |
 | [0014](0014-windows-host-only.md) | 本机宿主仅支持原生 Windows；远端 POSIX 协议与安全发布保留 | 接受。入口/build 拒绝非 Windows；标准 wheel 带 Windows 平台标签。边界见 [P0_STATUS](../P0_STATUS.md) |
 | [0015](0015-electronic-structure-phase3.md) | Phase 3 分层、VASP 原生电子结构读取、调用期临时索引、安全分页、电子分析与严格导出 | Accepted；PR 1 reader/context 与 PR 2 分析/导出边界按本 ADR 实施；真实数据和交付接受范围见 P0_STATUS |
+| [0016](0016-user-workspace.md) | 面向用户的三分区隔离工作区（原件 `inbox` 与派生 `runs`/`deliverables` 物理分根、只增不覆盖收集） | Accepted；v0.2 实施，保留 `WorkspaceRegistry`、`sumo` 隔离与 ADR 0012 发布契约 |
 
 追加决定用下一个空闲编号，避免多人/Agent 同时占号。写明状态（Proposed/Accepted/Superseded/Deprecated 或其明确中文）、日期、背景、决定、备选、理由、后果、替代关系。修订或替代现有决定时保留旧文和指向新决定的说明，不重写历史；普通 Bug、临时测试结果不建 ADR。

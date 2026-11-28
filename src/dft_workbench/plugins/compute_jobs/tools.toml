@@ -10,7 +10,7 @@ required = []
 
 [tools."compute_jobs.prepare"]
 title = "Prepare an offline Slurm plan"
-description = "Generate a fixed Slurm run.sh and plan.json under security.output_root/compute_jobs/plans for one registered profile and input-set alias. Select the fixed basic or DOS result set. This is fully offline: it never contacts the cluster and never submits."
+description = "Generate a fixed Slurm run.sh and plan.json under security.output_root/compute_jobs/plans for one registered profile and input-set alias. Select basic, DOS, or band result files. This is fully offline: it never contacts the cluster and never submits."
 read_only = false
 required = ["profile_id", "input_set_id", "memory_mib_per_node", "walltime_min"]
 
@@ -65,8 +65,8 @@ default = 1
 
 [tools."compute_jobs.prepare".parameters.result_set]
 type = "string"
-description = "Fixed result set to fetch after a terminal run: basic files, or basic files followed by DOSCAR."
-enum = ["basic", "dos"]
+description = "Fixed result set to fetch after a terminal run: basic files, basic files followed by DOSCAR, or basic files followed by EIGENVAL and PROCAR."
+enum = ["basic", "dos", "band"]
 default = "basic"
 
 [tools."compute_jobs.status"]

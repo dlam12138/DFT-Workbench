@@ -37,13 +37,24 @@ flowchart LR
 已有 `.venv-sumo` 可复用；不修改 Origin 环境。其他机器可以在独立环境安装
 `sumo==3.0.0`，或在 Workbench 环境安装 `.[sumo]`。运行时不自动联网安装依赖。
 
+首次检查可先运行只读诊断，再用配置引导写入后端设置：
+
+```powershell
+dftw setup check --component sumo
+dftw setup sumo --python-executable "E:\sumo-env\Scripts\python.exe" --output-root "E:\DFT\output" --timeout-seconds 100
+```
+
+`setup check` 使用隔离临时配置进行后端探测；`setup sumo` 是受信本机配置入口，可用 `--no-probe` 跳过探测。该流程不创建或修改研究输入。
+
 在项目根目录运行一次（以下为操作占位路径，按本机调整；不代表新的数据验收）：
 
 ```powershell
+$dftwSumoPython = Join-Path (Get-Location) '.venv-sumo/Scripts/python.exe'
+$dftwOutputRoot = Join-Path (Get-Location) 'output'
 .\.venv\Scripts\python.exe scripts\configure_sumo.py `
-  --python-executable C:\path\to\sumo-venv\Scripts\python.exe `
-  --workspace D:\DFT\example-workspace --workspace-id gaas `
-  --output-root C:\path\to\workbench-output\sumo
+  --python-executable $dftwSumoPython `
+  --workspace D:\DFT\example-workspace --workspace-id example `
+  --output-root $dftwOutputRoot\sumo
 ```
 
 此命令保留已有插件与配置，新增 `sumo`，注册只读工作区。`--home` 可选择隔离配置。
@@ -179,9 +190,20 @@ Agent 的操作选择与参数语义详见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.m
 - `bandstats`/`kgen` 没有图，视觉状态为 null。
 - 旧 `sumo.plot` 遇到 spin/SOC/noncollinear/hybrid 时会路由到 typed API，保留显式公共能量零点并继续返回旧入口 manifest；路由输出警告呈现/PDOS 语义可能与旧 renderer 不同，科学状态仍未评估。
 
-各轮 Sumo 工程验收均绑定各自冻结身份与报告；当前接受范围和历史摘要见 [P0_STATUS](P0_STATUS.md)。
+当前接受范围及工程/科学验证边界以 [P0_STATUS](P0_STATUS.md) 为准。
 
 任何图在未直接查看前都不能标记视觉验收通过。
+
+## 将 Sumo 成品收集到用户工作区
+
+`workspace collect --sumo-manifest` 会校验输出根目录内的 Sumo manifest 和成品，再把文件收集到三分区用户工作区的 `deliverables/<task>/`。`inbox` 必须位于 `security.output_root` 之外；`runs` 和 `deliverables` 位于输出根目录内。收集采用 no-replace 发布，manifest 与文件已有且哈希相同才会复用。
+
+```powershell
+dftw workspace init --id catalyst --name "Catalyst project" --inbox-root "D:\DFT\inbox"
+dftw workspace collect catalyst --task band-dos --sumo-manifest "sumo/RUN_ID/manifest.json"
+```
+
+归档清单结构及来源哈希见 [DATA_SCHEMA](DATA_SCHEMA.md) 和 [SECURITY](SECURITY.md)。
 
 ## 2026-11-13 接手修复后的契约
 
@@ -211,4 +233,11 @@ Agent 的操作选择与参数语义详见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.m
 - 输入上限为 32 个文件、单文件 100 MiB、gzip 单项展开 200 MiB、压缩和展开后的总量分别不超过 500 MiB；实际复制/展开再次计数。
 - Questaal init 不运行外部 rdfile。
 - 没有安装依赖、修改环境或重建旧交付包。
-- 冻结 v3 的源码层工程验收已完成；当前实现与验收边界见 [P0_STATUS](P0_STATUS.md)。
+- 当前实现的工程与科学接受范围以 [P0_STATUS](P0_STATUS.md) 为准；测试报告和图像审阅必须绑定实际输入与版本。
+
+### v2 单位与覆盖约定
+
+- 2026-11-13 v2：规范曲线采用双向覆盖，phonon 也必须有独立源序列；仅有参考线不再通过。
+- YAML/旧无标记 JSON 的 THz 约定、新 JSON 单位标记和跨单位导入/导出详见 Agent 指南。
+- `yscale` 只影响上游 DOS 轴限；Questaal density 保持 native 数值、归一化未确认。
+- v1、v2、v3 的独立结果与限制见 P0_STATUS，并分别绑定各自 freeze 与报告。

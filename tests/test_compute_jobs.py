@@ -21,6 +21,7 @@ import tomli_w
 
 from dft_workbench import Workbench
 from dft_workbench.compute_admin import ledger as ledger_module
+from dft_workbench.compute_admin import paths as paths_module
 from dft_workbench.compute_admin import plans as plans_module
 from dft_workbench.compute_admin import service as service_module
 from dft_workbench.compute_admin.config import (
@@ -32,6 +33,7 @@ from dft_workbench.compute_admin.config import (
 from dft_workbench.compute_admin.ledger import LEDGER_FILENAME, ComputeLedger, utc_now
 from dft_workbench.compute_admin.paths import COMPUTE_DIR, PLANS_DIR, RESULTS_DIR, STAGING_DIR
 from dft_workbench.compute_admin.plans import (
+    BAND_RESULT_FILES,
     DOS_RESULT_FILES,
     RESULT_FILES,
     TRANSPORT_MAX_FILE_BYTES,
@@ -411,6 +413,69 @@ def test_dos_plan_uses_v2_and_binds_doscar_after_basic_files(tmp_path: Path) -> 
     assert load_plan(output_root, RUN_ID).plan.schema_version == "2.0"
 
 
+def test_band_plan_uses_v3_and_binds_eigenval_and_procar_after_basic_files(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    artifact = _prepare(config, run_id=RUN_ID, result_set="band")
+    profile = load_compute_config(config.home).profiles["site"]
+
+    assert artifact.plan.schema_version == "3.0"
+    assert artifact.plan.result_files == list(BAND_RESULT_FILES)
+    assert len(BAND_RESULT_FILES) == 9
+    assert BAND_RESULT_FILES[-2:] == ("EIGENVAL", "PROCAR")
+    assert artifact.script_sha256 == "61a00d1551171942dae04f2a9fa80fe4ea8ff31e46cf65fe483e22f9fadf784d"
+    assert artifact.script_sha256 == sha256_bytes(
+        plans_module.render_script(profile, artifact.plan.resources, RUN_ID)
+    )
+    loaded = load_plan(output_root, RUN_ID)
+    assert loaded.plan.result_files == list(BAND_RESULT_FILES)
+    assert loaded.plan.schema_version == "3.0"
+
+
+def test_legacy_basic_plan_without_schema_version_remains_loadable(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    artifact = _prepare(config, run_id=RUN_ID)
+    fake = FakeAdapter(files=_complete_files())
+    service = _service(config, fake)
+    raw = json.loads(artifact.plan_path.read_bytes())
+    raw.pop("schema_version")
+    legacy_bytes = (json.dumps(raw, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    artifact.plan_path.write_bytes(legacy_bytes)
+
+    loaded = load_plan(output_root, RUN_ID)
+    assert loaded.plan.schema_version == "1.0"
+    assert loaded.plan.result_files == list(RESULT_FILES)
+    assert loaded.plan_bytes == legacy_bytes
+    assert loaded.script_bytes == artifact.script_bytes
+    _approve(service, RUN_ID)
+    service.submit(RUN_ID)
+    fake.status_value = {"state": "completed", "slurm_state": "COMPLETED", "exit_code": "0:0"}
+    service.sync(RUN_ID)
+    assert service.fetch(RUN_ID)["status"] == "complete"
+
+
+@pytest.mark.parametrize("mutation", ["reorder", "add", "remove"])
+def test_band_plan_rejects_noncanonical_result_files(
+    tmp_path: Path, mutation: str
+) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    artifact = _prepare(config, run_id=RUN_ID, result_set="band")
+    raw = json.loads(artifact.plan_path.read_bytes())
+    if mutation == "reorder":
+        raw["result_files"][0], raw["result_files"][1] = (
+            raw["result_files"][1],
+            raw["result_files"][0],
+        )
+    elif mutation == "add":
+        raw["result_files"].append("CHGCAR")
+    else:
+        raw["result_files"].pop()
+    artifact.plan_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(WorkbenchError) as exc:
+        load_plan(output_root, RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_PLAN_CHANGED
+
+
 def test_prepare_rejects_resources_above_profile_limits(tmp_path: Path) -> None:
     config, _home, _output = _make_environment(tmp_path)
     with pytest.raises(WorkbenchError) as exc:
@@ -570,6 +635,8 @@ def test_plugin_prepare_and_status_are_local_and_model_safe(tmp_path: Path) -> N
     assert status.status.value == "ok"
     assert status.data["state"] == "planned"
     assert status.data["approval_state"] == "required"
+    assert status.data["schema_version"] == "1.0"
+    assert status.data["result_set"] == "basic"
     assert status.data["local_only"] is True
     assert status.data["config_matches_plan"] is True
     # A status read must not initialize or rewrite the ledger even when a plan exists.
@@ -577,6 +644,34 @@ def test_plugin_prepare_and_status_are_local_and_model_safe(tmp_path: Path) -> N
     rendered_status = json.dumps(status.to_jsonable())
     for secret in ("cluster.example.edu", "researcher", "/scratch/researcher", "/opt/vasp", "project-123"):
         assert secret not in rendered_status
+
+
+def test_plugin_prepare_and_status_report_band_result_set(tmp_path: Path) -> None:
+    config, _home, _output_root = _make_environment(tmp_path)
+    runtime = Runtime(config)
+    prepared = runtime.call(
+        "compute_jobs.prepare",
+        {
+            "profile_id": "site",
+            "input_set_id": "static",
+            "nodes": 1,
+            "mpi_ranks": 1,
+            "threads_per_rank": 1,
+            "memory_mib_per_node": 1024,
+            "walltime_min": 10,
+            "result_set": "band",
+        },
+    )
+    assert prepared.status.value == "ok"
+    assert prepared.data["schema_version"] == "3.0"
+    assert prepared.data["result_set"] == "band"
+    assert prepared.data["result_files"] == list(BAND_RESULT_FILES)
+
+    status = runtime.call("compute_jobs.status", {"run_id": prepared.data["run_id"]})
+    assert status.status.value == "ok"
+    assert status.data["schema_version"] == "3.0"
+    assert status.data["result_set"] == "band"
+    assert status.data["result_files"] == list(BAND_RESULT_FILES)
 
 
 def test_status_does_not_create_the_output_root_for_a_missing_run(tmp_path: Path) -> None:
@@ -721,7 +816,13 @@ def test_approve_binds_the_exact_previewed_plan_and_script(tmp_path: Path) -> No
     artifact = _prepare(config, run_id=RUN_ID)
     preview = service.approval_preview(RUN_ID)
     assert preview["script"].encode("utf-8") == artifact.script_bytes
+    assert preview["schema_version"] == "1.0"
+    assert preview["result_set"] == "basic"
     assert preview["result_files"] == list(RESULT_FILES)
+    assert preview["result_limits"] == {
+        "max_file_bytes": TRANSPORT_MAX_FILE_BYTES,
+        "max_total_bytes": load_compute_config(config.home).profiles["site"].max_result_bytes,
+    }
     assert preview["plan_sha256"] == artifact.plan_sha256
     assert preview["script_sha256"] == artifact.script_sha256
 
@@ -789,6 +890,25 @@ def test_tampering_sends_zero_times(tmp_path: Path, tamper: str) -> None:
     assert fake.submit_calls == []
     approval = service.ledger.get_approval(RUN_ID)
     assert approval is not None and approval[1] is False
+
+
+def test_approved_band_plan_file_reordering_blocks_submit(tmp_path: Path) -> None:
+    config, _home, _output = _make_environment(tmp_path)
+    fake = FakeAdapter()
+    service = _service(config, fake)
+    artifact = _prepare(config, run_id=RUN_ID, result_set="band")
+    _approve(service, RUN_ID)
+    raw = json.loads(artifact.plan_path.read_bytes())
+    raw["result_files"][0], raw["result_files"][-1] = (
+        raw["result_files"][-1],
+        raw["result_files"][0],
+    )
+    artifact.plan_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(WorkbenchError) as exc:
+        service.submit(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_PLAN_CHANGED
+    assert fake.submit_calls == []
 
 
 def test_two_concurrent_submits_only_send_once(tmp_path: Path) -> None:
@@ -1196,6 +1316,315 @@ def test_fetch_dos_publishes_v2_manifest_and_is_idempotent(tmp_path: Path) -> No
     call_count = len(fake.fetch_calls)
     assert service.fetch(RUN_ID) == summary
     assert len(fake.fetch_calls) == call_count
+
+
+def test_fetch_band_runs_full_v3_flow_and_reuses_published_result(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    fake = FakeAdapter(files=_complete_files(BAND_RESULT_FILES))
+    artifact, service = _terminal_run(config, fake, result_set="band")
+
+    preview = service.approval_preview(RUN_ID)
+    assert preview["schema_version"] == "3.0"
+    assert preview["result_set"] == "band"
+    assert preview["result_files"] == list(BAND_RESULT_FILES)
+    summary = service.fetch(RUN_ID)
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    manifest = ResultManifest.model_validate_json((result_dir / "manifest.json").read_bytes())
+
+    assert artifact.plan.schema_version == "3.0"
+    assert manifest.schema_version == "3.0"
+    assert manifest.plan_sha256 == artifact.plan_sha256
+    assert [item.name for item in manifest.files] == list(BAND_RESULT_FILES)
+    assert [name for name, _limit in fake.fetch_calls] == list(BAND_RESULT_FILES)
+    assert [item["name"] for item in summary["files"]] == list(BAND_RESULT_FILES)
+    assert summary["status"] == "complete"
+
+    call_count = len(fake.fetch_calls)
+    assert service.fetch(RUN_ID) == summary
+    assert len(fake.fetch_calls) == call_count
+
+
+def test_fetch_rejects_reordered_v3_manifest_before_reuse(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    fake = FakeAdapter(files=_complete_files(BAND_RESULT_FILES))
+    _artifact, service = _terminal_run(config, fake, result_set="band")
+    service.fetch(RUN_ID)
+    manifest_path = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID / "manifest.json"
+    raw_manifest = json.loads(manifest_path.read_bytes())
+    raw_manifest["files"][0], raw_manifest["files"][1] = (
+        raw_manifest["files"][1],
+        raw_manifest["files"][0],
+    )
+    manifest_path.write_text(json.dumps(raw_manifest), encoding="utf-8")
+    fetch_calls = list(fake.fetch_calls)
+
+    with pytest.raises(ValueError):
+        ResultManifest.model_validate_json(manifest_path.read_bytes())
+
+    with pytest.raises(WorkbenchError) as exc:
+        service.fetch(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+    assert fake.fetch_calls == fetch_calls
+
+    with pytest.raises(WorkbenchError) as exc:
+        service.verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+
+
+@pytest.mark.parametrize(
+    ("result_set", "result_files", "schema_version"),
+    [
+        ("basic", RESULT_FILES, "1.0"),
+        ("dos", DOS_RESULT_FILES, "2.0"),
+    ],
+)
+def test_unordered_v1_v2_manifests_are_accepted_for_reuse_and_verification(
+    tmp_path: Path,
+    result_set: str,
+    result_files: tuple[str, ...],
+    schema_version: str,
+) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    fake = FakeAdapter(files=_complete_files(result_files))
+    _artifact, service = _terminal_run(config, fake, result_set=result_set)
+    service.fetch(RUN_ID)
+
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    manifest_path = result_dir / "manifest.json"
+    raw_manifest = json.loads(manifest_path.read_bytes())
+    original_file_records = {item["name"]: item for item in raw_manifest["files"]}
+    unordered_files = [result_files[2], result_files[0]]
+    unordered_missing = [result_files[3], result_files[1]]
+    unordered_unfetched = list(reversed(result_files[4:]))
+    raw_manifest["files"] = [original_file_records[name] for name in unordered_files]
+    raw_manifest["missing_files"] = unordered_missing
+    raw_manifest["unfetched_files"] = unordered_unfetched
+    raw_manifest["status"] = "partial"
+    raw_manifest["total_bytes"] = sum(item["size_bytes"] for item in raw_manifest["files"])
+    if schema_version == "1.0":
+        raw_manifest.pop("schema_version")
+    manifest_path.write_text(json.dumps(raw_manifest), encoding="utf-8")
+    for name in set(result_files) - set(unordered_files):
+        (result_dir / name).unlink()
+
+    manifest = ResultManifest.model_validate_json(manifest_path.read_bytes())
+    assert manifest.schema_version == schema_version
+    assert [item.name for item in manifest.files] == unordered_files
+    assert manifest.missing_files == unordered_missing
+    assert manifest.unfetched_files == unordered_unfetched
+
+    fetch_calls = list(fake.fetch_calls)
+    reused = service.fetch(RUN_ID)
+    assert [item["name"] for item in reused["files"]] == unordered_files
+    assert reused["missing_files"] == unordered_missing
+    assert reused["unfetched_files"] == unordered_unfetched
+    assert reused["status"] == "partial"
+    assert fake.fetch_calls == fetch_calls
+
+    verified = service.verify_published_result(RUN_ID)
+    assert [item["name"] for item in verified["files"]] == unordered_files
+    assert verified["missing_files"] == unordered_missing
+    assert verified["unfetched_files"] == unordered_unfetched
+    assert verified["status"] == "partial"
+
+
+def test_band_fetch_records_missing_procar_separately(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    files = _complete_files(BAND_RESULT_FILES)
+    files.pop("PROCAR")
+    fake = FakeAdapter(files=files)
+    _artifact, service = _terminal_run(config, fake, result_set="band")
+
+    summary = service.fetch(RUN_ID)
+    assert summary["status"] == "partial"
+    assert summary["missing_files"] == ["PROCAR"]
+    assert summary["unfetched_files"] == []
+    manifest = ResultManifest.model_validate_json(
+        (output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID / "manifest.json").read_bytes()
+    )
+    assert manifest.missing_files == ["PROCAR"]
+    assert [item.name for item in manifest.files] == list(BAND_RESULT_FILES[:-1])
+
+
+def test_band_fetch_marks_eigenval_and_procar_unfetched_after_quota_exhaustion(
+    tmp_path: Path,
+) -> None:
+    config, _home, _output_root = _make_environment(
+        tmp_path, profile_overrides={"max_result_mib": 1}
+    )
+    fake = FakeAdapter(files={"INCAR": b"x" * (1024 * 1024), "EIGENVAL": b"e", "PROCAR": b"p"})
+    _artifact, service = _terminal_run(config, fake, result_set="band")
+
+    summary = service.fetch(RUN_ID)
+    assert summary["status"] == "partial"
+    assert summary["missing_files"] == []
+    assert summary["unfetched_files"] == list(BAND_RESULT_FILES[1:])
+    assert [name for name, _limit in fake.fetch_calls] == ["INCAR"]
+    assert summary["unfetched_files"][-2:] == ["EIGENVAL", "PROCAR"]
+
+
+def test_band_fetch_rejects_oversized_eigenval_without_publishing(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path, profile_overrides={"max_result_mib": 1})
+    fake = FakeAdapter(files={"EIGENVAL": b"x" * (1024 * 1024 + 1)})
+    _artifact, service = _terminal_run(config, fake, result_set="band")
+
+    with pytest.raises(WorkbenchError) as exc:
+        service.fetch(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+    assert not (output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID).exists()
+
+
+@pytest.mark.parametrize(
+    ("result_set", "result_files", "schema_version"),
+    [
+        ("basic", RESULT_FILES, "1.0"),
+        ("dos", DOS_RESULT_FILES, "2.0"),
+    ],
+)
+def test_legacy_v1_v2_result_manifests_remain_verifiable_without_unfetched_files(
+    tmp_path: Path,
+    result_set: str,
+    result_files: tuple[str, ...],
+    schema_version: str,
+) -> None:
+    config, home, output_root = _make_environment(tmp_path)
+    fake = FakeAdapter(files=_complete_files(result_files))
+    artifact, service = _terminal_run(config, fake, result_set=result_set)
+    service.fetch(RUN_ID)
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    manifest_path = result_dir / "manifest.json"
+    raw_manifest = json.loads(manifest_path.read_bytes())
+    raw_manifest.pop("unfetched_files")
+    if schema_version == "1.0":
+        raw_manifest.pop("schema_version")
+    manifest_path.write_text(json.dumps(raw_manifest), encoding="utf-8")
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    ledger_path = home / LEDGER_FILENAME
+    ledger_bytes = ledger_path.read_bytes()
+    ledger_mtime = ledger_path.stat().st_mtime_ns
+    verifier = ComputeService(config, adapter_factory=forbidden_adapter)
+    result = verifier.verify_published_result(RUN_ID)
+
+    assert result["run_id"] == RUN_ID
+    assert result["profile_id"] == artifact.plan.profile_id
+    assert result["input_set_id"] == artifact.plan.input_set_id
+    assert result["job_id"] == "12345"
+    assert result["cluster"] is None
+    assert result["state"] == "completed"
+    assert result["status"] == "complete"
+    assert result["schema_version"] == schema_version
+    assert result["result_set"] == result_set
+    assert result["plan_sha256"] == artifact.plan_sha256
+    assert result["config_digest"] == artifact.plan.config_digest
+    assert result["total_bytes"] == sum(len(value) for value in _complete_files(result_files).values())
+    assert result["files"] == [
+        {"name": name, "sha256": sha256_bytes(_complete_files(result_files)[name]),
+         "size_bytes": len(_complete_files(result_files)[name])}
+        for name in result_files
+    ]
+    assert result["missing_files"] == []
+    assert result["unfetched_files"] == []
+    assert Path(result["plan_dir"]).is_absolute()
+    assert Path(result["result_dir"]).is_absolute()
+    assert Path(result["manifest_path"]).is_absolute()
+    assert Path(result["manifest_path"]) == result_dir / "manifest.json"
+    assert result["manifest_relative_path"] == f"{COMPUTE_DIR}/{RESULTS_DIR}/{RUN_ID}/manifest.json"
+    assert ledger_path.read_bytes() == ledger_bytes
+    assert ledger_path.stat().st_mtime_ns == ledger_mtime
+
+
+def test_verify_published_result_missing_directory_is_read_only(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    _artifact, _service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    verifier = ComputeService(config, adapter_factory=forbidden_adapter)
+    with pytest.raises(WorkbenchError) as exc:
+        verifier.verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+    assert not (output_root / COMPUTE_DIR / RESULTS_DIR).exists()
+
+
+def test_verify_published_result_rejects_tampered_file(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    _artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+    service.fetch(RUN_ID)
+    result_file = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID / "OUTCAR"
+    result_file.write_bytes(b"tampered result\n")
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    with pytest.raises(WorkbenchError) as exc:
+        ComputeService(config, adapter_factory=forbidden_adapter).verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+
+
+def test_verify_published_result_rejects_symlink_file(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    _artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+    service.fetch(RUN_ID)
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    result_file = result_dir / "OUTCAR"
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"external result\n")
+    result_file.unlink()
+    try:
+        os.symlink(outside, result_file)
+    except OSError:
+        pytest.skip("This platform does not allow unprivileged symlink creation.")
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    with pytest.raises(WorkbenchError) as exc:
+        ComputeService(config, adapter_factory=forbidden_adapter).verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.PATH_SYMLINK_DENIED
+
+
+def test_verify_published_result_rejects_junction_like_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    _artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+    service.fetch(RUN_ID)
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    service_is_link_like = service_module.is_link_like
+
+    def junction_like(path: Path) -> bool:
+        return path == result_dir or service_is_link_like(path)
+
+    monkeypatch.setattr(service_module, "is_link_like", junction_like)
+    monkeypatch.setattr(paths_module, "is_link_like", junction_like)
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    with pytest.raises(WorkbenchError) as exc:
+        ComputeService(config, adapter_factory=forbidden_adapter).verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.PATH_SYMLINK_DENIED
+
+
+def test_verify_published_result_rejects_a_changed_approved_plan(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+    service.fetch(RUN_ID)
+    plan = json.loads(artifact.plan_path.read_bytes())
+    plan["created_at"] = "2030-01-01T00:00:00+00:00"
+    artifact.plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    with pytest.raises(WorkbenchError) as exc:
+        ComputeService(config, adapter_factory=forbidden_adapter).verify_published_result(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_PLAN_CHANGED
+    assert (output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID / "manifest.json").is_file()
 
 
 def test_fetch_rejects_dos_manifest_relabelled_as_legacy(tmp_path: Path) -> None:

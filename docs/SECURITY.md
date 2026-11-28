@@ -30,6 +30,10 @@ dftw workspace list
 
 注册。Agent 只使用 `workspace_id` + 相对路径。每次读取都重新校验真实路径。
 
+### 三分区用户工作区
+
+`dftw workspace init` 将 `inbox` 注册为只读来源；它必须与 `security.output_root` 物理分离。`runs` 与 `deliverables` 固定建在输出根下。归档 Slurm 作业时，`workspace collect --run-id` 先在本地核验已发布计划、终态账本、结果清单及文件哈希，不发起 SSH；Sumo 收集只接受输出根内且通过 `sumo.validate` 的 manifest。文件和 `collection_manifest.json` 均使用 no-replace 发布，目标已存在时只复用字节/清单完全匹配的内容，不覆盖其他文件。[ADR 0016](adr/0016-user-workspace.md)
+
 ## 3. 路径检查顺序
 
 1. 规范化相对读取路径后检查组件。拒绝空值、绝对路径、盘符、UNC、NUL、末尾分隔符、点路径段和设备名。允许以根目录为目标的参数可传 `.`。
@@ -66,6 +70,8 @@ max_scan_results = 500
 - 原生电子读取器仅以固定 basename 逐个调用 WorkspaceRegistry 守卫；上下文窄读 POSCAR、INCAR、KPOINTS、OUTCAR 与必要的 vasprun.xml 元数据，DOSCAR/EIGENVAL/PROCAR reader 还会读取允许的 INCAR 请求及存在的 OUTCAR/vasprun.xml 执行参数。数值视图要求 OUTCAR 或 XML 实际报告 ISPIN；不能用当前 INCAR 请求或 EIGENVAL 文件头替代，缺失时仅允许 summary 返回独立的请求/执行/文件观察。所有实际读取的证据文件均加入 `source_files` 和 `dataset_id`。该入口不枚举计算目录，不打开、读取、散列或搜索 POTCAR、WAVECAR、CHG、CHGCAR、LOCPOT，也不调用可能检查 POTCAR 的 `VaspService.inspect`。
 - `electronic_structure` 只消费上述 VASP 公共只读页及其受限上下文；不自行访问文件或网络，不静态 import VASP 私有模块。跨计算参考与分析页继续继承 reader 的 workspace guard、源身份和调用期缓存边界。电子收敛为 `not_converged/unknown` 或 MD 预测本征值会阻断可信带隙/d-band-center 结论；raw pages 保持只读可用。
 - 电子分析/导出预算独立限制输出：最多 50,000 行、数据文件 ≤`min(16 MiB, max_file_size_bytes)`、manifest ≤`min(192 KiB, max_file_size_bytes)`；`band_gap` 最终标量响应也 ≤192 KiB。输入续页、输出行、manifest 元数据和磁盘 validate 均在扩展/读取前检查限额。
+- `vasp.check_stage_handoff` 仅按固定 basename allowlist 读取 CONTCAR、POSCAR、INCAR、KPOINTS、OUTCAR、OSZICAR 与 vasprun.xml，每个文件继续受 WorkspaceRegistry 的单文件大小限制；不会读取 POTCAR、WAVECAR、CHG、CHGCAR 或其他大文件。字节相同只证明文件内容相同，不证明结构等价。
+- Slurm `result_set=band` 的九文件集合为七个基础文件加 EIGENVAL、PROCAR。取回仍受每文件 512 MiB 限制和站点配置的总量上限约束；模型不能扩展文件名集合。
 
 ## 5. 输出
 
@@ -86,6 +92,10 @@ max_scan_results = 500
   拒绝重复键并按顶层 dataset_kind 分类；json.loads 也解析同一缓冲。读取前后校验文件身份和
   大小，增长超限立即拒绝。超限电子清单直接拒绝，合法的大型旧 P0/V1/V2 清单仍兼容。
 - 不允许插件写回原始计算目录。
+
+### 冷启动 Setup 检查
+
+`dftw setup check` 可在不存在或空 home 上运行并保持零写入，包括不创建配置或 home 文件。返回结果只包含固定检查 ID、组件、状态、原因码和建议操作码，不含本机路径、密钥内容、配置值或异常文本。compute 预检使用本地 `ssh-keygen -F` 检查 known_hosts 条目，不建立 SSH 连接、不联络站点；Sumo 后端探测在独立临时 home/config 中执行。`dftw setup sumo` 是明确的受信配置写入命令，不属于只读检查。
 
 ## 6. POTCAR / 大文件 / 隐私
 
@@ -114,7 +124,7 @@ max_scan_results = 500
 - 模型可用入口只有 `knowledge.search` / `knowledge.read`，声明为 `read_only=true`，
   参数在 `tools.toml` 中唯一声明：查询串、集合、主题、来源类型、目标版本、分页游标、
   `chunk_id` 与有界 `offset`/`max_chars`。没有 URL、SQL、正则、路径、脚本或代码参数。
-- 抓取只发生在本地维护命令中，且只读取当前配置的来源目录已登记的
+- 抓取只发生在本地维护命令中，且只读取 `knowledge/catalog/sources.toml` 已登记的
   条目。目录文件属于仓库内容，模型不能新增条目或集合。
 - 所有写入都经过 `security.output_root` 守卫；规范化路径、快照、SQLite、job 与报告
   都位于 `output_root/knowledge`，默认被 Git 忽略。原始 VASP 目录只读，不写回。
@@ -153,7 +163,7 @@ max_scan_results = 500
   `current`/`active` 或历史引用。
 - 当前目录撤回/缺失与持久 tombstone 在每次 search/read 时即时 deny，包含旧 generation 和历史 fallback；不依赖重建成功。撤回先持久化 deny，恢复先在 deny 中发布候选，再解除 deny，任何失败继续禁读。历史引用不替换成其他段落。
 - 历史 citation/来源/适用性从 immutable manifest 读取，当前管理属性在 catalog_metadata 单列。target 查询任一侧明确不兼容即排除；unknown 不升级。
-- 新空 home 的 starter init 只导出六张入门知识卡/词表/纯本地 catalog，不注册模型维护工具，不覆盖已有配置、不自动联网。包资源和私有资产排除见 [DELIVERY](DELIVERY.md)。
+- 新空 home 的 starter init 只导出自有六卡/词表/纯本地 catalog，不注册模型维护工具，不覆盖已有配置、不自动联网。包资源和私有资产排除见 [DELIVERY](DELIVERY.md)。
 
 ## 9. 已知边界
 
@@ -182,7 +192,7 @@ Sumo 接手修复补充：gzip 的压缩总量和展开总量分别计费，快�
 
 历史审计标注：在 2026-11-16 F04 修复前，`Runtime.call` 与 `PluginManager.load_all` 的意外异常分支调用 `traceback.format_exc`，再交给只截短到 500 字符的 `AuditLogger.plugin_event`。该旧实现偏差不是日志禁令的例外授权，截短也不等于脱敏。
 
-2026-11-16 F04 实施后，新审计事件使用 §7 的结构化允许字段；Runtime 和插件初始化错误只记录稳定错误码、固定异常类别及随机 `event_id`，不记录 traceback、异常文本或输入值。未知 command/tool 与未知参数 key 不在诊断字段中回显。MCP 入站非法 UTF-8、超限、语法无效 JSON、递归过深帧，以及超出解释器整数解析位数上限的长整数字面量，均在解析边界有界拒绝并关闭连接，不回显请求正文；预期拒绝不会让 SDK 的任务组把原始 traceback 打到 stderr。历史日志不清理、不改写。验证范围见 [P0_STATUS](P0_STATUS.md)。
+2026-11-16 F04 实施后，新审计事件使用 §7 的结构化允许字段；Runtime 和插件初始化错误只记录稳定错误码、固定异常类别及随机 `event_id`，不记录 traceback、异常文本或输入值。未知 command/tool 与未知参数 key 不在诊断字段中回显。MCP 入站非法 UTF-8、超限、语法无效 JSON、递归过深帧，以及超出解释器整数解析位数上限的长整数字面量，均在解析边界有界拒绝并关闭连接，不回显请求正文；预期拒绝不会让 SDK 的任务组把原始 traceback 打到 stderr。历史日志不清理、不改写。实施测试和原始输出证据保存在 `output/p0-trust-20261116/F04/lody-coder/`；该记录不表示旧日志或未执行的平台已验收。
 
 2026-11-17 F04 复核补修收紧了审计时间戳为服务生成的 UTC 毫秒格式，并为 Sumo probe 和 worker 错误原因码加入固定允许列表。共享 JSON dumper 对非 ASCII 的 `\u` 展示也用于部分默认 CLI 数据输出；解析后值不变，相关字节表示见 [CLI](CLI.md) 与 [API](API.md)。
 

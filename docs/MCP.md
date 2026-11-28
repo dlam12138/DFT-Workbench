@@ -19,7 +19,7 @@ Codex、DSH 等 MCP Client 使用同一条本地命令。具体配置文件路�
 {
   "mcpServers": {
     "dft-workbench": {
-      "command": "C:\\path\\to\\venv\\Scripts\\dftw.exe",
+      "command": "$dftwInstallRoot\\Scripts\\dftw.exe",
       "args": ["mcp", "serve"],
       "env": {
         "DFTW_HOME": "C:\\Users\\<you>\\AppData\\Roaming\\dft-workbench"
@@ -51,6 +51,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `vasp.check_convergence` | `vasp_check_convergence` | 默认：vasp |
 | `vasp.extract_series` | `vasp_extract_series` | 默认：vasp |
 | `vasp.compare_calculations` | `vasp_compare_calculations` | 默认：vasp |
+| `vasp.check_stage_handoff` | `vasp_check_stage_handoff` | 默认：vasp |
 | `vasp.read_electronic_context` | `vasp_read_electronic_context` | 默认：vasp |
 | `vasp.read_doscar` | `vasp_read_doscar` | 默认：vasp |
 | `vasp.read_eigenval` | `vasp_read_eigenval` | 默认：vasp |
@@ -102,7 +103,9 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `compute_jobs.prepare` | `compute_jobs_prepare` | 可选：compute_jobs |
 | `compute_jobs.status` | `compute_jobs_status` | 可选：compute_jobs |
 
-默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **14 个工具**。六个内置插件全部启用时共 **32 个工具**；starter 精确启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。客户端可能缓存工具目录；启用或禁用插件后，应重新发现工具或建立新连接。
+默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **15 个工具**。六个内置插件全部启用时共 **33 个工具**；starter 精确启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。客户端可能缓存工具目录；启用或禁用插件后，应重新发现工具或建立新连接。
+
+`dftw workspace init/paths/collect` 和 `dftw setup check/sumo` 是受信本机 CLI 管理入口，不是 MCP 工具；MCP 不提供工作区分区创建、归档收集或冷启动诊断。
 
 `knowledge` 的本地维护命令（包括 `fetch`、`rebuild`、`tombstone`、`unlock`、`verify`、`bench`、`status` 和 `sources`）不在 MCP 工具列表中。它们没有 `tools.toml` 声明；模型无法通过 MCP 触发抓取、写库或任意 URL 访问。
 
@@ -110,7 +113,7 @@ VASP 原生电子结构工具随 `vasp` 插件启用。可选的 `electronic_str
 
 Sumo 工具使用 `src/dft_workbench/plugins/sumo/tools.toml` 中的 Schema。先调用 `sumo_capabilities` 查看后端版本、固定 Sumo 操作的参数覆盖和输入代码范围；能力发现本身不代表某个操作已验证。`sumo_validate` 会分别验证 legacy schema `1.0` manifest 与 operation schema `2.0` manifest，不执行物理量重算。每个操作仍会校验 workspace 输入，并分别报告文件、数值、科学状态和视觉状态。已配置的 Sumo 子进程必须在 MCP 请求截止时间内完成。插件配置改变后，provider 应刷新工具目录；不会为强制刷新而终止活跃会话。
 
-`compute_jobs` 可通过 MCP 读取站点别名和本地状态，并在输出根目录生成脚本。`compute_jobs_prepare` 可选择默认 `basic`，或额外取回 `DOSCAR` 的 `dos` 结果集。用户通过本机 `dftw compute settings` 配置站点；站点检查、用户批准和 SSH 操作使用本机 `dftw compute` 命令。若宿主授权 Agent 执行受信本机 CLI，Agent 可使用同一 `run_id` 串联准备、提交、查询和取回。[Slurm 作业工作流](COMPUTE_JOBS.md)
+`compute_jobs` 可通过 MCP 读取站点别名和本地状态，并在输出根目录生成脚本。`compute_jobs_prepare` 支持 `basic`（7 个文件，schema 1.0）、`dos`（增加 `DOSCAR`，schema 2.0）和 `band`（增加 `EIGENVAL`、`PROCAR`，schema 3.0）结果集。用户通过本机 `dftw compute settings` 配置站点；站点检查、用户批准和 SSH 操作使用本机 `dftw compute` 命令。若宿主授权 Agent 执行受信本机 CLI，Agent 可使用同一 `run_id` 串联准备、提交、查询和取回。[Slurm 作业工作流](COMPUTE_JOBS.md)
 
 ## 协议与结果
 
@@ -173,35 +176,6 @@ Windows 使用父进程独占且不可继承的 Job Object（`KILL_ON_JOB_CLOSE`
 
 本机服务端生命周期测试实际覆盖 Windows。本机宿主只支持 Windows Job Object；不保留 POSIX 进程组、父存活管道或 `killpg` 后备。非 Windows 入口会在启动前被拒绝，这不等于在 POSIX 主机提供替代实现。适配层只在当前安装的 MCP SDK **2.3.0** 上验证，并复用 SDK 的 stdio 和私有句柄管理接口；所需私有 API 缺失时会导入失败并拒绝启动，不会退回无限额传输。SDK 升级后必须重跑消息边界和进程生命周期测试。
 
-## 当前验证边界（2026-11-13，Windows）
+## 当前验证边界
 
-当前实现/验证矩阵和唯一维护的本轮测试/宿主统计见 [P0_STATUS](P0_STATUS.md)。本节保留阶段 2 的具体调用行为和证据边界。
-
-完整测试覆盖有界 UTF-8 入站、未换行超限、完整出站帧、工具 busy、启动竞争，以及超时、
-标准 MCP `notifications/cancelled`、EOF、服务端死亡和正常完成后的 worker/后代回收。
-skip 是本机无法创建文件 symlink；8 条 warning 是既有 GaAs 静态数据的 pymatgen 离子收敛提示，
-不是 MCP 失败。SDK 验证范围仍仅为 2.3.0；非 Windows 本机不是支持目标，其入口拒绝由
-定向测试覆盖，不代表在 POSIX 主机实测。
-
-DSH 使用**实际安装的 bridge 的隔离 scope**，全局 scope 中没有泄漏这些工具；没有启动模型请求、
-重启 provider，也未验收完整 LLM 聊天 UI。真实索引 search/read、GaAs inspect/plot/validate、
-非法路径后的继续调用，以及 1 秒服务端 `MCP_TIMEOUT` 后的继续调用均通过。
-宿主取消测试实际使用 `AbortSignal`：调用被 SDK 包装为 `REQUEST_TIMEOUT` 拒绝后，同一 MCP
-连接可恢复；这与服务端标准 MCP 取消协议的进程回收测试分别记录。
-包装服务端自退出后，该隔离 scope 自动建立新连接，另一个 scope 的独立释放/存活也已验证。
-阶段 2 的进程回收检查记录 `exit_code=0`、最终 owned 进程数为 0。
-
-Codex 使用临时 thread 与实际 app-server 的 `mcpServer/tool/call`，没有发送 `turn/start`，
-不构成模型选择、推理或聊天 UI 验收；没有复制凭证或修改全局配置。真实索引查询、GaAs 绘图验证、
-非法输入恢复和服务端超时后继续调用通过。该版本 direct-call schema 没有取消方法，
-**未验收 Codex direct API 取消，也未以 `turn/interrupt` 替代**。
-断连后的原 thread 调用失败；新 thread 刷新成功，新 app-server 连接也能重新发现工具并查询。
-不宣称 Codex 自动重连。
-阶段 2 的进程回收检查记录 `exit_code=0`、最终 owned 进程数为 0。两宿主 inventory 都未暴露协商出的 MCP 协议版本。
-
-两宿主绘图报告的 `verified=true` 表示文件验证；各自 `validation.json` 的
-`numeric_readback=true`、CSV 最大回读误差为 0，`visual_reviewed=false`。
-阶段 2 另有呈现检查。
-直接查看 DSH PNG；Codex PNG 的 SHA256 与尺寸（5684×3107）完全一致，两者呈现检查通过。
-该独立记录不修改后端报告中的标记，也不升级科学适用范围；文件/数值验证与 PNG 视觉检查分开记录。
-客户端可能缓存工具列表；启用/禁用插件后需要建立新连接或刷新工具目录。
+当前实现和已接受范围以 [P0_STATUS](P0_STATUS.md) 为准。MCP worker、帧限额、取消和进程回收的工程边界由本页描述；对应测试通过不证明所有桌面宿主、模型回合或科学后端均已验收。版本和适用环境随当前状态矩阵维护。
