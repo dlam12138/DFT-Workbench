@@ -364,8 +364,8 @@ class SearchService:
 
         if target_version and unknown_versions:
             warnings.append(
-                f"{unknown_versions} returned passage(s) do not state a VASP version; treat them as evidence, "
-                "not as a confirmed 6.5 statement."
+                f"Version applicability is unspecified for {unknown_versions} returned passage(s). "
+                f"Check their sources for VASP {target_version}."
             )
         status = Status.PARTIAL if (target_version and unknown_versions) else Status.OK
         response = {

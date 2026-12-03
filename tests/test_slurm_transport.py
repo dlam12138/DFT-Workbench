@@ -17,6 +17,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -483,6 +484,46 @@ def test_status_queue_states(
     assert result == {"state": expected_state, "slurm_state": expected_slurm, "exit_code": None}
 
 
+def test_status_pending_timestamps_and_wait_durations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(
+        monkeypatch,
+        status_response("queue", "PENDING")
+        + b"queue_reason=Priority\nsubmitted_at=2026-11-30T06:00:00\n"
+        b"eligible_at=2026-11-30T06:15:00\nestimated_start_at=2027-12-01T07:35:20\n",
+    )
+    result = slurm.SlurmSSH(make_profile(tmp_path)).status(RUN_ID, {"job_id": "12345", "cluster": None})
+    assert result["state"] == "queued"
+    assert result["queue"].summary("2026-12-01T07:52:43+00:00") == {
+        "reason": "Priority",
+        "submitted_at": "2026-11-30T06:00:00+00:00",
+        "eligible_at": "2026-11-30T06:15:00+00:00",
+        "estimated_start_at": "2027-12-01T07:35:20+00:00",
+        "wait_seconds": 93163,
+        "eligible_wait_seconds": 92263,
+    }
+
+
+def test_status_pending_keeps_missing_invalid_and_future_values_distinct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(
+        monkeypatch,
+        status_response("queue", "PENDING")
+        + b"queue_reason=site-internal\nsubmitted_at=2026-11-31T12:00:00\n"
+        b"eligible_at=2026-12-02T00:00:00\nestimated_start_at=N/A\n",
+    )
+    result = slurm.SlurmSSH(make_profile(tmp_path)).status(RUN_ID, {"job_id": "12345", "cluster": None})
+    assert result["state"] == "queued"
+    assert result["queue"].summary("2026-12-01T07:52:43+00:00") == {
+        "reason": None,
+        "submitted_at": None,
+        "eligible_at": "2026-12-02T00:00:00+00:00",
+        "estimated_start_at": None,
+        "wait_seconds": None,
+        "eligible_wait_seconds": None,
+    }
+
+
 @pytest.mark.parametrize(
     ("state", "exit_code", "expected_state", "expected_slurm", "expected_exit"),
     [
@@ -547,6 +588,10 @@ def test_status_missing_or_ambiguous_is_unknown(
         status_response("queue", "RUNNING", "0"),
         status_response("queue", "RUNNING", "0:0:0"),
         status_response("queue", "RUNNING", "0:0"),
+        status_response("queue", "COMPLETED"),
+        status_response("queue", "PENDING") + b"queue_reason=Resources\n",
+        status_response("accounting", "PENDING", "0:0")
+        + b"queue_reason=Priority\nsubmitted_at=\neligible_at=\nestimated_start_at=\n",
         status_response("accounting", "COMPLETED"),
         status_response("accounting", "COMPLETED", "0"),
         status_response("squeue", "RUNNING"),
@@ -762,6 +807,40 @@ def test_run_process_enforces_overall_timeout() -> None:
     assert time.monotonic() - started < 20
 
 
+def test_run_process_terminates_child_on_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawn = subprocess.Popen
+    children = []
+
+    def interruptible_spawn(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        children.append(child)
+        real_wait = child.wait
+
+        def interrupt_wait(*args, **kwargs):
+            child.wait = real_wait
+            raise KeyboardInterrupt
+
+        child.wait = interrupt_wait
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", interruptible_spawn)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            slurm._run_process(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                payload=None,
+                timeout_seconds=30,
+                stdout_limit=1024,
+            )
+        child, = children
+        assert child.poll() is not None
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+
 def test_run_process_caps_stdout_and_hides_content() -> None:
     code = "import sys; sys.stdout.write('sensitive-stdout' * 10000)"
     with pytest.raises(WorkbenchError) as excinfo:
@@ -928,12 +1007,17 @@ class LocalSSH(slurm.SlurmSSH):
 
     def _execute_remote(self, remote_command: str, *, payload: bytes | None, stdout_limit: int) -> bytes:
         assert SH is not None
-        result = slurm._run_process(
-            [SH, "-c", remote_command],
-            payload=payload,
-            timeout_seconds=60,
-            stdout_limit=stdout_limit,
-        )
+        # Git for Windows sh can truncate an escaped multiline argv element.
+        # Read the command from a file so stdin remains available for job scripts.
+        with TemporaryDirectory(dir=Path(self._settings.known_hosts).parent) as directory:
+            command_file = Path(directory) / "remote.sh"
+            command_file.write_bytes((remote_command + "\n").encode("utf-8"))
+            result = slurm._run_process(
+                [SH, command_file.as_posix()],
+                payload=payload,
+                timeout_seconds=60,
+                stdout_limit=stdout_limit,
+            )
         if result.returncode != 0:
             raise WorkbenchError(slurm.COMPUTE_SSH_FAILED, slurm._SSH_FAILED_MESSAGE)
         return result.stdout
@@ -1096,6 +1180,23 @@ def configure_squeue(bin_path: Path, body: str) -> None:
     )
 
 
+def queue_row(
+    state: str,
+    *,
+    job_id: str = "7001",
+    user: str | None = None,
+    name: str = f"dftw-{RUN_ID}",
+    submitted_at: str = "",
+    eligible_at: str = "",
+    estimated_start_at: str = "",
+    reason: str = "",
+) -> str:
+    identity = shlex.join((job_id, state))
+    owner = '"$(id -un)"' if user is None else shlex.quote(user)
+    details = shlex.join((submitted_at, eligible_at, estimated_start_at, reason, name))
+    return f"printf '%s|%s|%s|%s|%s|%s|%s|%s|end\\n' {identity} {owner} {details}\n"
+
+
 def configure_sacct(bin_path: Path, body: str) -> None:
     write_tool(
         bin_path,
@@ -1172,10 +1273,7 @@ def write_status_receipt(env: LocalEnv, cluster: str, job_id: str = "7001") -> N
 @pytest_local
 def test_local_status_queue_match(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
-    configure_squeue(
-        local_env.bin_path,
-        f'printf \'%s|RUNNING|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
-    )
+    configure_squeue(local_env.bin_path, queue_row("RUNNING"))
     result = LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None})
     assert result == {"state": "running", "slurm_state": "RUNNING", "exit_code": None}
     assert not local_env.sacct_record.exists()
@@ -1183,12 +1281,46 @@ def test_local_status_queue_match(local_env: LocalEnv) -> None:
 
 
 @pytest_local
-def test_local_status_terminal_queue_defers_to_accounting(local_env: LocalEnv) -> None:
-    run_local_submit(local_env)
+@pytest.mark.parametrize(
+    ("reason", "safe_reason"),
+    [
+        ("Priority", "Priority"),
+        ("ReqNodeNotAvail,UnavailableNodes:private-node", "ReqNodeNotAvail"),
+        ("private site message", ""),
+    ],
+)
+def test_local_status_pending_emits_only_bounded_queue_fields(
+    local_env: LocalEnv, reason: str, safe_reason: str
+) -> None:
+    write_status_receipt(local_env, "alpha")
     configure_squeue(
         local_env.bin_path,
-        f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        '[ "$TZ" = UTC ] && [ "$SLURM_TIME_FORMAT" = standard ] || exit 1\n'
+        + queue_row(
+            "PENDING", reason=reason, submitted_at="2026-11-30T06:22:12",
+            eligible_at="N/A", estimated_start_at="private timestamp",
+        ),
     )
+    transport = LocalSSH(local_env.profile)
+    response = transport._call(
+        slurm._STATUS_REMOTE, [local_env.profile.remote_run_root, RUN_ID, "STATUS", "7001", "alpha"],
+        stdout_limit=slurm._MAX_OPERATION_BYTES,
+    )
+    assert response == status_response("queue", "PENDING") + (
+        f"queue_reason={safe_reason}\nsubmitted_at=2026-11-30T06:22:12\neligible_at=\nestimated_start_at=\n".encode()
+    )
+    assert scheduler_args(local_env.squeue_args) == [
+        "--noheader", "--clusters=alpha", "--jobs=7001",
+        "--Format=JobArrayId:0|,State:0|,UserName:0|,SubmitTime:0|,EligibleTime:0|,StartTime:0|,Reason:0|,Name:0|end",
+    ]
+    assert local_env.squeue_record.read_bytes().splitlines() == [b"called"]
+    assert not local_env.sacct_record.exists()
+
+
+@pytest_local
+def test_local_status_terminal_queue_defers_to_accounting(local_env: LocalEnv) -> None:
+    run_local_submit(local_env)
+    configure_squeue(local_env.bin_path, queue_row("COMPLETED"))
     configure_sacct(
         local_env.bin_path,
         f'printf \'%s|COMPLETED|0:0|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n'
@@ -1203,10 +1335,7 @@ def test_local_status_terminal_queue_defers_to_accounting(local_env: LocalEnv) -
 @pytest_local
 def test_local_status_terminal_queue_without_accounting_is_unknown(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
-    configure_squeue(
-        local_env.bin_path,
-        f'printf \'%s|FAILED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
-    )
+    configure_squeue(local_env.bin_path, queue_row("FAILED"))
     configure_sacct(local_env.bin_path, "exit 0\n")
     result = LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None})
     assert result == {"state": "unknown", "slurm_state": None, "exit_code": None}
@@ -1237,7 +1366,7 @@ def test_local_status_saved_cluster_filters_both_queries(local_env: LocalEnv) ->
         local_env.bin_path,
         "squeue",
         required_arg="--clusters=alpha",
-        body=f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        body=queue_row("COMPLETED"),
     )
     configure_scheduler_scope(
         local_env.bin_path,
@@ -1262,7 +1391,7 @@ def test_local_status_saved_cluster_never_queries_another_scope(local_env: Local
         local_env.bin_path,
         "squeue",
         excluded_arg="--clusters=alpha",
-        body=f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        body=queue_row("COMPLETED"),
     )
     configure_scheduler_scope(
         local_env.bin_path,
@@ -1284,7 +1413,7 @@ def test_local_status_terminal_queue_never_queries_another_scope(local_env: Loca
         local_env.bin_path,
         "squeue",
         required_arg="--clusters=alpha",
-        body=f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        body=queue_row("COMPLETED"),
     )
     configure_scheduler_scope(
         local_env.bin_path,
@@ -1306,7 +1435,7 @@ def test_local_status_without_cluster_uses_local_for_both_queries(local_env: Loc
         local_env.bin_path,
         "squeue",
         required_arg="--local",
-        body=f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        body=queue_row("COMPLETED"),
     )
     configure_scheduler_scope(
         local_env.bin_path,
@@ -1328,7 +1457,7 @@ def test_local_status_without_cluster_never_queries_all(local_env: LocalEnv) -> 
         local_env.bin_path,
         "squeue",
         excluded_arg="--local",
-        body=f'printf \'%s|COMPLETED|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        body=queue_row("COMPLETED"),
     )
     configure_scheduler_scope(
         local_env.bin_path,
@@ -1365,10 +1494,7 @@ def test_local_status_squeue_nonzero_uses_saved_cluster_for_accounting(local_env
 @pytest_local
 def test_local_status_special_exit_queue_stays_nonterminal(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
-    configure_squeue(
-        local_env.bin_path,
-        f'printf \'%s|SPECIAL_EXIT|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
-    )
+    configure_squeue(local_env.bin_path, queue_row("SPECIAL_EXIT"))
     result = LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None})
     assert result == {"state": "queued", "slurm_state": "SPECIAL_EXIT", "exit_code": None}
     assert not local_env.sacct_record.exists()
@@ -1392,10 +1518,7 @@ def test_local_status_special_exit_accounting_stays_nonterminal(local_env: Local
 @pytest_local
 def test_local_status_wrong_owner_or_duplicate_is_unknown(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
-    configure_squeue(
-        local_env.bin_path,
-        f'printf \'%s|RUNNING|%s|dftw-%s\\n\' \'7001\' \'someoneelse\' \'{RUN_ID}\'\n',
-    )
+    configure_squeue(local_env.bin_path, queue_row("PENDING", user="someoneelse", reason="Priority"))
     assert LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None}) == {
         "state": "unknown",
         "slurm_state": None,
@@ -1405,15 +1528,28 @@ def test_local_status_wrong_owner_or_duplicate_is_unknown(local_env: LocalEnv) -
     assert not local_env.clusters_record.exists()
 
     configure_squeue(
-        local_env.bin_path,
-        f'printf \'%s|RUNNING|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n'
-        f'printf \'%s|PENDING|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+        local_env.bin_path, queue_row("RUNNING") + queue_row("PENDING", reason="Priority"),
     )
     assert LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None}) == {
         "state": "unknown",
         "slurm_state": None,
         "exit_code": None,
     }
+
+
+@pytest_local
+@pytest.mark.parametrize(
+    "row", [queue_row("PENDING", job_id="7001_0"), queue_row("PENDING", name=f"dftw-{RUN_ID}|extra")]
+)
+def test_local_status_rejects_nonmatching_queue_identity(local_env: LocalEnv, row: str) -> None:
+    write_status_receipt(local_env, "")
+    configure_squeue(local_env.bin_path, row)
+    assert LocalSSH(local_env.profile).status(RUN_ID, {"job_id": "7001", "cluster": None}) == {
+        "state": "unknown",
+        "slurm_state": None,
+        "exit_code": None,
+    }
+    assert not local_env.sacct_record.exists()
 
 
 @pytest_local

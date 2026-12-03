@@ -9,8 +9,11 @@ from collections.abc import Mapping, Sequence
 from numbers import Real
 from typing import Any
 
-POLICY_VERSION = "vasp-comparison-r1.3"
-PURPOSES = ("settings_audit", "encut_convergence", "lattice_scan", "energy_ranking")
+from .parser.outcar import is_safe_version_token
+
+POLICY_VERSION = "vasp-comparison-r1.7"
+SCAN_PURPOSES = ("encut_convergence", "lattice_scan", "kmesh_convergence")
+PURPOSES = ("settings_audit", *SCAN_PURPOSES, "energy_ranking")
 ENERGY_QUANTITIES = (
     "free_energy_TOTEN_eV",
     "energy_without_entropy_eV",
@@ -25,12 +28,17 @@ PARAMETER_GROUPS: dict[str, tuple[str, ...]] = {
     "ionic_protocol": ("NSW", "IBRION", "ISIF"),
 }
 POLICY_FIELDS = frozenset(key for fields in PARAMETER_GROUPS.values() for key in fields)
-UNSUPPORTED_ACTIVE_FIELDS = ("IVDW", "EFIELD", "LDIPOL", "IDIPOL", "I_CONSTRAINED_M", "M_CONSTR", "MAGMOM", "IMAGES", "SPRING", "LCLIMB")
+XC_SCALING_FIELDS = ("ALDAX", "ALDAC", "AGGAX", "AGGAC", "AMGGAX", "AMGGAC")
+UNSUPPORTED_ACTIVE_FIELDS = (
+    "IVDW", "LUSE_VDW", "EFIELD", "LDIPOL", "IDIPOL", "I_CONSTRAINED_M",
+    "M_CONSTR", "MAGMOM", "IMAGES", "SPRING", "LCLIMB", "XC", "XC_C", *XC_SCALING_FIELDS,
+)
 PARAMETER_TOLERANCE = 1e-8
 LATTICE_TOLERANCE_ANGSTROM = 1e-4
 FRACTIONAL_TOLERANCE = 1e-4
 ENERGY_SOURCE_TOLERANCE_EV = 1e-5
-SUPPORTED_VASP_VERSIONS = frozenset({"6.5.0"})
+SUPPORTED_VASP_VERSIONS = frozenset({"6.4.0", "6.4.1", "6.4.2", "6.4.3", "6.5.0"})
+XC_PROJECTION_VERSIONS = frozenset({"6.4.3", "6.5.0"})
 SUPPORTED_LDAUTYPE = frozenset({1, 2, 4})
 _ELEMENT_SYMBOLS = frozenset(
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni "
@@ -75,6 +83,13 @@ def values_equal(left: Any, right: Any, tolerance: float = PARAMETER_TOLERANCE) 
     if isinstance(left, Sequence) and isinstance(right, Sequence) and not isinstance(left, (str, bytes)) and not isinstance(right, (str, bytes)):
         return len(left) == len(right) and all(values_equal(a, b, tolerance) for a, b in zip(left, right, strict=True))
     return type(left) is type(right) and left == right
+
+
+def parameter_values_equal(key: str, left: Any, right: Any, tolerance: float = PARAMETER_TOLERANCE) -> bool:
+    """Compare parameters while preserving only the verified PREC XML abbreviation."""
+    if key == "PREC" and ((left == "Accurate" and right == "Accura") or (left == "Accura" and right == "Accurate")):
+        return True
+    return values_equal(left, right, tolerance)
 
 
 def _parameter(record: Mapping[str, Any], key: str) -> tuple[Any, bool]:
@@ -153,7 +168,45 @@ def _kpoint_value(record: Mapping[str, Any]) -> Any:
     keys = ("style", "num_kpts", "kpts", "kpts_shift", "kpts_weights", "coord_type")
     if item.get("style") is None or item.get("kpts") is None:
         return None
+    if item.get("style") in {"Gamma", "Monkhorst"} and type(item.get("num_kpts")) is int and item["num_kpts"] == 0:
+        shift = item.get("kpts_shift")
+        if not isinstance(shift, (list, tuple)) or len(shift) != 3 or any(
+            type(component) not in (int, float) for component in shift
+        ):
+            return None
+        try:
+            if not all(math.isfinite(component) for component in shift):
+                return None
+        except OverflowError:
+            return None
     return {key: item.get(key) for key in keys}
+
+
+def regular_gamma_mesh(kpoints: Any) -> list[int] | None:
+    """Return the three declared subdivisions of an unshifted regular Gamma mesh."""
+    if (
+        not isinstance(kpoints, Mapping)
+        or kpoints.get("style") != "Gamma"
+        or kpoints.get("unshifted_gamma_verified") is not True
+    ):
+        return None
+    count = kpoints.get("num_kpts")
+    if type(count) is not int or count != 0 or kpoints.get("kpts_weights") is not None or kpoints.get("coord_type") is not None:
+        return None
+    shift = kpoints.get("kpts_shift")
+    if not isinstance(shift, (list, tuple)) or len(shift) != 3 or not all(
+        type(component) in (int, float) and component == 0 for component in shift
+    ):
+        return None
+    points = kpoints.get("kpts")
+    if not isinstance(points, (list, tuple)) or len(points) != 1:
+        return None
+    mesh = points[0]
+    if not isinstance(mesh, (list, tuple)) or len(mesh) != 3 or not all(
+        type(component) is int and component > 0 for component in mesh
+    ):
+        return None
+    return list(mesh)
 
 
 def _source_conflict(record: Mapping[str, Any], key: str) -> bool:
@@ -175,10 +228,11 @@ def _version_state(record: Mapping[str, Any]) -> tuple[str, str | None]:
     evidence = record.get("version_evidence")
     if not isinstance(evidence, Mapping):
         return "missing", None
-    if evidence.get("status") == "conflicting":
-        return "conflicting", None
-    if evidence.get("status") == "unrecognized":
-        return "unrecognized", None
+    status = evidence.get("status")
+    if status in ("conflicting", "unrecognized", "identity_unavailable"):
+        return status, None
+    if status not in ("observed_supported", "unsupported"):
+        return "missing", None
     observations = evidence.get("observations")
     if not isinstance(observations, Sequence) or isinstance(observations, (str, bytes)):
         return "missing", None
@@ -191,8 +245,7 @@ def _version_state(record: Mapping[str, Any]) -> tuple[str, str | None]:
         digest = item.get("sha256")
         if (
             item.get("role") == "OUTCAR"
-            and isinstance(version, str)
-            and version
+            and is_safe_version_token(version)
             and isinstance(source_file, str)
             and source_file
             and not source_file.startswith(("/", "\\"))
@@ -208,9 +261,227 @@ def _version_state(record: Mapping[str, Any]) -> tuple[str, str | None]:
     if len(versions) != 1:
         return "conflicting", None
     version = next(iter(versions))
-    if version not in SUPPORTED_VASP_VERSIONS:
+    if status == "unsupported" or version not in SUPPORTED_VASP_VERSIONS:
         return "unsupported", version
     return "supported", version
+
+
+def _source_parameter(record: Mapping[str, Any], key: str, source_name: str) -> Mapping[str, Any] | None:
+    evidence = record.get("parameter_evidence")
+    entry = evidence.get(key) if isinstance(evidence, Mapping) else None
+    source = entry.get(source_name) if isinstance(entry, Mapping) else None
+    return source if isinstance(source, Mapping) else None
+
+
+def _parameter_source_is_bound(source: Mapping[str, Any]) -> bool:
+    path = source.get("source_file")
+    digest = source.get("sha256")
+    return (
+        source.get("read_status") == "parsed"
+        and isinstance(path, str)
+        and bool(path)
+        and not path.startswith(("/", "\\"))
+        and not (len(path) > 1 and path[1] == ":")
+        and not any(part == ".." for part in path.replace("\\", "/").split("/"))
+        and isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest, flags=re.IGNORECASE) is not None
+    )
+
+
+def _request_proves_absent(record: Mapping[str, Any], key: str) -> bool:
+    source = _source_parameter(record, key, "incar_request")
+    return (
+        source is not None
+        and _parameter_source_is_bound(source)
+        and source.get("present") is False
+        and source.get("available") is False
+    )
+
+
+def _request_value(record: Mapping[str, Any], key: str) -> tuple[Any, bool]:
+    source = _source_parameter(record, key, "incar_request")
+    if (
+        source is None
+        or not _parameter_source_is_bound(source)
+        or source.get("present") is not True
+        or source.get("available") is not True
+    ):
+        return None, False
+    return source.get("value"), source.get("value") is not None
+
+
+def _xml_source_proves_absent(record: Mapping[str, Any], key: str) -> bool:
+    source = _source_parameter(record, key, "xml_reported")
+    return (
+        source is not None
+        and _parameter_source_is_bound(source)
+        and source.get("present") is False
+        and source.get("available") is False
+    )
+
+
+def _xml_source_proves_scalar_one(record: Mapping[str, Any], key: str) -> bool:
+    source = _source_parameter(record, key, "xml_reported")
+    if (
+        source is None
+        or not _parameter_source_is_bound(source)
+        or source.get("present") is not True
+        or source.get("available") is not True
+    ):
+        return False
+    value = source.get("value")
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(float(value)) and float(value) == 1.0
+    except OverflowError:
+        return False
+
+
+def _verified_default_pbe_xc_projection(record: Mapping[str, Any], version: str | None) -> bool:
+    if version not in XC_PROJECTION_VERSIONS:
+        return False
+    gga, gga_available = _request_value(record, "GGA")
+    hybrid, hybrid_available = _request_value(record, "LHFCALC")
+    hybrid_xml = _source_parameter(record, "LHFCALC", "xml_reported")
+    if (
+        not gga_available
+        or not isinstance(gga, str)
+        or gga.casefold() != "pe"
+        or not hybrid_available
+        or type(hybrid) is not bool
+        or hybrid is not False
+        or hybrid_xml is None
+        or not _parameter_source_is_bound(hybrid_xml)
+        or hybrid_xml.get("present") is not True
+        or hybrid_xml.get("available") is not True
+        or type(hybrid_xml.get("value")) is not bool
+        or hybrid_xml.get("value") is not False
+    ):
+        return False
+
+    request_absences = ("METAGGA", "XC", "XC_C", *XC_SCALING_FIELDS)
+    if not all(_request_proves_absent(record, key) for key in request_absences):
+        return False
+    if not all(_xml_source_proves_absent(record, key) for key in ("METAGGA", "XC")):
+        return False
+    xc_c_absent = _xml_source_proves_absent(record, "XC_C")
+    if not xc_c_absent and not _xml_source_proves_scalar_one(record, "XC_C"):
+        return False
+    if not all(
+        _xml_source_proves_scalar_one(record, key) or (xc_c_absent and _xml_source_proves_absent(record, key))
+        for key in XC_SCALING_FIELDS
+    ):
+        return False
+
+    checked_fields = ("GGA", "LHFCALC", "METAGGA", "XC", "XC_C", *XC_SCALING_FIELDS)
+    return not any(_source_conflict(record, key) for key in checked_fields)
+
+
+def _reported_parameter_is_bound(record: Mapping[str, Any], key: str) -> bool:
+    evidence = record.get("parameter_evidence")
+    entry = evidence.get(key) if isinstance(evidence, Mapping) else None
+    selected = entry.get("comparison_value") if isinstance(entry, Mapping) else None
+    if not isinstance(selected, Mapping) or selected.get("available") is not True:
+        return False
+    source_name = {"INCAR": "incar_request", "vasprun.xml": "xml_reported"}.get(selected.get("selected_source"))
+    source = entry.get(source_name) if isinstance(entry, Mapping) and source_name else None
+    return (
+        isinstance(source, Mapping)
+        and _parameter_source_is_bound(source)
+        and source.get("present") is True
+        and source.get("available") is True
+    )
+
+
+def _metagga_proven_inactive(record: Mapping[str, Any], version_state: str, version: str | None) -> bool:
+    if version_state != "supported":
+        return False
+    gga, gga_available = _request_value(record, "GGA")
+    if not gga_available or not isinstance(gga, str) or gga.casefold() != "pe":
+        return False
+    xml_projection_reported = False
+    for key in ("METAGGA", "XC", "XC_C", *XC_SCALING_FIELDS):
+        if not _request_proves_absent(record, key):
+            return False
+        xml_source = _source_parameter(record, key, "xml_reported")
+        if isinstance(xml_source, Mapping) and (xml_source.get("present") is True or xml_source.get("available") is True):
+            if key in {"METAGGA", "XC"}:
+                return False
+            xml_projection_reported = True
+    if xml_projection_reported and not _verified_default_pbe_xc_projection(record, version):
+        return False
+    return not any(_source_conflict(record, key) for key in ("GGA", "METAGGA", "XC", "XC_C", *XC_SCALING_FIELDS))
+
+
+def _magmom_is_default_for_unpolarized_run(record: Mapping[str, Any], value: Any) -> bool:
+    if not _request_proves_absent(record, "MAGMOM"):
+        return False
+    for key, expected in (("ISPIN", 1), ("LSORBIT", False), ("LNONCOLLINEAR", False)):
+        current, available = _parameter(record, key)
+        if (
+            not available
+            or current != expected
+            or _source_conflict(record, key)
+            or not _reported_parameter_is_bound(record, key)
+        ):
+            return False
+        if key == "ISPIN" and type(current) is not int:
+            return False
+        if key != "ISPIN" and type(current) is not bool:
+            return False
+    structure = _structure(record)
+    atom_count = structure.get("atom_count") if isinstance(structure, Mapping) else None
+    if type(atom_count) is not int or atom_count < 1:
+        return False
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != atom_count:
+        return False
+    try:
+        return all(type(item) in (int, float) and math.isfinite(float(item)) and float(item) == 1.0 for item in value)
+    except OverflowError:
+        return False
+
+
+def _finite_numeric_zero(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(float(value)) and float(value) == 0.0
+    except OverflowError:
+        return False
+
+
+def _verified_inactive_parameter(
+    record: Mapping[str, Any], key: str, value: Any, version_state: str, version: str | None
+) -> bool:
+    if version_state != "supported" or _source_conflict(record, key) or not _reported_parameter_is_bound(record, key):
+        return False
+    if key == "IVDW":
+        return _finite_numeric_zero(value)
+    if key == "LUSE_VDW":
+        return type(value) is bool and value is False
+    if key == "EFIELD":
+        return _finite_numeric_zero(value)
+    if key == "LDIPOL":
+        return type(value) is bool and value is False
+    if key == "IDIPOL":
+        enabled, available = _parameter(record, "LDIPOL")
+        return (
+            type(value) is int
+            and value == 0
+            and available
+            and type(enabled) is bool
+            and enabled is False
+            and not _source_conflict(record, "LDIPOL")
+            and _reported_parameter_is_bound(record, "LDIPOL")
+        )
+    if key == "I_CONSTRAINED_M":
+        return type(value) is int and value == 0
+    if key == "XC_C" or key in XC_SCALING_FIELDS:
+        return _verified_default_pbe_xc_projection(record, version) and _xml_source_proves_scalar_one(record, key)
+    if key == "MAGMOM":
+        return _magmom_is_default_for_unpolarized_run(record, value)
+    return False
 
 
 def _ordered_potential_type_count(record: Mapping[str, Any]) -> int | None:
@@ -309,6 +580,13 @@ def evaluate_comparison(
             add_check("version.branch", "supported", (all_indices[index],), version=version, source="OUTCAR")
         else:
             add_unknown("version.branch", (all_indices[index],), f"version_{state}")
+    for left, right in pairs:
+        left_version = version_states[left][1]
+        right_version = version_states[right][1]
+        if left_version is not None and right_version is not None and left_version != right_version:
+            add_conflict(
+                "version.mismatch", (all_indices[left], all_indices[right]), "Reported OUTCAR VASP versions differ."
+            )
 
     def pairwise_field(
         code: str,
@@ -339,7 +617,12 @@ def evaluate_comparison(
                 continue
             left = next(value for index, value in values if index == left_index)
             right = next(value for index, value in values if index == right_index)
-            if not values_equal(left, right, tolerance):
+            equal = (
+                parameter_values_equal(code.removeprefix("parameter."), left, right, tolerance)
+                if code.startswith("parameter.")
+                else values_equal(left, right, tolerance)
+            )
+            if not equal:
                 mismatches.append((left_index, right_index))
         if mismatches and allowed:
             allowed_variations.add(code.removeprefix("parameter."))
@@ -359,9 +642,11 @@ def evaluate_comparison(
         for key in fields:
             if key in {"AEXX", "HFSCREEN", "LDAUTYPE", "LDAUL", "LDAUU", "LDAUJ", "SAXIS", "ISPIN", "SIGMA"}:
                 continue
+            if key == "METAGGA":
+                continue
             if purpose == "energy_ranking" and key in {"NSW", "IBRION", "ISIF"}:
                 continue
-            if purpose in {"encut_convergence", "lattice_scan"} and key in {"NSW", "IBRION", "ISIF"}:
+            if purpose in SCAN_PURPOSES and key in {"NSW", "IBRION", "ISIF"}:
                 continue
             pairwise_field(
                 f"parameter.{key}",
@@ -373,6 +658,41 @@ def evaluate_comparison(
             for index, record in enumerate(records):
                 if _source_conflict(record, key):
                     add_conflict(f"source_disagreement.{key}", (all_indices[index],), f"INCAR/XML source disagreement for {key}.")
+
+    metagga_active_indices: list[int] = []
+    metagga_inactive_indices: list[int] = []
+    for index, record in enumerate(records):
+        metagga, available = _parameter(record, "METAGGA")
+        version_state, version = version_states[index]
+        if available and isinstance(metagga, str) and metagga.strip():
+            metagga_active_indices.append(index)
+        elif _metagga_proven_inactive(record, version_state, version):
+            metagga_inactive_indices.append(index)
+            add_check(
+                "applicability.METAGGA",
+                "not_applicable",
+                (all_indices[index],),
+                parent="GGA",
+                version=version,
+            )
+        else:
+            reason = f"version_{version_state}" if version_state != "supported" else "complete_request_or_xc_selection_unverified"
+            add_unknown("applicability.METAGGA", (all_indices[index],), reason)
+
+    for active_index in metagga_active_indices:
+        for inactive_index in metagga_inactive_indices:
+            add_conflict(
+                "parameter.METAGGA",
+                (all_indices[active_index], all_indices[inactive_index]),
+                "METAGGA is active for only one calculation in the comparison.",
+            )
+    pairwise_field(
+        "parameter.METAGGA",
+        lambda record, _index: _parameter(record, "METAGGA"),
+        message="METAGGA differs.",
+        required=False,
+        record_indices=metagga_active_indices,
+    )
 
     # Source disagreement is independent of conditional applicability and array validity.
     for key in ("LDAUTYPE", "LDAUL", "LDAUU", "LDAUJ"):
@@ -504,6 +824,8 @@ def evaluate_comparison(
             elif ispin == 2 and noncollinear is True:
                 if version_state != "supported":
                     add_unknown("spin.ISPIN_MAGMOM_noncollinear", (all_indices[index],), f"version_{version_state}")
+                elif version != "6.5.0":
+                    add_check("spin.ISPIN_MAGMOM_noncollinear", "not_applicable", (all_indices[index],), version=version)
                 elif magmom_available and magmom is not None:
                     add_conflict(
                         "spin.ISPIN_MAGMOM_noncollinear",
@@ -560,22 +882,49 @@ def evaluate_comparison(
         for key in UNSUPPORTED_ACTIVE_FIELDS:
             value, available = _parameter(record, key)
             if available and value is not None:
-                add_unknown(f"unsupported_parameter.{key}", (all_indices[index],), "policy_not_evaluated")
+                version_state, version = version_states[index]
+                if _verified_inactive_parameter(record, key, value, version_state, version):
+                    add_check(
+                        f"applicability.{key}",
+                        "not_applicable",
+                        (all_indices[index],),
+                        version=version,
+                    )
+                else:
+                    add_unknown(f"unsupported_parameter.{key}", (all_indices[index],), "policy_not_evaluated")
 
     for index, record in enumerate(records):
         evidence = record.get("parameter_evidence")
         if isinstance(evidence, Mapping):
             for key, entry in evidence.items():
-                if key in POLICY_FIELDS and isinstance(entry, Mapping) and entry.get("source_agreement") == "conflict":
-                    add_conflict(f"source_disagreement.{key}", (all_indices[index],), f"INCAR/XML source disagreement for {key}.")
+                if key in POLICY_FIELDS or key in UNSUPPORTED_ACTIVE_FIELDS:
+                    if isinstance(entry, Mapping) and entry.get("source_agreement") == "conflict":
+                        add_conflict(
+                            f"source_disagreement.{key}",
+                            (all_indices[index],),
+                            f"INCAR/XML source disagreement for {key}.",
+                        )
 
-    k_values = pairwise_field(
-        "kpoints.signature",
-        lambda record, _index: (_kpoint_value(record), _kpoint_value(record) is not None),
-        message="KPOINTS mesh/shift/weights differ.",
-        allowed=purpose == "energy_ranking",
-        required=True,
-    )
+    if purpose == "kmesh_convergence":
+        meshes = [regular_gamma_mesh(record.get("kpoints")) for record in records]
+        for index, mesh in enumerate(meshes):
+            if mesh is None:
+                add_unknown("kpoints.regular_gamma_mesh", (all_indices[index],), "unshifted_regular_gamma_mesh_required")
+            else:
+                add_check("kpoints.regular_gamma_mesh", "observed", (all_indices[index],), source="KPOINTS")
+        known_meshes = {tuple(mesh) for mesh in meshes if mesh is not None}
+        if len(known_meshes) >= 2:
+            allowed_variations.add("kmesh_dimensions")
+        elif all(mesh is not None for mesh in meshes):
+            add_unknown("kmesh_scan_points", all_indices, "two_distinct_kmeshes_required")
+    else:
+        k_values = pairwise_field(
+            "kpoints.signature",
+            lambda record, _index: (_kpoint_value(record), _kpoint_value(record) is not None),
+            message="KPOINTS mesh/shift/weights differ.",
+            allowed=purpose == "energy_ranking",
+            required=True,
+        )
     if purpose == "energy_ranking":
         allowed_variations.discard("kpoints.signature")
         known_indices = {index for index, _ in k_values}
@@ -661,7 +1010,7 @@ def evaluate_comparison(
         if scf_modes[left] is not None and scf_modes[right] is not None and scf_modes[left] != scf_modes[right]:
             add_conflict("scf_semantics", (all_indices[left], all_indices[right]), "Self-consistent and fixed-charge calculation semantics differ.")
 
-    if purpose in {"encut_convergence", "lattice_scan"}:
+    if purpose in SCAN_PURPOSES:
         static_states: list[bool | None] = []
         for record in records:
             nsw, nsw_known = _parameter(record, "NSW")
@@ -673,7 +1022,7 @@ def evaluate_comparison(
             else:
                 static_states.append(None)
         if any(state is False for state in static_states):
-            add_conflict("ionic_protocol.not_static", tuple(all_indices[i] for i, state in enumerate(static_states) if state is False), "ENCUT/lattice scan requires static or frozen-ion semantics.")
+            add_conflict("ionic_protocol.not_static", tuple(all_indices[i] for i, state in enumerate(static_states) if state is False), "A scan requires static or frozen-ion semantics.")
         if any(state is None for state in static_states):
             add_unknown("ionic_protocol.static_semantics", tuple(all_indices[i] for i, state in enumerate(static_states) if state is None), "static_or_frozen_ion_semantics_unknown")
 
@@ -706,13 +1055,16 @@ def evaluate_comparison(
                 add_check("geometry.uniform_fixed_fractional", "allowed_variation", (all_indices[left], all_indices[right]), scale=scale)
         if scales and all(abs(scale - 1.0) <= PARAMETER_TOLERANCE for scale in scales):
             add_unknown("geometry.lattice_scan_points", all_indices, "no_distinct_lattice_scale")
-    elif purpose == "encut_convergence":
+    elif purpose in {"encut_convergence", "kmesh_convergence"}:
+        axis = "encut" if purpose == "encut_convergence" else "kmesh"
+        geometry_code = f"geometry.fixed_for_{axis}"
+        label = "ENCUT" if axis == "encut" else "K-mesh"
         for left, right in pairs:
             a, b = structures[left], structures[right]
             if a is None or b is None:
-                add_unknown("geometry.fixed_for_encut", (all_indices[left], all_indices[right]), "structure_missing")
+                add_unknown(geometry_code, (all_indices[left], all_indices[right]), "structure_missing")
             elif a.get("species") != b.get("species") or not values_equal(a.get("lattice"), b.get("lattice"), LATTICE_TOLERANCE_ANGSTROM) or not _fractional_equal(a.get("fractional_coordinates"), b.get("fractional_coordinates")):
-                add_conflict("geometry.fixed_for_encut", (all_indices[left], all_indices[right]), "ENCUT scan requires fixed lattice and fractional coordinates.")
+                add_conflict(geometry_code, (all_indices[left], all_indices[right]), f"{label} scan requires fixed lattice and fractional coordinates.")
     elif purpose == "energy_ranking":
         allowed_variations.add("candidate_geometry")
         for index, structure in enumerate(structures):
@@ -746,7 +1098,7 @@ def evaluate_comparison(
     if has_blocker:
         comparability = "not_comparable"
         evidence_grade = "INVALID_FOR_STATED_PURPOSE"
-    elif purpose in {"encut_convergence", "lattice_scan"} and potential_metadata_consistent and not has_unknown:
+    elif purpose in SCAN_PURPOSES and potential_metadata_consistent and not has_unknown:
         comparability = "partially_comparable"
         evidence_grade = "CONDITIONALLY_USABLE"
     elif has_unknown:

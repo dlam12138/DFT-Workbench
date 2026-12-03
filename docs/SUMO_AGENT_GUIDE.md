@@ -4,6 +4,8 @@
 
 当用户需要源数据表或不需要图形的 DOS/PDOS、bands、采样路径带边、d-band center 时，使用独立的 `electronic_structure` 命令；表格输出可按需交给 `data_export.export_electronic`。这些命令读取 VASP 原生 DOSCAR/EIGENVAL/PROCAR 页并使用自身零点/选择定义，不调用 Sumo 上游，也不替代这里的绘图操作。
 
+合并 VASP 能带、DOS 或公共 SCF 零点时，比较 XML 顶层生成器报告的版本。已知版本不同触发 `CALCULATION_INVALID`，类型化操作报告 `electronic_vasp_version_incompatible`。组合输入的版本证据缺失、畸形或内部冲突时，结果带告警，类型化操作将 `vasp_version` 列入兼容性的 `unknown`。
+
 | 用户意图 / 数据 | 工具与关键参数 |
 |---|---|
 | 现有 VASP 五图、SCF 公共 Fermi 参考、旧 CSV 契约 | `sumo.plot`，`band_path/dos_path/scf_path` 与五图子集 |
@@ -48,5 +50,7 @@ Questaal init kgen 使用 `QuestaalInit.from_file(preprocessor=False)` 加上游
 源到图线和图线到源都需覆盖。图线几何匹配将实际物理 axis、panel role 和 observable 纳入匹配键；source row 与实际 artist 必须在这三项上相符，不能用另一 subplot 或 band/DOS/phonon 类型的同值几何补足覆盖。只有同 axis、同 panel role、同 observable 且坐标、样式和 marker 面积相同的几何可以合法重合并共享可见 artist；这种重合仍不能区分同一面板中的独立物理通道。请求窗口外的 bands/points，以及实际 marker 尺寸全部为零的散点，可在按实际坐标、窗口和尺寸验证后不显示；不能仅凭已保存的 applicability/status 声明豁免。丢失不同 spin/投影/分支会使 numeric_readback 失败。声子必须保留规范 source_data，self-reported label/observable 或唯一参考线不能充当源证据。
 
 Phonopy YAML 频率按 THz 格式约定读取；旧无单位标记的 Pymatgen JSON 同样按 THz，明确记录这个约定。wrapper 先转换 YAML/JSON 到目标 units，上游已经转换的 force/CASTEP 不再转换。新 JSON 的 dftw_frequency_unit 保持导入/导出自洽；声子 web JSON 遵循 cm-1 约定。读 resolved_parameters.frequency_unit_conversions 核对输入/输出单位和比例。
+
+对普通能带线，重复的高对称点可以形成单点分支。只有该点与同面板、同自旋、同能带、同线样式的多点分支端点精确重合时，回读才接受它为 `duplicate_band_endpoint`。
 
 yscale 是 DOS 轴限的正除数，密度数组不随它缩放。Questaal density 标为 upstream/native normalization unverified：上游只把能量 Ry 转 eV，Jacobian / 归一化尚未独立科学证明；保留数值，不擅自归一化。

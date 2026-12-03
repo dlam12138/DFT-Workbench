@@ -11,6 +11,7 @@ import pytest
 
 from dft_workbench import Workbench
 from dft_workbench.core.config import Config
+from dft_workbench.core.errors import ErrorCode, WorkbenchError
 from dft_workbench.core.workspace import WorkspaceRegistry
 from dft_workbench.plugins.vasp import services as vasp_services
 from dft_workbench.plugins.vasp.comparison_policy import evaluate_comparison
@@ -45,6 +46,7 @@ PARAMETERS: dict[str, Any] = {
 }
 KPOINTS = {
     "style": "Gamma",
+    "unshifted_gamma_verified": True,
     "num_kpts": 0,
     "kpts": [[2, 2, 2]],
     "kpts_shift": [0.0, 0.0, 0.0],
@@ -54,7 +56,7 @@ KPOINTS = {
 POTCAR_METADATA = {"status": "ok", "titel": ["PAW_PBE Si 05Jan2001"], "enmax": [245.345], "max_enmax": 245.345}
 
 
-def record(index: int, **changes: Any) -> dict[str, Any]:
+def record(index: int, *, version: str = "6.5.0", **changes: Any) -> dict[str, Any]:
     parameters = dict(PARAMETERS)
     parameters.update(changes.pop("parameters", {}))
     structure = {
@@ -71,10 +73,10 @@ def record(index: int, **changes: Any) -> dict[str, Any]:
         "parameters": parameters,
         "version_evidence": {
             "status": "observed_supported",
-            "reported_versions": ["6.5.0"],
+            "reported_versions": [version],
             "observations": [
                 {
-                    "version": "6.5.0",
+                    "version": version,
                     "source_file": f"calc-{index}/OUTCAR",
                     "role": "OUTCAR",
                     "sha256": "6" * 64,
@@ -105,7 +107,17 @@ def policy(records: list[dict[str, Any]], purpose: str, **kwargs: Any) -> dict[s
     )
 
 
-def write_calc(root: Path, name: str, *, encut: int = 400, scale: float = 1.0, energy: float = -10.0) -> Path:
+def write_calc(
+    root: Path,
+    name: str,
+    *,
+    encut: int = 400,
+    scale: float = 1.0,
+    energy: float = -10.0,
+    mesh: tuple[int, int, int] = (2, 2, 2),
+    kpoint_style: str = "Gamma",
+    kpoint_shift: str | None = "0 0 0",
+) -> Path:
     calc = root / name
     calc.mkdir(parents=True)
     poscar = f"""Si
@@ -149,14 +161,19 @@ ISIF = 2
  NIONS = 2
  aborting loop because EDIFF is reached
  Elapsed time (sec): 1.0
- General timing and accounting informations for this job:
+ Iteration    1(   1)
+ FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)
  free  energy   TOTEN  =      {energy:.8f} eV
  energy  without entropy=    {energy:.8f}  energy(sigma->0) =    {energy:.8f}
+ General timing and accounting informations for this job:
 """
     (calc / "POSCAR").write_text(poscar, encoding="utf-8")
     (calc / "CONTCAR").write_text(poscar, encoding="utf-8")
     (calc / "INCAR").write_text(incar, encoding="utf-8")
-    (calc / "KPOINTS").write_text("Synthetic mesh\n0\nGamma\n2 2 2\n0 0 0\n", encoding="utf-8")
+    kpoints_text = f"Synthetic mesh\n0\n{kpoint_style}\n{mesh[0]} {mesh[1]} {mesh[2]}\n"
+    if kpoint_shift is not None:
+        kpoints_text += f"{kpoint_shift}\n"
+    (calc / "KPOINTS").write_text(kpoints_text, encoding="utf-8")
     (calc / "OUTCAR").write_text(outcar, encoding="utf-8")
     (calc / "OSZICAR").write_text(f" 1 F= {energy:.8f} E0= {energy:.8f} d E = 0.0\n", encoding="utf-8")
     (calc / "POTCAR").write_text(
@@ -164,6 +181,23 @@ ISIF = 2
         encoding="utf-8",
     )
     return calc
+
+
+def write_commented_automatic_kpoints(
+    calc: Path,
+    *,
+    style: str,
+    mesh: tuple[int, int, int],
+    shift: str,
+) -> None:
+    text = (
+        "Original title ! kept verbatim\n"
+        "0 ! number of points\n"
+        f"{style} ! grid style\n"
+        f"{mesh[0]} {mesh[1]} {mesh[2]} ! subdivisions\n"
+        f"{shift} ! shift\n"
+    )
+    (calc / "KPOINTS").write_text(text, encoding="utf-8")
 
 
 def workbench(config: Config, root: Path) -> Workbench:
@@ -191,6 +225,235 @@ def test_internal_policy_accepts_uniform_fixed_fractional_lattice_scan() -> None
     assert result["comparability"] == "partially_comparable"
     assert result["evidence_grade"] == "CONDITIONALLY_USABLE"
     assert "lattice_uniform_scale" in result["allowed_variations"]
+
+
+@pytest.mark.parametrize(
+    ("replacement", "reason"),
+    [
+        ({"style": "Monkhorst"}, "unshifted_regular_gamma_mesh_required"),
+        ({"kpts_shift": [0, 0.5, 0]}, "unshifted_regular_gamma_mesh_required"),
+        ({"kpts": [[6, True, 6]]}, "unshifted_regular_gamma_mesh_required"),
+        ({"kpts": [[6, 6, 0]]}, "unshifted_regular_gamma_mesh_required"),
+        ({"kpts": [[6, 6, 6], [1, 1, 1]]}, "unshifted_regular_gamma_mesh_required"),
+        ({}, "two_distinct_kmeshes_required"),
+    ],
+)
+def test_kmesh_scan_unreviewed_or_indistinct_meshes_stay_unknown(
+    replacement: dict[str, Any], reason: str,
+) -> None:
+    report = policy([record(1), record(2, kpoints=KPOINTS | replacement)], "kmesh_convergence")
+    assert report["comparability"] == "unknown"
+    assert reason in {item["reason"] for item in report["unknowns"]}
+
+
+@pytest.mark.parametrize(
+    ("changes", "blocker"),
+    [
+        ({"parameters": {"ENCUT": 520}}, "parameter.ENCUT"),
+        ({"parameters": {"NSW": 30, "IBRION": 2}}, "ionic_protocol.not_static"),
+        ({"parameters": {"ICHARG": 11}}, "scf_semantics.non_scf"),
+        ({"structure": {"fractional_coordinates": [[0, 0, 0], [0.3, 0.3, 0.3]]}}, "geometry.fixed_for_kmesh"),
+    ],
+)
+def test_kmesh_scan_preserves_other_comparison_blockers(changes: dict[str, Any], blocker: str) -> None:
+    report = policy(
+        [record(1), record(2, kpoints=KPOINTS | {"kpts": [[6, 6, 6]]}, **changes)],
+        "kmesh_convergence",
+    )
+    assert report["comparability"] == "not_comparable"
+    assert blocker in {item["code"] for item in report["conflicts"]}
+
+
+def test_runtime_kmesh_scan_reads_declared_mesh_and_holds_other_settings(config: Config, tmp_path: Path) -> None:
+    root = tmp_path / "calcs"
+    write_calc(root, "coarse", mesh=(2, 3, 4))
+    write_calc(root, "fine", mesh=(4, 5, 6), energy=-10.01)
+    api = workbench(config, root)
+    report = api.call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["fine", "coarse"],
+        purpose="kmesh_convergence",
+    )
+    assert report.status.value == "partial"
+    assert report.data["comparability"] == "partially_comparable"
+    assert report.data["evidence_grade"] == "CONDITIONALLY_USABLE"
+    assert report.data["allowed_variations"] == ["kmesh_dimensions"]
+    assert [
+        {key: row[key] for key in ("requested_index", "kmesh", "kmesh_source", "energy_eV", "energy_source")}
+        for row in report.data["scan_points"]
+    ] == [
+        {"requested_index": 1, "kmesh": [4, 5, 6], "kmesh_source": "KPOINTS", "energy_eV": -10.01, "energy_source": "OUTCAR"},
+        {"requested_index": 2, "kmesh": [2, 3, 4], "kmesh_source": "KPOINTS", "energy_eV": -10.0, "energy_source": "OUTCAR"},
+    ]
+    for name, point in zip(("fine", "coarse"), report.data["scan_points"], strict=True):
+        relative = f"{name}/KPOINTS"
+        assert point["axis_source"] == {
+            "role": "KPOINTS",
+            "path": relative,
+            "sha256": hashlib.sha256((root / relative).read_bytes()).hexdigest(),
+        }
+    legacy = api.call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["fine", "coarse"],
+        purpose="encut_convergence",
+    )
+    assert legacy.data["comparability"] == "not_comparable"
+    assert any(item["code"] == "kpoints.signature" for item in legacy.data["conflicts"])
+
+
+@pytest.mark.parametrize("purpose", ["encut_convergence", "lattice_scan"])
+@pytest.mark.parametrize("style", ["Gamma", "Monkhorst-Pack"])
+def test_runtime_comparison_detects_annotated_nonzero_automatic_shift(
+    config: Config, tmp_path: Path, purpose: str, style: str,
+) -> None:
+    root = tmp_path / "calcs"
+    if purpose == "encut_convergence":
+        write_calc(root, "base", encut=400, kpoint_style=style, kpoint_shift="0 0 0")
+        write_calc(root, "changed", encut=520, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+    else:
+        write_calc(root, "base", scale=1.0, kpoint_style=style, kpoint_shift="0 0 0")
+        write_calc(root, "changed", scale=1.05, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["base", "changed"],
+        purpose=purpose,
+    )
+
+    assert report.data["comparability"] == "not_comparable"
+    assert any(item["code"] == "kpoints.signature" for item in report.data["conflicts"])
+
+
+@pytest.mark.parametrize("purpose", ["encut_convergence", "lattice_scan"])
+@pytest.mark.parametrize("style", ["Gamma", "Monkhorst-Pack"])
+def test_runtime_comparison_allows_same_verified_nonzero_automatic_shift(
+    config: Config, tmp_path: Path, purpose: str, style: str,
+) -> None:
+    root = tmp_path / "calcs"
+    if purpose == "encut_convergence":
+        write_calc(root, "base", encut=400, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+        write_calc(root, "changed", encut=520, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+    else:
+        write_calc(root, "base", scale=1.0, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+        write_calc(root, "changed", scale=1.05, kpoint_style=style, kpoint_shift="0.5 0 0 ! shift")
+
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["base", "changed"],
+        purpose=purpose,
+    )
+
+    assert report.data["comparability"] == "partially_comparable"
+    assert not any(item["code"] == "kpoints.signature" for item in report.data["conflicts"])
+
+
+@pytest.mark.parametrize("shift", ["-0 0 -0", None])
+def test_runtime_kmesh_accepts_verified_zero_gamma_shift_forms(
+    config: Config, tmp_path: Path, shift: str | None,
+) -> None:
+    root = tmp_path / "calcs"
+    write_calc(root, "coarse", mesh=(2, 2, 2), kpoint_shift=shift)
+    write_calc(root, "fine", mesh=(4, 4, 4), kpoint_shift=shift)
+
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["coarse", "fine"],
+        purpose="kmesh_convergence",
+    )
+
+    assert report.data["comparability"] == "partially_comparable"
+    assert report.data["scan_points"][0]["kmesh"] == [2, 2, 2]
+    assert report.data["scan_points"][1]["kmesh"] == [4, 4, 4]
+
+
+def test_runtime_kmesh_accepts_commented_g_shorthand_and_hashes_original_kpoints(
+    config: Config, tmp_path: Path,
+) -> None:
+    root = tmp_path / "calcs"
+    coarse = write_calc(root, "coarse", mesh=(2, 2, 2))
+    fine = write_calc(root, "fine", mesh=(4, 4, 4))
+    write_commented_automatic_kpoints(coarse, style="g", mesh=(2, 2, 2), shift="-0 0 -0")
+    write_commented_automatic_kpoints(fine, style="G", mesh=(4, 4, 4), shift="0 0 0")
+
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["coarse", "fine"],
+        purpose="kmesh_convergence",
+    )
+
+    assert report.data["comparability"] == "partially_comparable"
+    assert [point["kmesh"] for point in report.data["scan_points"]] == [[2, 2, 2], [4, 4, 4]]
+    for name, point in zip(("coarse", "fine"), report.data["scan_points"], strict=True):
+        raw = (root / name / "KPOINTS").read_bytes()
+        assert point["axis_source"]["sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("style", ["g", "M"])
+@pytest.mark.parametrize(
+    ("base_shift", "changed_shift", "expected"),
+    [
+        ("0 0 0", "0.5 0 0", "not_comparable"),
+        ("0.5 0 0", "0.5 0 0", "partially_comparable"),
+    ],
+)
+def test_runtime_comparison_handles_commented_g_m_shorthand_offsets(
+    config: Config,
+    tmp_path: Path,
+    style: str,
+    base_shift: str,
+    changed_shift: str,
+    expected: str,
+) -> None:
+    root = tmp_path / "calcs"
+    base = write_calc(root, "base", encut=400)
+    changed = write_calc(root, "changed", encut=520)
+    write_commented_automatic_kpoints(base, style=style, mesh=(2, 2, 2), shift=base_shift)
+    write_commented_automatic_kpoints(changed, style=style, mesh=(2, 2, 2), shift=changed_shift)
+
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["base", "changed"],
+        purpose="encut_convergence",
+    )
+
+    assert report.data["comparability"] == expected
+    assert any(item["code"] == "kpoints.signature" for item in report.data["conflicts"]) is (expected == "not_comparable")
+
+
+@pytest.mark.parametrize(
+    "count,shift",
+    [
+        ("1", "0 0 0"),
+        ("0", "0.5 0 0 ! shift"),
+        ("0", "bad shift"),
+        ("0", "1e-999 0 0"),
+        ("0", "NaN 0 0"),
+        ("0", "Infinity 0 0"),
+    ],
+)
+def test_runtime_kmesh_scan_rejects_ambiguous_gamma_input(
+    config: Config, tmp_path: Path, count: str, shift: str,
+) -> None:
+    root = tmp_path / "calcs"
+    write_calc(root, "coarse")
+    fine = write_calc(root, "fine", mesh=(4, 4, 4))
+    (fine / "KPOINTS").write_text(f"Mesh\n{count}\nGamma\n4 4 4\n{shift}\n", encoding="utf-8")
+    report = workbench(config, root).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["coarse", "fine"],
+        purpose="kmesh_convergence",
+    )
+    assert report.data["comparability"] == "unknown"
+    assert report.data["scan_points"][1]["kmesh"] is None
+    assert any(item["code"] == "kpoints.regular_gamma_mesh" for item in report.data["unknowns"])
 
 
 def test_internal_strong_policy_evidence_allows_different_ranking_geometry_only() -> None:
@@ -529,9 +792,9 @@ def test_two_unknown_conditional_parents_do_not_establish_child_conflict() -> No
         {"status": "missing", "reported_versions": [], "observations": []},
         {
             "status": "unsupported",
-            "reported_versions": ["6.4.2"],
+            "reported_versions": ["6.4.99"],
             "observations": [
-                {"version": "6.4.2", "source_file": "calc/OUTCAR", "role": "OUTCAR", "sha256": "6" * 64}
+                {"version": "6.4.99", "source_file": "calc/OUTCAR", "role": "OUTCAR", "sha256": "6" * 64}
             ],
         },
         {
@@ -558,6 +821,34 @@ def test_conditional_not_applicable_requires_bound_supported_outcar_version(
     )
     assert any(item["code"] == "version.branch" for item in result["unknowns"])
     assert any(item["code"] == "applicability.AEXX" for item in result["unknowns"])
+
+
+@pytest.mark.parametrize("version", ["6.4.0", "6.4.1", "6.4.2", "6.4.3"])
+def test_vasp_64_does_not_apply_650_noncollinear_abort_rule(version: str) -> None:
+    result = policy(
+        [
+            record(index, version=version, parameters={"ISPIN": 2, "LNONCOLLINEAR": True, "MAGMOM": [0, 0, 1]})
+            for index in (1, 2)
+        ],
+        "settings_audit",
+    )
+    assert not any(item["code"] == "spin.ISPIN_MAGMOM_noncollinear" for item in result["conflicts"])
+    assert sum(
+        item["code"] == "spin.ISPIN_MAGMOM_noncollinear" and item["status"] == "not_applicable"
+        for item in result["checks"]
+    ) == 2
+
+
+def test_energy_ranking_blocks_known_version_mismatch_among_unknown_inputs() -> None:
+    missing = record(2)
+    missing["version_evidence"]["status"] = "identity_unavailable"
+    result = policy(
+        [record(1, version="6.4.2"), missing, record(3, version="6.4.3")],
+        "energy_ranking",
+    )
+    assert result["comparability"] == "not_comparable"
+    assert [(item["code"], item["input_indices"]) for item in result["conflicts"]] == [("version.mismatch", [1, 3])]
+    assert {"code": "version.branch", "input_indices": [2], "reason": "version_identity_unavailable"} in result["unknowns"]
 
 
 @pytest.mark.parametrize("method", [3, 99, -1])
@@ -821,18 +1112,302 @@ def test_runtime_version_is_bound_to_outcar_and_energy_observations_keep_sources
     assert inspected["energy_evidence"]["vasprun_final_energy_eV"]["alignment"]["status"] == "separate_definition_not_compared"
 
 
+def test_outcar_scf_energy_records_align_by_complete_ionic_summary_steps(
+    config: Config, tmp_path: Path
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a", energy=-10.1)
+    energy_lines = (
+        "free energy TOTEN = -10.10000000 eV\n"
+        "energy without entropy = -10.10000000 eV\n"
+        "energy(sigma->0) = -10.10000000 eV\n"
+    )
+    outcar = (
+        " vasp.6.5.0\nNIONS = 2\n"
+        + "".join(
+            f"---------------- Iteration    1( {iteration:3d})  ----------------\n{energy_lines}"
+            for iteration in range(1, 14)
+        )
+        + "FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n"
+        + energy_lines
+        + "General timing and accounting informations for this job:\n"
+    )
+    (calculation / "OUTCAR").write_text(outcar, encoding="utf-8")
+    (calculation / "vasprun.xml").write_text(
+        Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+    evidence = inspected["energy_evidence"]["free_energy_TOTEN_eV"]
+    outcar_observation = next(
+        item for item in evidence["observations"] if item["role"] == "OUTCAR" and item["is_final_record"] is True
+    )
+
+    assert evidence["alignment"]["status"] == "aligned_agree"
+    assert outcar_observation["record_ordinal"] == 14
+    assert outcar_observation["record_count"] == 14
+    assert outcar_observation["ionic_step_index"] == 1
+    assert outcar_observation["is_final_record"] is True
+
+
+def _outcar_potential_headers(*, repeated: bool = True) -> str:
+    blocks = (
+        "POTCAR: PAW_PBE Si 05Jan2001\n"
+        " VRHFIN =Si: s2p2\n"
+        " TITEL = PAW_PBE Si 05Jan2001\n"
+        " ENMAX = 245.345; ENMIN = 180.0\n"
+        "POTCAR: PAW_PBE O 08Apr2002\n"
+        " VRHFIN =O: s2p4\n"
+        " TITEL = PAW_PBE O 08Apr2002\n"
+        " ENMAX = 400.0; ENMIN = 300.0\n"
+    )
+    return blocks * (2 if repeated else 1)
+
+
+def _outcar_potential_metadata_blocks() -> str:
+    return (
+        " VRHFIN =Si: s2p2\n"
+        " TITEL = PAW_PBE Si 05Jan2001\n"
+        " ENMAX = 245.345; ENMIN = 180.0\n"
+        " VRHFIN =O: s2p4\n"
+        " TITEL = PAW_PBE O 08Apr2002\n"
+        " ENMAX = 400.0; ENMIN = 300.0\n"
+    )
+
+
+def _write_two_species_poscar(path: Path) -> None:
+    poscar = """Si O
+1.0
+5.43 0 0
+0 5.43 0
+0 0 5.43
+Si O
+1 1
+Direct
+0 0 0
+0.25 0.25 0.25
+"""
+    path.write_text(poscar, encoding="utf-8")
+
+
+@pytest.mark.parametrize("repeated", [False, True], ids=["single-sequence", "exact-two-sequence-repeat"])
+def test_inspect_uses_complete_ordered_outcar_potential_headers_only_when_potcar_is_missing(
+    config: Config, tmp_path: Path, repeated: bool
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a")
+    _write_two_species_poscar(calculation / "POSCAR")
+    _write_two_species_poscar(calculation / "CONTCAR")
+    outcar_path = calculation / "OUTCAR"
+    outcar_text = outcar_path.read_text(encoding="utf-8").replace(
+        " vasp.6.5.0\n", " vasp.6.5.0\n" + _outcar_potential_headers(repeated=repeated), 1
+    )
+    outcar_path.write_text(outcar_text, encoding="utf-8")
+    (calculation / "POTCAR").unlink()
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+
+    metadata = inspected["potcar_metadata"]
+    assert metadata["status"] == "ok"
+    assert metadata["titel"] == ["PAW_PBE Si 05Jan2001", "PAW_PBE O 08Apr2002"]
+    assert metadata["enmax"] == [245.345, 400.0]
+    assert metadata["max_enmax"] == 400.0
+    assert metadata["evidence_kind"] == "outcar_potcar_headers_weak"
+    assert metadata["source_role"] == "OUTCAR"
+    assert metadata["source_file"] == "calc-a/OUTCAR"
+    assert metadata["sha256"] == hashlib.sha256(outcar_path.read_bytes()).hexdigest()
+
+
 @pytest.mark.parametrize(
-    ("oszicar_step", "expected_alignment"),
-    [(" 2 F= -10.00000000 E0= -10.00000000 d E = 0.0\n", "different_final_step"), (" 0 F= -10.00000000 E0= -10.00000000 d E = 0.0\n", "unresolved")],
+    ("headers", "expected"),
+    [
+        pytest.param(
+            "POTCAR: PAW_PBE Si 05Jan2001\nPOTCAR: PAW_PBE O 08Apr2002\n" + _outcar_potential_metadata_blocks(),
+            True,
+            id="ordered-prefixes-before-complete-blocks",
+        ),
+        pytest.param(
+            "POTCAR: PAW_PBE O 08Apr2002\nPOTCAR: PAW_PBE Si 05Jan2001\n"
+            + _outcar_potential_metadata_blocks(),
+            False,
+            id="prefix-order-mismatch",
+        ),
+        pytest.param(
+            "POTCAR: PAW_PBE Si 05Jan2001\nPOTCAR: PAW_PBE O 08Apr2002\n",
+            False,
+            id="prefixes-without-metadata-blocks",
+        ),
+    ],
+)
+def test_inspect_requires_complete_blocks_and_matching_ordered_potcar_prefixes(
+    config: Config, tmp_path: Path, headers: str, expected: bool
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a")
+    _write_two_species_poscar(calculation / "POSCAR")
+    _write_two_species_poscar(calculation / "CONTCAR")
+    outcar_path = calculation / "OUTCAR"
+    outcar_path.write_text(
+        outcar_path.read_text(encoding="utf-8").replace(" vasp.6.5.0\n", " vasp.6.5.0\n" + headers, 1),
+        encoding="utf-8",
+    )
+    (calculation / "POTCAR").unlink()
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+
+    if expected:
+        assert inspected["potcar_metadata"]["titel"] == ["PAW_PBE Si 05Jan2001", "PAW_PBE O 08Apr2002"]
+        assert inspected["potcar_metadata"]["evidence_kind"] == "outcar_potcar_headers_weak"
+    else:
+        assert inspected["potcar_metadata"] is None
+
+
+@pytest.mark.parametrize(
+    "header_change",
+    [
+        pytest.param(lambda text: text.replace("VRHFIN =O:", "VRHFIN =Si:", 1), id="element-order-mismatch"),
+        pytest.param(
+            lambda text: text.replace(" VRHFIN =O: s2p4\n", " VRHFIN =broken\n VRHFIN =O: s2p4\n", 1),
+            id="malformed-vrhfin-prefix",
+        ),
+        pytest.param(
+            lambda text: text.replace("TITEL = PAW_PBE O 08Apr2002", "TITEL = PAW_PBE Si 08Apr2002"),
+            id="title-mismatch",
+        ),
+        pytest.param(
+            lambda text: text.replace(
+                " TITEL = PAW_PBE O 08Apr2002\n", " TITEL =\n TITEL = PAW_PBE O 08Apr2002\n", 1
+            ),
+            id="malformed-title-prefix",
+        ),
+        pytest.param(lambda text: text.replace(" ENMAX = 400.0; ENMIN = 300.0\n", "", 1), id="missing-enmax"),
+        pytest.param(
+            lambda text: text.replace(
+                " ENMAX = 400.0; ENMIN = 300.0\n",
+                " ENMAX = NaN; ENMIN = 300.0\n ENMAX = 400.0; ENMIN = 300.0\n",
+                1,
+            ),
+            id="malformed-enmax-prefix",
+        ),
+        pytest.param(
+            lambda text: text.replace("TITEL = PAW_PBE O 08Apr2002", "TITEL = PAW_PBE O 09Apr2002", 1),
+            id="nonidentical-repeated-sequence",
+        ),
+    ],
+)
+def test_inspect_withholds_outcar_potential_fallback_for_incomplete_or_mismatched_headers(
+    config: Config, tmp_path: Path, header_change
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a")
+    _write_two_species_poscar(calculation / "POSCAR")
+    _write_two_species_poscar(calculation / "CONTCAR")
+    outcar_path = calculation / "OUTCAR"
+    outcar_text = outcar_path.read_text(encoding="utf-8").replace(
+        " vasp.6.5.0\n", " vasp.6.5.0\n" + header_change(_outcar_potential_headers()), 1
+    )
+    outcar_path.write_text(outcar_text, encoding="utf-8")
+    (calculation / "POTCAR").unlink()
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+
+    assert inspected["potcar_metadata"] is None
+
+
+def test_inspect_does_not_treat_nonfile_potcar_path_as_missing_for_outcar_fallback(
+    config: Config, tmp_path: Path
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a")
+    _write_two_species_poscar(calculation / "POSCAR")
+    _write_two_species_poscar(calculation / "CONTCAR")
+    outcar_path = calculation / "OUTCAR"
+    outcar_path.write_text(
+        outcar_path.read_text(encoding="utf-8").replace(
+            " vasp.6.5.0\n", " vasp.6.5.0\n" + _outcar_potential_headers(), 1
+        ),
+        encoding="utf-8",
+    )
+    (calculation / "POTCAR").unlink()
+    (calculation / "POTCAR").mkdir()
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+
+    assert inspected["potcar_metadata"] is None
+
+
+def test_inspect_does_not_use_outcar_fallback_when_potcar_resolution_is_blocked(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "synthetic"
+    root.mkdir()
+    calculation = write_calc(root, "calc-a")
+    _write_two_species_poscar(calculation / "POSCAR")
+    _write_two_species_poscar(calculation / "CONTCAR")
+    outcar_path = calculation / "OUTCAR"
+    outcar_path.write_text(
+        outcar_path.read_text(encoding="utf-8").replace(
+            " vasp.6.5.0\n", " vasp.6.5.0\n" + _outcar_potential_headers(), 1
+        ),
+        encoding="utf-8",
+    )
+    original = vasp_services.VaspService._calculation_file
+
+    def block_potcar(self, workspace_id, root_path, base, name, *, report_metadata_errors=False):
+        if name == "POTCAR":
+            raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "POTCAR access is blocked.")
+        return original(
+            self,
+            workspace_id,
+            root_path,
+            base,
+            name,
+            report_metadata_errors=report_metadata_errors,
+        )
+
+    monkeypatch.setattr(vasp_services.VaspService, "_calculation_file", block_potcar)
+
+    inspected = workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"
+    ).data
+
+    assert inspected["potcar_metadata"] is None
+
+
+@pytest.mark.parametrize(
+    ("oszicar_steps", "expected_alignment"),
+    [
+        (
+            " 1 F= -10.00000000 E0= -10.00000000 d E = 0.0\n"
+            " 2 F= -10.00000000 E0= -10.00000000 d E = 0.0\n",
+            "different_final_step",
+        ),
+        (" 0 F= -10.00000000 E0= -10.00000000 d E = 0.0\n", "unresolved"),
+    ],
 )
 def test_energy_source_step_mismatch_is_unknown_not_a_physical_conflict(
-    config: Config, tmp_path: Path, oszicar_step: str, expected_alignment: str
+    config: Config, tmp_path: Path, oszicar_steps: str, expected_alignment: str
 ) -> None:
     root = tmp_path / "synthetic"
     root.mkdir()
     first = write_calc(root, "calc-a")
     write_calc(root, "calc-b")
-    (first / "OSZICAR").write_text(oszicar_step, encoding="utf-8")
+    (first / "OSZICAR").write_text(oszicar_steps, encoding="utf-8")
     wb = workbench(config, root)
     evidence = wb.call(
         "vasp.inspect_calculation", workspace_id="project", calculation_path="calc-a"

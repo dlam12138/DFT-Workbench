@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..core.config import Config
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.security import canonical_path, is_within
 
@@ -16,6 +17,7 @@ COMPUTE_DIR = "compute_jobs"
 PLANS_DIR = "plans"
 STAGING_DIR = "staging"
 RESULTS_DIR = "results"
+SCAN_REPORTS_DIR = "scan_reports"
 
 
 def is_link_like(path: Path) -> bool:
@@ -87,3 +89,17 @@ def plan_relative_path(run_id: str, name: str) -> str:
 def result_relative_path(run_id: str, name: str | None = None) -> str:
     base = f"{COMPUTE_DIR}/{RESULTS_DIR}/{run_id}"
     return f"{base}/{name}" if name else base
+
+
+def scan_report_relative_path(name: str) -> str:
+    return f"{COMPUTE_DIR}/{SCAN_REPORTS_DIR}/{name}"
+
+
+def require_allowed_result(config: Config, run_id: str) -> None:
+    security = config.security
+    source = security.output_root / result_relative_path(run_id)
+    if security.allowed_roots and not any(is_within(root, source) for root in security.allowed_roots):
+        raise WorkbenchError(
+            ErrorCode.PATH_OUTSIDE_WORKSPACE, "The published result is outside allowed roots.",
+            details={"run_id": run_id},
+        )

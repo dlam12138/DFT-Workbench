@@ -292,12 +292,12 @@ def scan_procar(
             raise invalid("unsupported_layout", "PROCAR phase/SOC or noncollinear layouts are unsupported.")
         dim_line = reader.require_line()
         reader.count_numbers(count_numeric_tokens(dim_line[2]))
-        match = _DIMS.fullmatch(dim_line[2])
-        if match is None:
+        dimensions = _DIMS.fullmatch(dim_line[2])
+        if dimensions is None:
             raise invalid("shape_mismatch", "PROCAR dimension header is malformed.")
-        nkpts = positive_integer(match.group(1), MAX_KPOINTS)
-        nbands = positive_integer(match.group(2), MAX_BANDS)
-        nions = positive_integer(match.group(3), MAX_IONS)
+        nkpts = positive_integer(dimensions.group(1), MAX_KPOINTS)
+        nbands = positive_integer(dimensions.group(2), MAX_BANDS)
+        nions = positive_integer(dimensions.group(3), MAX_IONS)
         min_rows_per_band = 2 if view_site_index is not None else nions + 1
         if index_only:
             if nkpts * nbands > MAX_RECORDS or ispin == 2 and nkpts * nbands * 2 > MAX_RECORDS:
@@ -325,8 +325,16 @@ def scan_procar(
             if _unsupported_projection_text(text):
                 raise invalid("unsupported_layout", "PROCAR contains a phase/SOC or noncollinear section.")
             spin_match = _SPIN.fullmatch(text)
-            if spin_match is not None:
-                spin_number = positive_integer(spin_match.group(1), 2)
+            repeated_dimensions = _DIMS.fullmatch(text)
+            if spin_match is not None or repeated_dimensions is not None:
+                # Collinear VASP PROCAR can repeat the dimension header before the second spin sequence.
+                if repeated_dimensions is not None:
+                    if explicit_spin or repeated_dimensions.groups() != dimensions.groups():
+                        raise invalid("shape_mismatch", "PROCAR repeats an inconsistent dimension header.")
+                    reader.count_numbers(count_numeric_tokens(text))
+                    spin_number = 2
+                else:
+                    spin_number = positive_integer(spin_match.group(1), 2)
                 if spin_number == 1 and current_k == 0 and completed_spins == 0 and not explicit_spin:
                     explicit_spin = True
                     spin = 1

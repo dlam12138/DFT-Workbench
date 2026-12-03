@@ -22,6 +22,7 @@ _OPERATION_FAILURES = frozenset({
     ('CALCULATION_INVALID', 'electronic_pseudopotential_incompatible'),
     ('CALCULATION_INVALID', 'electronic_spin_incompatible'),
     ('CALCULATION_INVALID', 'electronic_structure_incompatible'),
+    ('CALCULATION_INVALID', 'electronic_vasp_version_incompatible'),
     ('CALCULATION_INVALID', 'font_not_allowed'),
     ('CALCULATION_INVALID', 'hdf5_data_limit'),
     ('CALCULATION_INVALID', 'hdf5_external_storage_denied'),

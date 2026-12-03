@@ -13,7 +13,7 @@
 ## 独有约束与风险
 
 - Runtime 非 Python 资源采用显式 allowlist，当前清单见 [DELIVERY](../../DELIVERY.md)。新增插件运行文档时逐项登记对应资源。开发指令放在 `docs/agents/`，避免把它们纳入运行包白名单。
-- 当前六个内置插件各显式分发 `plugin.toml`、`tools.toml`、`agent.md`；连同 `core/tools.toml` 共 19 个非 Python runtime 资源。新增 `electronic_structure` 不改变 starter 的八项资源和仅启用 knowledge 的行为。
+- 当前七个内置插件各显式分发 `plugin.toml`、`tools.toml`、`agent.md`。连同 `core/tools.toml` 共 22 个非 Python runtime 资源。starter 仍从原八项资源启用 knowledge。
 - wheel 只含运行资源，sdist 含 docs/skills 等维护材料；未显式列入 sdist 的根文件不会自动分发。新文档的关键规则放已纳入的 docs；checkout-only `CLAUDE.md` 只是兼容指针。
 - 构建输入/锁/固定 epoch 与制品 identity 分开；文档是 sdist 输入。不能把旧候选 hash 或旧 wheel 验收用于含新文档/六操作的制品。
 - build/smoke 用独立 venv/cwd、无 system-site-packages/PYTHONPATH/用户凭证；输出必须新/空，禁止重用非空历史 release 目录。

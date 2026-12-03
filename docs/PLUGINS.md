@@ -118,6 +118,10 @@ dftw plugins enable vasp
 
 这是可选 analysis 插件，硬依赖仅为 `vasp`。它提供只读 `dos`、`bands`、`band_gap`、`d_band_center`，只通过 `PluginContext.call("vasp.…")` 消费 VASP 的有界公共页和上下文；不 import VASP 私有模块，也不读写文件或访问网络。它不要求 `data_export` 启用。选择器、参考态、line-mode、占据判据和积分定义见 [ADR 0015](adr/0015-electronic-structure-phase3.md) 与 [API](API.md)。
 
+### 5.3 内置 `convergence`
+
+`convergence.analyze` 是依赖 `vasp` 的可选只读分析工具。它通过 `PluginContext.call` 取得一次公开比较的采样、收敛和来源证据，再计算每原子能量及采样范围内的阈值判定。入口与结果见 [API](API.md#跨目录收敛分析) 和 [DATA_SCHEMA](DATA_SCHEMA.md#54-跨目录收敛分析)。
+
 ## 6. `agent.md`
 
 小写 `agent.md` 是显式打包的插件能力/使用说明；加载插件不代表 Coding Agent 自动读了它。开发任务由[根 AGENTS](../AGENTS.md) 的路径表显式要求读取 `docs/agents/` 模块指南，再由指南引用本文件及 agent.md。不要直接向源码插件目录新增开发 Markdown：当前资源白名单会拒绝它，见 [ADR 0011](adr/0011-agent-native-documentation.md)。

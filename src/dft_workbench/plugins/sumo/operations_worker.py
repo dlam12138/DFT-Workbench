@@ -592,25 +592,51 @@ def _ionic_convergence(parameters):
     return "not_applicable" if type(nsw) in (int, float) and nsw == 0 else "unknown"
 
 
+def _vasp_xml_observations(filename):
+    """Read the top-level generator version and final electronic step count."""
+    last_steps = 0
+    version = None
+    unresolved = False
+    opener = gzip.open if str(filename).endswith(".gz") else open
+    with opener(filename, "rb") as stream:
+        events = ET.iterparse(stream, events=("start", "end"))
+        _, root = next(events)
+        depth = 1
+        for event, node in events:
+            if event == "start":
+                depth += 1
+                continue
+            if depth == 2:
+                if node.tag == "calculation":
+                    last_steps = len(node.findall("scstep"))
+                elif root.tag == "modeling" and node.tag == "generator":
+                    for entry in node.findall("i[@name='version']"):
+                        token = (entry.text or "").strip(" \t\r\n")
+                        if len(entry) or len(token) > 64 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", token):
+                            unresolved = True
+                        elif version is None:
+                            version = token
+                        elif version != token:
+                            unresolved = True
+                node.clear()
+            depth -= 1
+    return last_steps, None if unresolved else version
+
+
 def _vasp_record(filename, *, band=False, parse_projected=False):
     from pymatgen.io.vasp.outputs import BSVasprun, Vasprun
     if band:
         parsed = BSVasprun(filename, parse_projected_eigen=parse_projected, parse_potcar_file=False)
     else:
         parsed = Vasprun(filename, parse_dos=False, parse_eigen=False, parse_potcar_file=False)
-    last_steps = 0
-    opener = gzip.open if str(filename).endswith(".gz") else open
-    with opener(filename, "rb") as stream:
-        for _, node in ET.iterparse(stream, events=("end",)):
-            if node.tag == "calculation":
-                last_steps = len(node.findall("scstep"))
-                node.clear()
+    last_steps, version = _vasp_xml_observations(filename)
     limit = parsed.parameters.get("NELM")
     state = "unknown" if not last_steps or limit is None else "converged" if last_steps < int(limit) else "not_converged"
     if state == "not_converged":
         raise OperationFailure("CALCULATION_INVALID", "electronic_not_converged")
     record = {"structure": parsed.final_structure, "parameters": parsed.parameters,
               "potcar_symbols": parsed.potcar_symbols, "efermi": parsed.efermi,
+              "vasp_version": version,
               "convergence": {"electronic": state, "last_electronic_steps": last_steps or None,
                               "ionic": _ionic_convergence(parsed.parameters)}}
     return parsed, record
@@ -638,6 +664,12 @@ def _compatible_records(records, *, roles):
     for left_index in range(len(records)):
         for right_index in range(left_index + 1, len(records)):
             left_record, right_record = records[left_index], records[right_index]
+            if "vasp_version" in left_record and "vasp_version" in right_record:
+                left_version, right_version = left_record["vasp_version"], right_record["vasp_version"]
+                if left_version is None or right_version is None:
+                    unknown.add("vasp_version")
+                elif left_version != right_version:
+                    raise OperationFailure("CALCULATION_INVALID", "electronic_vasp_version_incompatible")
             left, right = left_record.get("structure"), right_record.get("structure")
             if left is None or right is None:
                 unknown.add("structure")

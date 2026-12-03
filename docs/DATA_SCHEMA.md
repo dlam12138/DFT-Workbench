@@ -79,6 +79,10 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 
 `vasp.read_electronic_context` 提供 summary、POSCAR `sites` 和 line-mode KPOINTS `kpath`。summary 将 INCAR 请求、XML/OUTCAR 报告、版本证据、晶格、费米能观察和电子/离子/完成三轴状态分开保留；费米观察的 `resolution_eV` 记录原始数字的末位分辨率，供跨来源一致性核对。执行参数同时合并 XML 与 OUTCAR 报告；`parameters.evidence.source_agreement` 报告请求值与执行值的差异，`execution_parameter_conflicts` 列出 XML/OUTCAR 执行证据间的冲突。电子收敛采用 OUTCAR 最后一次 EDIFF/NELM 事件，并在 OUTCAR/XML 状态冲突时报告 `unknown` 与 `convergence.evidence_conflicts`。不使用 DOSCAR 费米能替换 XML/OUTCAR 的计算上下文观测。位点记录保留 1 起的 POSCAR 顺序和分数坐标，kpath 保留分段端点、标签、坐标制和每段点数。
 
+电子上下文的 `version_evidence.reported_versions` 记录 OUTCAR run header 与 XML 顶层 `modeling/generator` 中完整的数字版本号。不同版本返回 `conflicting`。出现无法识别的值且没有已知版本冲突时返回 `unresolved`。`outcar_unrecognized_count` 与 `xml_unrecognized_count` 记录无法识别的值的个数。`observed_supported` 表示得到 `6.4.0` 至 `6.4.3` 或 `6.5.0` 之一，真实数据验收范围由 [P0_STATUS](P0_STATUS.md) 记录。
+
+`total_magnetization_muB_per_cell` 优先使用 OUTCAR 末次显式总磁矩，其次使用末次 `number of electron … magnetization` 的行末标量。缺标量证据时为 null。`kpath` 保留坐标后的端点标签，支持直接标签和 `!`、`#` 分隔形式。共线双自旋 PROCAR 可以在第二个完整序列前重复相同维度头，序列完整性和位点、k 点与能带索引检查仍适用。
+
 DOSCAR、EIGENVAL、PROCAR 数值读取会在固定白名单内分别读取 INCAR 请求和存在的 OUTCAR/vasprun.xml 执行证据；INCAR 的 ISPIN 请求值不能替代执行报告。所有 `total/site/states/weights` 数值行视图均要求 OUTCAR 或 vasprun.xml 实际报告 ISPIN=1/2；数据布局须与执行 ISPIN 一致，单通道对应 ISPIN=1，双通道对应 ISPIN=2。缺少执行 ISPIN（包括仅有 INCAR、执行文件没有 ISPIN、或仅有 EIGENVAL 文件头）时数值视图返回 `CALCULATION_INVALID/unsupported_layout`，不得返回 `spin=sum`。summary 仍可用，并以 `spin_evidence` 分开报告 `incar_requested_ispin`、`execution_ispin`、`execution_ispin_sources`、`file_ispin_observed` 和 `file_evidence`；缺少执行值为 null，来源为空列表。EIGENVAL 首行第 4 字段 ISPIN 必须与执行值和能带列一致。SOC、非共线或 hybrid 标志只要在 INCAR/OUTCAR/XML 任一来源出现即拒绝；请求与执行 ISPIN 冲突、执行来源相互冲突或执行值与文件布局冲突时也拒绝。每个实际读取的证据文件均列入 `source_files` 并绑定 `dataset_id`。
 
 | 命令/视图 | 行字段 | 口径 |
@@ -92,7 +96,7 @@ DOSCAR、EIGENVAL、PROCAR 数值读取会在固定白名单内分别读取 INCA
 
 ### R1 比较证据
 
-Comparison version evidence is parsed from OUTCAR only and carries the source role, guarded relative path and SHA256. A version candidate must start a physical line with optional ASCII space/tab and the `vasp.` run-header marker; `vasp.` references in prose, URLs, copyright text or compatibility notes are not version evidence. The parser accepts only the whole bounded numeric token immediately after that header; exact `6.5.0` alone enters reviewed conditional rules. Extra numeric components remain complete unsupported tokens. Multiple run headers are retained, so distinct versions conflict. Attached suffixes, malformed or overlong header tokens are represented by a fixed unrecognized-marker count, never raw marker text; if an unrecognized header coexists with `6.5.0`, applicability remains unknown. `version_evidence` reports `marker_count` and `unrecognized_marker_count` alongside safe `reported_versions` and observations. Conditional activity is per calculation, and known-active record pairs are still compared when another row has an unknown parent. The public tool keeps its existing three parameters and does not accept execution-bound potential identity.
+Comparison version evidence comes from OUTCAR and carries the source role, guarded relative path and SHA256. After optional ASCII space or tab, the physical line must begin with the `vasp.` run-header marker followed by a complete bounded numeric token. The reviewed set is `6.4.0`, `6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Extra numeric components remain part of the unsupported token. Distinct versions within one OUTCAR conflict. Attached suffixes and other malformed or overlong tokens are counted in `unrecognized_marker_count`. An unrecognized header keeps applicability unknown. `version_evidence` also retains the safe `reported_versions`, version observations and `marker_count`. The policy records a blocking `version.mismatch` with the relevant `input_indices` for each pair with different source-bound versions. Missing or unresolved versions retain `version.branch` unknown evidence. Conditional activity is assessed per calculation, including when another row has an unknown parent. Execution-bound potential identity is unavailable through the public tool.
 
 
 `vasp.compare_calculations` 保留 `calculations` 的兼容字段，并添加
@@ -102,12 +106,29 @@ Comparison version evidence is parsed from OUTCAR only and carries the source ro
 
 `parameter_evidence.<tag>` 分开记录 `incar_request` 与 `xml_reported`，其中包含是否可用、值、受守卫的相对文件路径/角色/SHA256、证据类型、单位、读取状态和 policy version。`comparison_value` 在 XML 值存在时优先选择 XML，否则选择 INCAR；`source_agreement` 独立报告 `agree`、`conflict`、`single_source` 或 `unknown`，因此来源优先级不会掩盖冲突。`energy_evidence` retains the selected source and additionally stores every finite observation from OUTCAR, OSZICAR and vasprun.xml with source identity and step/count alignment. 文件哈希用于来源追溯，不能证明 POTCAR 执行身份；POTCAR 仍仅读取 TITEL/ENMAX 元数据。
 
-比较容差是字段比较规则，不是 VASP 精度目标：数值参数、k 点与权重使用各字段声明单位下 1e-8 绝对容差且零相对容差；固定晶格矩阵元素使用 1e-4 Å；周期分数坐标差使用 1e-4。每一对已知值都会比较，未知不作为相等。电子态 `not_converged` 对所有科学用途都是阻断项。Energy ranking 的公开 R1 结果因缺少 execution-bound potential identity 保持 `unknown` / `NOT_YET_TRUSTED`；有已知阻断项时为 `not_comparable`。ENCUT 与固定分数坐标均匀缩放扫描只有在其余必要证据完备、弱 POTCAR 元数据一致时才可为条件性 `partially_comparable`。
+`present` 表示解析后的来源是否含该字段，`available` 表示是否取得可用值。
+只有 `read_status=parsed` 且具备来源路径和哈希时，缺项才可用于判断参数未出现。
+比较保留 `PREC` 在两侧的原值，并按相同精度处理 `Accurate` 与 `Accura`。
+`potcar_metadata.evidence_kind=outcar_potcar_headers_weak` 标识 POTCAR 缺失时采用的 OUTCAR 势头，
+同时返回其 `source_role`、`source_file` 和 `sha256`。该证据只支撑弱势元数据比较。
+
+数值参数、k 点与权重使用各字段声明单位下 1e-8 绝对容差且零相对容差。固定晶格矩阵元素使用 1e-4 Å，周期分数坐标差使用 1e-4。每一对已知值都会比较，未知不作为相等。电子态 `not_converged` 对所有科学用途都是阻断项。Energy ranking 的公开 R1 结果因缺少 execution-bound potential identity 保持 `unknown` / `NOT_YET_TRUSTED`，有已知阻断项时为 `not_comparable`。ENCUT、无偏移规则 Γ 网格及固定分数坐标均匀缩放扫描在其余必要证据完备、POTCAR 元数据一致时可得到 `partially_comparable`，表明有条件可用。
 
 
 Applicability boundaries: LDAU methods 1/2/4 only are reviewed with the original ordered `LDAUL`/`LDAUU`/`LDAUJ` arrays and an ordered mapping from contiguous structure species groups to fully parsed TITEL element labels. Reversed, missing, duplicate same-element, ambiguous or unparseable mappings remain unknown. Each child array is validated and compared independently; an invalid sibling does not suppress conflicts among other valid records. Method 3 (linear response) and other/invalid values are policy unknown, with arrays retained and no U-J reduction. `ISPIN` is compared only in proven collinear pairs; noncollinear source evidence remains visible and its reviewed ISPIN=2/MAGMOM/LNONCOLLINEAR legality check is separate. `SIGMA` is not applicable only for version-bound `ISMEAR=-4/-5`; unreviewed ISMEAR modes remain unknown. Only exact `ICHARG` integers 0/1/2 are treated as supported self-consistent modes; 10/11/12 are fixed-charge blockers for scientific energy purposes (descriptive in `settings_audit`) and others are unknown.
 
 Energy observations are compared only for the same quantity and demonstrably aligned final records. A difference above 1e-5 eV (zero relative tolerance) is an engineering consistency limitation for rounded text sources, not a physical or convergence threshold; different definitions or steps are never called physical conflicts. `vasprun_final_energy_eV` is separate and never substitutes for a selected quantity. ENCUT scan points use the policy `comparison_value` and expose source agreement; failed rows have no fabricated value. If an independent unknown accompanies a blocker, the comparison is `not_comparable` and the envelope is `partial`.
+
+`energy_evidence.<quantity>.alignment.selected_record_matches_final` 独立记录选值是否有同来源末步记录支撑。已核对相符为 true，未能将已选值绑定到末步为 false，缺少选值时为 null。末步损坏且仍有其他有效记录的来源记为 `invalid_final_record`，仅有无效观测时保留 `nonfinite_only`。已核对的来源差异保留 `contradictory`，即使选值缺乏末步支撑。
+
+OUTCAR 依迭代行、能量汇总标题及重新开始的能量标签顺序识别区段。区段可辨认时，`is_final_record=true` 要求该能量定义在最后区段内有观测。早期观测保留原有记录序号和值。最后区段缺少该定义时，基于早期观测的选值缺乏末步支撑。
+
+可核实的物理步与标签计数分别记录。能量观测保留 `record_ordinal` 和 `record_count`，
+另含 `ionic_step_index`、`ionic_step_count` 和 `ionic_step_sequence_complete`。
+来源对齐检查同时保留各侧标签数和离子步数，物理步的末步序号及完整序列用于判定能量是否可对齐。
+
+当前比较策略为 `vasp-comparison-r1.7`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
+网格保留从 `KPOINTS` 核验的偏移。偏移无法核验时，`kpts_shift` 为 null，固定采样签名为未知。
 
 ### 能量定义
 
@@ -154,6 +175,43 @@ bands 只接收可映射到 EIGENVAL 顺序的 reciprocal line-mode KPOINTS，�
 V2 `analysis` 元数据绑定分析/原生布局版本、dataset_id、工作区/计算、能量零点、选择和归一化、spin/orbital/groups/segments、方法和容差、状态/原因、源角色和行覆盖。`validate` 独立重建期望行键与映射，并校验可从表格确定的关系（含能量平移、有限中心的 M₁/M₀ 与窗界）；不读取/重算原始 VASP 数值。原科学 `status=partial` 可与持久化 `verified=true` 共存。
 
 电子数据最多 50,000 行；单个数据文件 ≤`min(16 MiB, security.max_file_size_bytes)`，manifest ≤`min(192 KiB, security.max_file_size_bytes)`。validate 只打开 manifest 一次，在该句柄上 fstat 普通文件与全局大小，再分块读入有界字节缓冲；读取期间增长越过全局限额立即返回 `FILE_TOO_LARGE`。超 192 KiB 时，对同一缓冲进行有界流式扫描、拒绝任意层级重复键并按顶层 `dataset_kind` 分类，不依赖字段顺序；`json.loads` 也只解析这份缓冲。解析前后复核路径所指文件身份与快照一致。超限电子清单在完整 JSON 解析前拒绝；合法的大型旧 P0/V1/V2 清单继续按模型验证。元数据最多 64 组、256 段和 32 个固定角色来源。读取、接收分页、序列化与 validate 都受这些预算约束。`data_export.validate` 仍兼容旧 P0/V1 和原有 V2 kind；新电子 V2 kind 由严格独立分支验证。
+
+## 5.4 跨目录收敛分析
+
+`convergence.analyze` 基于一次 `vasp.compare_calculations` 汇总同一工作区的 2–20 个计算。
+`coverage` 记录请求、已读和失败数、覆盖范围及是否全部读到；`comparability`、`evidence_grade`
+和 `policy_version` 来自比较工具。`unknowns` 与 `conflicts` 按原因汇总涉及的输入位置和次数。
+任何目录读取失败时，已读行仍可供检查，整组保持未判定。
+
+`scan_points` 按请求顺序返回，`requested_index` 从 1 开始。`scan_value` 是 ENCUT（eV）、
+无偏移 Γ 网格的三轴细分数，或均匀缩放晶胞的体积（Å³）。`scan_source` 和
+`energy_source` 保留已知的角色、工作区相对路径和 SHA-256。`energy_eV` 与
+`energy_per_atom_eV` 使用同一显式能量定义。缺测、末步损坏或选值与末步未能绑定时，两项能量及差值为 null。`convergence` 保留电子、
+离子和完成三轴，`energy_alignment` 记录同一能量定义的末步来源对齐状态。
+
+评估跨点差值要求请求组完整可读、用途比较为有条件可用、各点原子数相同且为正，并有
+静态收敛证据以及可追溯的扫描轴和末步能量。条件满足且扫描轴可排序时，`delta_meV_per_atom`
+表示该点减参考点的每原子能量差。
+
+- ENCUT 与 k-mesh 以最大截断能或最密网格为参考。网格须在各轴上依次不减且互异；
+  重复轴或交叉加密保留未判定。两点可回报差值。至少三个点时，从最低精度到最高精度筛选
+  连续至末点的尾段，采用首个至少三点且能量跨度不超过阈值的尾段。
+- 晶格扫描以最低能量采样点为参考。容差内若有多个点，返回 `sampled_minimum_not_unique`。
+  唯一最低点两侧均有更高能量的相邻体积时，返回 `sampled_minimum_bracketed`；
+  边界最低点返回 `sampled_minimum_unbracketed`。结论限于所给样本。
+
+可选布尔参数 `fit_lattice` 默认 false，且只用于晶格扫描。启用时结果增加
+`lattice_fit`：仅在原有比较证据门槛通过、唯一采样最低点两侧各至少有两个体积样本时，
+对包含最低点的五个相邻样本作局部二次最小二乘拟合。正曲率、顶点位于最低点相邻采样体积
+之间、且五点最大绝对能量残差不超过请求的 `energy_tolerance_mev_per_atom`，结果状态才为
+`accepted`。残差判定使用输入数值的精确有理数表示，返回时再转换为浮点数。返回拟合体积
+（Å³/cell）、相对于最低采样体积的均匀线性比例、样本请求序号和残差。证据或拟合条件不足时
+状态为 `not_assessed` 并给出固定原因。拟合只描述有限提交范围，
+不代表 EOS 拟合或全局物理平衡；对 ENCUT/k-mesh 启用该参数返回 `ARGUMENT_INVALID`。
+
+`assessment` 给出结论、原因、排序后的输入位置、参考和候选位置，以及参与评估的
+样本数与能量跨度。阈值在输入中为 `energy_tolerance_mev_per_atom`，返回字段为
+`energy_tolerance_meV_per_atom`。即使采样阈值满足，结论也只适用于当前能量定义与有限样本。
 
 ## 6. DatasetManifest
 
@@ -392,7 +450,7 @@ security.output_root/knowledge/
 | `KNOWLEDGE_OCR_FAILED` | OCR worker 返回不可用结果（逐页失败会降级为警告） | `error` |
 
 无命中是 `ok + hits=[]`，不是解析失败；只有 `target_version` 下存在 unknown 证据时
-search 返回 `partial`，并明确提示“这不是 6.5 的确认表述”。
+search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍待确认。
 
 2026-11-14 文档核对：unavailable/tombstoned 在 `errors[].details.status`，不替代顶层 envelope status。错误到 invalid/error 的唯一映射是 `core/errors.py::INVALID_ERROR_CODES`；此处修正原文，不改变代码/API。完整调用入口和错误语义见 [API](API.md)。
 
@@ -402,7 +460,83 @@ search 返回 `partial`，并明确提示“这不是 6.5 的确认表述”。
 
 `run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
 
-提交回执包含 Slurm 作业号和可选集群标识。刷新状态时使用已保存的回执，以调度器观测、退出码与观测时间表示作业进度。回执缺失或观测不确定时保留待核实状态。终态作业清单的 `files` 记录取回文件的名字、字节数和 SHA-256，`missing_files` 记录已确认缺失的文件，`unfetched_files` 记录额度耗尽后尚未检查的文件。这三个列表合起来覆盖该计划请求的文件，每个文件恰好出现一次。科学收敛使用 VASP 的 `electronic`、`ionic` 和 `completed` 证据。[作业工作流](COMPUTE_JOBS.md)
+提交回执包含 Slurm 作业号和可选集群标识。刷新状态时使用已保存的回执，以调度器观测、退出码与观测时间表示作业进度。回执缺失或观测不确定时保留待核实状态。
+
+本机 `dftw --json compute sync RUN_ID` 在本次查询匹配唯一一条 `PENDING` 队列记录时附带 `queue`。该对象随本次响应返回，账本保存作业状态、退出码和观测时间。
+
+| `queue` 字段 | 含义 |
+|---|---|
+| `reason` | 允许返回的 Slurm 原因码。调度端缺失或未识别时为 `null` |
+| `submitted_at`、`eligible_at`、`estimated_start_at` | Slurm 报告的提交、可调度及预计开跑时间，采用带 UTC 偏移的 ISO 8601 字符串。缺失或无效时为 `null` |
+| `wait_seconds`、`eligible_wait_seconds` | 从对应提交或可调度时间到响应的 `observed_at` 的完整秒数。起算时间缺失或晚于该次观测时为 `null` |
+
+本机 `dftw --json compute watch RUN_ID` 正常结束时返回以下字段。
+
+| 字段 | 含义 |
+|---|---|
+| `outcome` | `terminal` 表示已确认终态，`timeout` 表示跟踪窗口结束 |
+| `observation` | 最后一条 `compute sync` 摘要，含可用的排队字段。已确认终态的作业可复用账本中的观测 |
+| `reminders` | 当前跟踪窗口内产生的提醒数组。每项含 `action`（`check_queue` 或 `review_queue`）、`observed_at` 和 `eligible_wait_seconds` |
+| `result` | 显式指定 `--fetch` 并确认终态后的 `compute fetch` 摘要。其他情况为 `null` |
+
+传入 2–20 个不同的 `RUN_ID` 时，`watch` 返回 `outcome` 和按参数排序的 `runs` 数组。每项包含上述四个跟踪字段，另有 `run_id` 和 `error`。跟踪或取回失败时，该项的 `outcome` 为 `error`，`error` 包含稳定的 CLI 错误 `code`、`message` 和可选 `details`。没有跟踪错误时，`error` 为 `null`。窗口内始终未取得观测时，`observation` 为 `null`。
+
+最外层的 `outcome` 优先返回 `error`，其次为 `timeout`，全部作业确认终态且请求的取回完成时为 `terminal`。Slurm 作业执行失败也可确认终态和取回诊断，其调度状态记录在 `observation` 内。单作业跟踪错误沿用标准 CLI 错误对象。
+
+终态作业清单的 `files` 记录取回文件的名字、字节数和 SHA-256，`missing_files` 记录已确认缺失的文件，`unfetched_files` 记录额度耗尽后尚未检查的文件。这三个列表合起来覆盖该计划请求的文件，每个文件恰好出现一次。科学收敛使用 VASP 的 `electronic`、`ionic` 和 `completed` 证据。[作业工作流](COMPUTE_JOBS.md)
+
+`compute analyze-scan` 完成归档核验后返回 `convergence.analyze` 的标准信封。每个 `scan_points[].calculation_path` 是原始 `run_id`，来源路径相对于临时工作区。核验任一归档失败时，整组使用标准 CLI 错误对象，并在 `error.details.run_id` 指出该归档。通过核验的缺件归档保留其科学证据缺口。调度终态与科学结果各自判断。
+
+`compute analyze-scan --watch` 在进入跟踪后，正常返回下列 JSON 对象。
+
+| 字段 | 含义 |
+|---|---|
+| `watch` | 与批量 `watch --fetch` 相同的摘要，`runs` 按请求顺序保存观测、提醒、取回和逐作业错误 |
+| `analysis` | 整组均以 `COMPLETED / 0:0` 结束并通过归档核验后，返回 `convergence.analyze` 标准信封。跟踪未完成、归档核验失败或报告保存失败时为 `null` |
+| `error` | 跟踪结束后的调度终态、归档、暂存或报告错误，采用标准 CLI 错误字段，已定位的作业见 `details.run_id`。跟踪超时或逐作业跟踪错误见 `watch`，此字段为 `null` |
+
+进入跟踪前的校验错误使用标准 CLI 错误对象。分析状态为 `ok`、`partial` 或 `unknown` 时 CLI 退出 0。分析缺失或返回失败信封时 CLI 退出 2。
+
+### 扫描报告（schema 1.0）
+
+`compute analyze-scan --report NAME` 保存三个 UTF-8 文件，成功时保留相同的 stdout JSON 结构。目录已存在时返回 `OUTPUT_EXISTS`，无效目录名返回 `PATH_INVALID`，遇到链接返回 `PATH_SYMLINK_DENIED`，写入或回读失败返回 `CONFIG_WRITE_FAILED`。保存错误退出 2，跟踪之后的保存错误保留 `watch` 摘要并将 `analysis` 置为 `null`。
+
+- `points.csv` 每个请求作业一行。ENCUT 和晶格体积用 `scan_value`，规则 k 网格用 `kmesh_x`、`kmesh_y`、`kmesh_z`，单位取自 `scan_unit`。能量字段使用同一 `energy_quantity`，`delta_meV_per_atom` 及 `electronic`、`ionic`、`completed` 三轴直接来自分析。缺值留空。
+- `analysis.json` 保存完整 `convergence.analyze` 信封。分析状态、原因、证据等级和拟合字段见[跨目录收敛分析](#54-跨目录收敛分析)。
+- `manifest.json` 包含 `schema_version`、`created_at`、`analysis_status`、`request`、`runs` 和 `files`。`request` 记录扫描类型、能量定义、阈值和拟合选项。`runs` 按请求顺序记录 `run_id`、`profile_id` 及作业号、集群、终态、退出码、计划和配置摘要。每项的 `manifest_relative_path` 相对于输出根，`files` 列出实际暂存的基础文件名、字节数和 SHA-256。顶层 `files` 记录 CSV 和分析 JSON 的文件名、字节数和 SHA-256。
+
+`dftw --json compute list-scan-reports [--after NAME]` 列表成功时退出 0，并返回下列字段。
+
+| 字段 | 含义 |
+|---|---|
+| `ok` | 列表成功时为 `true`，即使本页存在逐项问题 |
+| `verification` | 固定为 `not_checked`。列表阶段只检查固定文件节点和清单结构 |
+| `reports` | 每项包含 `name`、带偏移的 ISO 8601 `created_at`、`scan_type`、原 `analysis_status` 和 `run_count` |
+| `issues` | 每项只含报告名 `name` 和错误码 `code` |
+| `next_after` | 有后续候选时为本页最后一个候选的名称，结束时为 `null` |
+
+候选是符合报告名规则的直接子目录和链接，按名称的 ASCII 升序处理。每页最多处理 `min(100, security.max_scan_results)` 个候选。报告有问题或一个固定成员也没有的目录都占页容量。`--after` 取名称严格大于游标的候选，游标对应的目录可以已不存在。集合缺失时返回空列表和空游标。
+
+逐项问题沿用 `PATH_SYMLINK_DENIED`、`PATH_NOT_FILE`、`FILE_UNREADABLE`、`FILE_TOO_LARGE` 和 `COMPUTE_RESULT_INVALID`。已枚举的候选目录在成员检查时消失，按该名称返回 `FILE_UNREADABLE`。游标无效、集合路径或枚举失败时返回标准 CLI 错误对象并退出 2。直接子项超过 10,000 个时，全局返回 `COMPUTE_RESULT_INVALID`，其 `error.details` 为 `{"reason":"directory_entry_limit","limit":10000}`。[查找扫描报告](COMPUTE_JOBS.md#查找扫描报告)
+
+`dftw --json compute verify-scan-report NAME` 校验通过后退出 0，返回以下字段。
+
+| 字段 | 含义 |
+|---|---|
+| `ok` | 校验成功时为 `true` |
+| `report_path` | 报告目录相对于输出根的路径 |
+| `schema_version` | 报告格式版本 `1.0` |
+| `analysis_status` | 保存时的 `ok`、`partial` 或 `unknown` |
+| `run_count` | 清单记录的请求作业数，范围 2–20 |
+| `input_archives` | 默认 `not_checked`，表示本次只校验报告文件。加 `--verify-inputs` 并核对全部作业后为 `verified` |
+
+报告中的明确评估结论需要完整的作业覆盖和逐点来源，排序须与保存的扫描轴吻合。`lattice_fit.status=accepted` 时，还须有 `sampled_minimum_bracketed` 结论、以参考点为中心的五个相邻采样引用、正的拟合体积和线性尺度，以及不超过所记录容差的非负最大残差。
+
+`--verify-inputs` 复用本机已发布结果校验。每个已验证的作业身份和报告 `runs` 中的记录须相符，基础结果文件按文件名比较完整集合及大小和 SHA-256。若已发布结果还有 DOS 或 band 扩展文件，归档服务也校验这些文件。归档阶段失败时沿用本机归档服务的错误码，报告记录与有效归档不符时返回 `COMPUTE_RESULT_INVALID`。JSON 错误的 `error.details.run_id` 标明首个失败作业。
+
+三个文件分别受 64 KiB（清单）、1 MiB（CSV）及 8 MiB（分析 JSON）上限约束，每项同时受 `security.max_file_size_bytes` 约束。JSON 根对象以下最多支持 32 层。报告校验失败时退出 2，返回 CLI 标准错误对象，`ok=false`。名称、越界、链接和节点类型分别沿用 `PATH_INVALID`、`PATH_OUTSIDE_WORKSPACE`、`PATH_SYMLINK_DENIED`、`PATH_NOT_DIRECTORY` 或 `PATH_NOT_FILE`。缺文件或无法读取返回 `FILE_UNREADABLE`，文件超限返回 `FILE_TOO_LARGE`，格式、文件摘要或内部关系错误返回 `COMPUTE_RESULT_INVALID`。
+
+清单记录的是无签名的大小及 SHA-256。报告来源需要用独立可信的指纹或签名核实。[保存报告](COMPUTE_JOBS.md#保存扫描报告) · [校验报告](COMPUTE_JOBS.md#校验扫描报告)
 
 | 错误码 | 含义 |
 |---|---|
@@ -410,7 +544,7 @@ search 返回 `partial`，并明确提示“这不是 6.5 的确认表述”。
 | `COMPUTE_APPROVAL_REQUIRED` | 作业缺少可用批准，或提交权已被认领 |
 | `COMPUTE_PLAN_CHANGED` | 配置、计划或脚本的绑定校验失败 |
 | `COMPUTE_SSH_FAILED` | SSH、调度查询或回执处理失败。提交阶段出现此错误后应刷新作业状态查看回执 |
-| `COMPUTE_RESULT_INVALID` | SSH 响应、结果传输或本地结果清单未通过完整性校验 |
+| `COMPUTE_RESULT_INVALID` | SSH 响应、结果传输、本地结果清单或扫描报告未通过完整性校验 |
 
 ## 受信本机 Setup 检查（schema 1.0）
 

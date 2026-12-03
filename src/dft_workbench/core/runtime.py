@@ -24,11 +24,17 @@ from .plugin_manager import PluginManager
 from .registry import CommandRegistry, ToolSpec
 from .workspace import WorkspaceRegistry
 
-WORKBENCH_VERSION = "0.2.0"
+WORKBENCH_VERSION = "0.3.0"
 
 
 class Runtime:
-    def __init__(self, config: Config, *, plugin_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        plugin_root: Path | None = None,
+        workspace_registry: WorkspaceRegistry | None = None,
+    ) -> None:
         require_windows_platform()
         self._call_storage: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
             f"dftw_call_storage_{id(self)}", default=None
@@ -37,7 +43,7 @@ class Runtime:
         self.config.ensure_home()
         self.audit = AuditLogger(self.config.home)
         self.registry = CommandRegistry()
-        self.workspaces = WorkspaceRegistry(config)
+        self.workspaces = WorkspaceRegistry(config) if workspace_registry is None else workspace_registry
         self.workspaces.load()
         self.plugin_manager = PluginManager(
             config=config,

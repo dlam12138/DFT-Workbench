@@ -114,13 +114,17 @@ class Workspace:
 
 
 class WorkspaceRegistry:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, snapshot: tuple[Workspace, ...] | None = None) -> None:
         self.config = config
         self.path = config.home / "workspaces.toml"
+        self._snapshot = None if snapshot is None else {item.workspace_id: item for item in snapshot}
         self._workspaces: dict[str, Workspace] = {}
 
     def load(self) -> None:
         self._workspaces.clear()
+        if self._snapshot is not None:
+            self._workspaces.update(self._snapshot)
+            return
         if not self.path.is_file():
             return
         try:
@@ -183,6 +187,7 @@ class WorkspaceRegistry:
                     pass
 
     def add(self, *, name: str, path: str | Path, workspace_id: str | None = None) -> WorkspaceInfo:
+        self._require_writable()
         with workspace_registry_lock(self.config.home):
             self.load()
             clean_name = name.strip() if isinstance(name, str) else ""
@@ -231,12 +236,17 @@ class WorkspaceRegistry:
         return candidate
 
     def remove(self, workspace_id: str) -> None:
+        self._require_writable()
         with workspace_registry_lock(self.config.home):
             self.load()
             if workspace_id not in self._workspaces:
                 raise WorkbenchError(ErrorCode.WORKSPACE_NOT_FOUND, "Workspace ID is not registered.")
             del self._workspaces[workspace_id]
             self._save()
+
+    def _require_writable(self) -> None:
+        if self._snapshot is not None:
+            raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "The workspace registry is read-only.")
 
     def get(self, workspace_id: str) -> Workspace:
         self.load()

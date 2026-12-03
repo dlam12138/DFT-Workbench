@@ -316,7 +316,7 @@ def load_plan(output_root: Path, run_id: str) -> PlanArtifact:
     script_bytes = _read_bounded(script_path, SCRIPT_MAX_BYTES)
     try:
         raw = json.loads(plan_bytes.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
+    except (UnicodeError, ValueError, RecursionError):
         raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, "The compute plan is invalid or has changed.") from None
     if not isinstance(raw, dict):
         raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, "The compute plan is invalid or has changed.")

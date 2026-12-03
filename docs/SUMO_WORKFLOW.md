@@ -189,6 +189,7 @@ Agent 的操作选择与参数语义详见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.m
 - `verified` 表示输出文件完整；`numeric_readback` 表示文件和必要数值结构通过回读；两者都不表示科学正确。
 - `bandstats`/`kgen` 没有图，视觉状态为 null。
 - 旧 `sumo.plot` 遇到 spin/SOC/noncollinear/hybrid 时会路由到 typed API，保留显式公共能量零点并继续返回旧入口 manifest；路由输出警告呈现/PDOS 语义可能与旧 renderer 不同，科学状态仍未评估。
+- VASP 电子组合核对各 XML 的版本，已知异版拒绝。单点重复分支的坐标核验和版本告警见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.md)。
 
 当前接受范围及工程/科学验证边界以 [P0_STATUS](P0_STATUS.md) 为准。
 

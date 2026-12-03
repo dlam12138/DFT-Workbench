@@ -38,18 +38,19 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
     mapping = targets["wheel"]["force-include"]
     sdist = targets["sdist"]
 
-    assert project["project"]["version"] == "0.2.0"
-    assert WORKBENCH_VERSION == "0.2.0"
+    assert project["project"]["version"] == "0.3.0"
+    assert WORKBENCH_VERSION == project["project"]["version"]
     assert project["project"]["license"] == "AGPL-3.0-only"
-    assert len(BUILD.RUNTIME_FILES) == 19
+    assert len(BUILD.RUNTIME_FILES) == 22
     assert len(RESOURCE_PATHS) == 8
-    assert len(mapping) == 27
+    assert len(mapping) == 30
     assert mapping == {
         **{f"knowledge/{name}": f"dft_workbench/_starter_resources/{name}" for name in RESOURCE_PATHS},
         **{f"src/dft_workbench/{name}": f"dft_workbench/{name}" for name in BUILD.RUNTIME_FILES},
     }
     assert all(
-        f"plugins/electronic_structure/{name}" in BUILD.RUNTIME_FILES
+        f"plugins/{plugin}/{name}" in BUILD.RUNTIME_FILES
+        for plugin in ("electronic_structure", "convergence")
         for name in ("plugin.toml", "tools.toml", "agent.md")
     )
 

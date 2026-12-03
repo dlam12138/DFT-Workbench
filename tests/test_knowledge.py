@@ -603,7 +603,53 @@ def test_version_filter(corpus: tuple[KnowledgeEnv, Workbench]) -> None:
     documents = {hit["document_id"] for hit in payload["data"]["hits"]}
     assert "doc-smear-54" not in documents
     assert "doc-smear-unknown" in documents
-    assert any("do not state a VASP version" in warning for warning in payload["warnings"])
+    assert any("Version applicability is unspecified" in warning for warning in payload["warnings"])
+
+
+def test_version_warning_names_target_and_preserves_prefix_filtering(knowledge_env: KnowledgeEnv) -> None:
+    unknown_path = knowledge_env.write_doc(
+        "version-unknown.md", "# Version scope\n\nVERSIONTARGETBOUNDARY unknown applicability.\n"
+    )
+    prefix_path = knowledge_env.write_doc(
+        "version-prefix.md", "# Version scope\n\nVERSIONTARGETBOUNDARY parent version.\n"
+    )
+    adjacent_path = knowledge_env.write_doc(
+        "version-adjacent.md", "# Version scope\n\nVERSIONTARGETBOUNDARY adjacent patch.\n"
+    )
+    knowledge_env.configure(
+        "".join(
+            [
+                _document("doc-version-unknown", "Unknown version", unknown_path),
+                _document(
+                    "doc-version-prefix", "Parent version", prefix_path,
+                    version_status="declared", versions=("6.4",),
+                ),
+                _document(
+                    "doc-version-adjacent", "Adjacent patch", adjacent_path,
+                    version_status="declared", versions=("6.4.2",),
+                ),
+            ]
+        )
+    )
+    workbench = Workbench.from_config(home=knowledge_env.home)
+    fetched = workbench.call("knowledge.fetch")
+    assert fetched.status.value == "ok", fetched.to_jsonable()
+
+    payload = workbench.call(
+        "knowledge.search", query="VERSIONTARGETBOUNDARY", target_version="6.4.1", limit=20
+    ).to_jsonable()
+
+    assert payload["status"] == "partial"
+    hits = payload["data"]["hits"]
+    by_document = {hit["document_id"]: hit for hit in hits}
+    assert set(by_document) == {"doc-version-unknown", "doc-version-prefix"}
+    assert by_document["doc-version-prefix"]["applies_to"]["matched_versions"] == ["6.4"]
+    assert by_document["doc-version-prefix"]["applies_to"]["compatible"] is True
+    unknown_warnings = [warning for warning in payload["warnings"] if "Version applicability is unspecified" in warning]
+    assert unknown_warnings == [
+        "Version applicability is unspecified for 1 returned passage(s). Check their sources for VASP 6.4.1."
+    ]
+    assert any("compatible with 6.4.1" in warning for warning in payload["warnings"])
 
 
 def test_no_answer_and_invalid_queries(corpus: tuple[KnowledgeEnv, Workbench]) -> None:

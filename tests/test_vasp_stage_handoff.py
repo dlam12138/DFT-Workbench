@@ -11,6 +11,8 @@ import pytest
 from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.core.workspace import WorkspaceRegistry
+from dft_workbench.plugins.vasp.parser.electronic_common import iter_outcar_parameter_fields
+from dft_workbench.plugins.vasp.stage_handoff import _parse_outcar_parameter_value
 
 POSCAR = """Si
 1.0
@@ -312,6 +314,196 @@ def test_common_stage_adjustments_are_reported(
     assert any(item["parameter"] == parameter for item in result.data["differences"])
 
 
+def test_outcar_parameter_scan_stops_at_description_and_keeps_real_fields(
+    config: Config, tmp_path: Path
+) -> None:
+    workbench, source_root, target_root = _setup(config, tmp_path, target_report=True)
+    for root, calculation in ((source_root, "relax"), (target_root, "static")):
+        outcar = root / calculation / "OUTCAR"
+        prose_assignment = " EFERMI_NEDOS = 21 - ISMEAR = -14 is an example\n" if calculation == "relax" else ""
+        outcar.write_text(
+            outcar.read_text(encoding="utf-8")
+            + prose_assignment
+            + " ISIF = 3    definition example: ISMEAR = -14 is not an execution setting\n"
+            + " ISMEAR = 0; SIGMA = 0.05\n"
+            + " ISIF = 3; ISMEAR = 0; SIGMA = 0.05\n"
+            + " ISMEAR = 0\n",
+            encoding="utf-8",
+        )
+
+    result = _call(workbench)
+
+    assert result.data["verdict"] == "match"
+    assert result.data["parameter_checks"]["ISIF"]["status"] == "match"
+    assert result.data["parameter_checks"]["ISMEAR"]["status"] == "match"
+    assert result.data["parameter_checks"]["SIGMA"]["status"] == "match"
+    assert result.data["parameter_checks"]["SIGMA"]["source_evidence"] == "execution_reported"
+    assert result.data["parameter_checks"]["SIGMA"]["target_evidence"] == "execution_reported"
+    assert not any("ISMEAR" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("name", "token", "expected"),
+    [
+        ("LNONCOLLINEAR", "F", False),
+        ("LSORBIT", "F", False),
+        ("LDAU", "F", False),
+        ("LNONCOLLINEAR", "T", True),
+        ("LSORBIT", "T", True),
+    ],
+)
+def test_xml_logical_parameters_match_outcar_and_incar(
+    config: Config, tmp_path: Path, name: str, token: str, expected: bool
+) -> None:
+    workbench, source_root, target_root = _setup(config, tmp_path, target_report=True)
+    for root, calculation in ((source_root, "relax"), (target_root, "static")):
+        directory = root / calculation
+        incar = directory / "INCAR"
+        outcar = directory / "OUTCAR"
+        marker = ".FALSE." if expected is False else ".TRUE."
+        incar.write_text(
+            "\n".join(
+                line.replace(".FALSE.", marker) if line.startswith(name) else line
+                for line in incar.read_text(encoding="utf-8").splitlines()
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        outcar.write_text(
+            "\n".join(
+                line.replace(".FALSE.", marker) if line.lstrip().startswith(name) else line
+                for line in outcar.read_text(encoding="utf-8").splitlines()
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        xml_flags = f'<i name="{name}" type="logical">{token}</i>'
+        (directory / "vasprun.xml").write_text(
+            f"<modeling><parameters><separator>{xml_flags}</separator></parameters></modeling>",
+            encoding="utf-8",
+        )
+
+    result = _call(workbench)
+
+    assert result.data["verdict"] == "match", result.to_jsonable()
+    check = result.data["parameter_checks"][name]
+    assert check["status"] == "match"
+    assert check["source_value"] is expected
+    assert check["target_value"] is expected
+
+
+def test_xml_logical_disagreement_remains_a_conflict(config: Config, tmp_path: Path) -> None:
+    workbench, source_root, _ = _setup(config, tmp_path)
+    source_xml = source_root / "relax" / "vasprun.xml"
+    source_xml.write_text(
+        '<modeling><parameters><i name="LDAU" type="logical">T</i></parameters></modeling>',
+        encoding="utf-8",
+    )
+
+    result = _call(workbench)
+
+    assert result.data["verdict"] == "mismatch"
+    assert result.data["parameter_checks"]["LDAU"]["status"] == "conflict"
+    assert "execution_report_conflict:source:LDAU" in result.warnings
+
+
+def test_repeated_conflicting_outcar_settings_remain_a_conflict(config: Config, tmp_path: Path) -> None:
+    workbench, source_root, _ = _setup(config, tmp_path)
+    source_outcar = source_root / "relax" / "OUTCAR"
+    source_outcar.write_text(source_outcar.read_text(encoding="utf-8") + " ISMEAR = 1\n", encoding="utf-8")
+
+    result = _call(workbench)
+
+    assert result.data["verdict"] == "mismatch"
+    assert result.data["parameter_checks"]["ISMEAR"]["status"] == "conflict"
+    assert "execution_report_conflict:source:ISMEAR" in result.warnings
+
+
+def test_outcar_array_fields_are_bounded_and_keep_invalid_values() -> None:
+    names = frozenset({"LDAUU", "LDAUL", "LSORBIT"})
+    array_names = frozenset({"LDAUU", "LDAUL"})
+    exactly_bounded = "LDAUU = " + " ".join(["4.0"] * 128) + ";LSORBIT = T"
+
+    fields = list(iter_outcar_parameter_fields(exactly_bounded, names, array_names=array_names))
+
+    assert fields[0] == ("LDAUU", ["4.0"] * 128)
+    assert fields[1] == ("LSORBIT", "T")
+
+    over_limit = "LDAUU = " + " ".join(["4.0"] * 129) + ";LSORBIT = T"
+    fields = list(iter_outcar_parameter_fields(over_limit, names, array_names=array_names))
+    assert isinstance(fields[0][1], str)
+    assert _parse_outcar_parameter_value("LDAUU", fields[0][1]) == fields[0][1]
+    assert fields[1] == ("LSORBIT", "T")
+
+    invalid_array = list(iter_outcar_parameter_fields("LDAUU = 4.0 NaN;LDAUL = 3", names, array_names=array_names))
+    assert invalid_array == [("LDAUU", "4.0 NaN"), ("LDAUL", ["3"])]
+    assert _parse_outcar_parameter_value("LDAUU", invalid_array[0][1]) == "4.0 NaN"
+
+    oversized_integer = "9" * 5000
+    fields = list(iter_outcar_parameter_fields(f"LDAUL = {oversized_integer}", names, array_names=array_names))
+    assert fields == [("LDAUL", oversized_integer)]
+    assert _parse_outcar_parameter_value("LDAUL", fields[0][1]) == oversized_integer
+    fields = list(iter_outcar_parameter_fields(f"NSW = {oversized_integer}", frozenset({"NSW"})))
+    assert fields == [("NSW", oversized_integer)]
+    assert _parse_outcar_parameter_value("NSW", fields[0][1]) == oversized_integer
+
+
+@pytest.mark.parametrize("damaged_token", ["2*0.0", "1e+", "2*", "1e++2", "*****"])
+def test_outcar_damaged_array_token_is_preserved_and_next_array_is_read(damaged_token: str) -> None:
+    names = frozenset({"LDAUU", "LDAUL"})
+    fields = list(
+        iter_outcar_parameter_fields(
+            f"LDAUU = 4.0 {damaged_token}; LDAUL = 2 -1 -1",
+            names,
+            array_names=names,
+        )
+    )
+
+    assert fields == [("LDAUU", f"4.0 {damaged_token}"), ("LDAUL", ["2", "-1", "-1"])]
+    assert _parse_outcar_parameter_value("LDAUU", fields[0][1]) == fields[0][1]
+
+
+@pytest.mark.parametrize("damaged_token", ["2*0.0", "1e+", "2*", "1e++2", "*****"])
+def test_invalid_outcar_ldau_array_cannot_match_valid_prefix(
+    config: Config, tmp_path: Path, damaged_token: str
+) -> None:
+    workbench, source_root, target_root = _setup(config, tmp_path, target_report=True)
+    source_incar = source_root / "relax" / "INCAR"
+    source_incar.write_text(
+        source_incar.read_text(encoding="utf-8").replace("LDAU = .FALSE.", "LDAU = .TRUE."),
+        encoding="utf-8",
+    )
+    source_outcar = source_root / "relax" / "OUTCAR"
+    source_outcar.write_text(
+        source_outcar.read_text(encoding="utf-8").replace("LDAU = .FALSE.", "LDAU = .TRUE.")
+        + f" LDAUU = 4.0 {damaged_token}; LDAUL = 2 -1 -1\n",
+        encoding="utf-8",
+    )
+    target_incar = target_root / "static" / "INCAR"
+    target_incar.write_text(
+        target_incar.read_text(encoding="utf-8").replace("LDAU = .FALSE.", "LDAU = .TRUE."),
+        encoding="utf-8",
+    )
+    target_outcar = target_root / "static" / "OUTCAR"
+    target_outcar.write_text(
+        target_outcar.read_text(encoding="utf-8").replace("LDAU = .FALSE.", "LDAU = .TRUE.")
+        + " LDAUU = 4.0; LDAUL = 2 -1 -1\n",
+        encoding="utf-8",
+    )
+
+    result = _call(workbench)
+
+    u_check = result.data["parameter_checks"]["LDAUU"]
+    l_check = result.data["parameter_checks"]["LDAUL"]
+    assert result.data["verdict"] == "mismatch"
+    assert u_check["source_value"] == f"4.0 {damaged_token}"
+    assert u_check["target_value"] == [4.0]
+    assert u_check["source_evidence"] == "execution_reported"
+    assert u_check["status"] == "conflict"
+    assert l_check["source_value"] == [2, -1, -1]
+    assert l_check["status"] == "match"
+
+
 def test_invalid_icharg_is_a_physical_model_conflict(config: Config, tmp_path: Path) -> None:
     workbench, _, target_root = _setup(config, tmp_path)
     target_incar = target_root / "static" / "INCAR"
@@ -341,12 +533,18 @@ def test_one_sided_xc_setting_keeps_verdict_unknown(config: Config, tmp_path: Pa
 def test_ldau_array_difference_is_a_physical_model_conflict(config: Config, tmp_path: Path) -> None:
     workbench, source_root, target_root = _setup(config, tmp_path)
     source_incar = source_root / "relax" / "INCAR"
-    source_incar.write_text(source_incar.read_text(encoding="utf-8") + "LDAU = .TRUE.\nLDAUU = 4.0\nLDAUL = 2\n", encoding="utf-8")
+    source_incar.write_text(
+        source_incar.read_text(encoding="utf-8") + "LDAU = .TRUE.\nLDAUU = 4.0 0.0\nLDAUL = 2 -1\n",
+        encoding="utf-8",
+    )
     source_outcar = source_root / "relax" / "OUTCAR"
-    source_outcar.write_text(_outcar() + " LDAU = .TRUE.\n LDAUU = 4.0\n LDAUL = 2\n", encoding="utf-8")
+    source_outcar.write_text(
+        _outcar() + " LDAU = .TRUE.; LDAUU = 4.0 0.0; LDAUL = 2 -1\n", encoding="utf-8"
+    )
     target_incar = target_root / "static" / "INCAR"
     target_incar.write_text(
-        target_incar.read_text(encoding="utf-8") + "LDAU = .TRUE.\nLDAUU = 5.0\nLDAUL = 2\n", encoding="utf-8"
+        target_incar.read_text(encoding="utf-8") + "LDAU = .TRUE.\nLDAUU = 5.0 0.0\nLDAUL = 2 -1\n",
+        encoding="utf-8",
     )
 
     result = _call(workbench)

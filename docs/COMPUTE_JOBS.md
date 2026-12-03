@@ -17,9 +17,10 @@ flowchart LR
     check --> prepare["compute_jobs.prepare"]
     prepare --> approve["dftw compute approve"]
     approve --> submit["dftw compute submit"]
-    submit --> sync["dftw compute sync"]
+    submit --> sync["dftw compute sync / watch"]
     sync --> fetch["dftw compute fetch"]
     fetch --> analysis["vasp.* & data_export.*"]
+    fetch --> scan["dftw compute analyze-scan"]
 ```
 
 ## 1. 配置服务器与输入
@@ -104,7 +105,28 @@ dftw --json compute sync RUN_ID
 dftw --json call compute_jobs.status --params '{"run_id":"RUN_ID"}'
 ```
 
-Agent 在宿主允许执行受信本机命令时，可用相同的 `submit` 和 `sync` 入口跟踪已批准的作业。批准绑定当前计划、脚本与站点配置。`status` 读取最近保存的本地观测。`sync` 按提交回执中的集群查询，回执省略集群时查询登录节点所在集群。回执丢失或提交进程中断时先运行 `sync` 对账，结果仍待核实时可用本地作业号对应的 `dftw-<run_id>` 作业名在集群侧核对。[Slurm 队列查询](https://slurm.schedmd.com/squeue.html) · [Slurm 记账查询](https://slurm.schedmd.com/sacct.html)
+Agent 在宿主允许执行受信本机命令时，可用相同的 `submit`、`sync` 和 `watch` 入口管理已批准的作业。批准绑定当前计划、脚本与站点配置。`status` 读取最近保存的本地观测。`sync` 按提交回执中的集群查询，回执省略集群时查询登录节点所在集群。回执丢失或提交进程中断时先运行 `sync` 对账，结果仍待核实时可用本地作业号对应的 `dftw-<run_id>` 作业名在集群侧核对。[Slurm 队列查询](https://slurm.schedmd.com/squeue.html) · [Slurm 记账查询](https://slurm.schedmd.com/sacct.html)
+
+### 长时间排队
+
+`sync` 匹配到唯一一条 `PENDING` 队列记录时，会显示排队原因、从提交和进入可调度状态算起的等待时间，以及 Slurm 当时的预计开跑时间。JSON 的 `queue` 对象还列出提交、可调度及预计开跑的 UTC 时间。估时会随队列和回填调度变化，缺失时显示为不可用。可保存当次 JSON，供后续查询对照。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测) · [Slurm 回填调度](https://slurm.schedmd.com/sched_config.html)
+
+用 `watch` 在本机前台跟踪当前 home 中的 1–20 个已提交作业。传入同一批收敛扫描的多个 Workbench 作业号，可以让每个计算点在确认终态后分别取回。带 `--fetch` 时按原计划取回成功结果或失败诊断。
+
+```powershell
+dftw compute watch RUN_ID --fetch
+dftw compute watch RUN_ID_A RUN_ID_B --fetch
+```
+
+默认立即开始第一轮，此后每轮结束等候 300 秒，跟踪窗口为 24 小时。用 `--interval-seconds` 调整间隔（至少 60 秒），用 `--timeout-minutes` 调整跟踪窗口（1–10080 分钟）。各作业共享跟踪窗口，在每轮内按参数顺序处理。遇到 `COMPUTE_SSH_FAILED` 的查询按剩余时间最多重试两次，其余作业可在当前轮继续。
+
+确认某个作业的终态后，`--fetch` 随即为该作业取回。取回遇到 `COMPUTE_SSH_FAILED` 时，可在剩余窗口内独立重试两次。每次重试复核账本终态和批准，校验并复用已发布结果，或在新的暂存目录重新下载。遇到 `COMPUTE_RESULT_INVALID` 等校验错误时记录该作业的失败并继续跟踪其余作业。跟踪窗口限制新查询和重试的发起时间，进行中的 SSH 查询和结果传输沿用各自的站点超时。尚未轮到查询的作业在窗口结束时返回 `timeout`，其 `observation` 为 `null`。
+
+在一次跟踪中，每个作业可调度等待满 2 小时和 24 小时各触发一次提醒。该作业首次查询已达 24 小时时直接报告 24 小时提醒。窗口到期或按 Ctrl+C 后，可用原作业号继续。跨站改派需要先核实原作业终态，再走新作业的批准流程。[CLI 参数](CLI.md#slurm-计算作业) · [JSON 字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+1. **提交前核对站点和资源。** 按计算需要选择时限和资源。在支持的站点，可通过 `sbatch --test-only` 校验脚本并获取当时估时。该选项只做预检。[Slurm 提交手册](https://slurm.schedmd.com/sbatch.html#OPT_test-only)
+2. **排队时按原因复查。** 遵循站点的查询频率要求。短测试可以在可调度满 2 小时后查看原因，满 24 小时后复核是否继续等候。`Priority` 可核对当前分区和优先级，站点支持时可用 `sprio --jobs=JOB_ID` 查看优先级构成。`Resources` 或配额原因可复核资源请求和站点额度。依赖、预留或暂停原因应先核对对应条件。[排队原因](https://slurm.schedmd.com/job_reason_codes.html) · [优先级查询](https://slurm.schedmd.com/sprio.html) · [查询频率](https://slurm.schedmd.com/squeue.html#SECTION_PERFORMANCE)
+3. **换站前确认原作业已终止。** 先用原回执核对终态，遇到记录缺失或站点记账不可用时保留待核实状态。确认后核对新站输入、程序版本和资源，再为新作业准备并批准计划。Workbench 取回仍以匹配的 Slurm 记账终态为准。[批准与取回契约](adr/0013-vasp-compute-jobs.md)
 
 ## 4. 取回结果并检查收敛
 
@@ -144,3 +166,64 @@ dftw workspace collect catalyst --task band-review --run-id RUN_ID
 有关结果集合 schema 和清单字段，见 [DATA_SCHEMA](DATA_SCHEMA.md)；三分区目录边界见 [ADR 0016](adr/0016-user-workspace.md)。
 
 Slurm 的完成和退出码是作业执行记录。电子、离子及正常结束的科学证据来自现有 VASP 检查。源码与现场验证范围见 [P0_STATUS](P0_STATUS.md)。
+
+### 按作业号分析收敛扫描
+
+启用 `convergence` 和它依赖的 `vasp`。批量取回完成后，将同一组已发布归档的 2–20 个 Workbench `run_id` 交给分析。替换下例的占位作业号，按扫描目标选择能量定义和阈值。
+
+```powershell
+dftw --json compute analyze-scan RUN_ID_A RUN_ID_B RUN_ID_C --scan-type encut --energy-quantity energy_sigma_to_zero_eV --energy-tolerance-mev-per-atom 1
+```
+
+命令在本地核对批准、计划、终态账本、结果清单和文件哈希，要求每个作业的调度终态为 `COMPLETED / 0:0`。归档不可用时返回失败作业的 `run_id`，供重新核对和取回。清单中已确认缺失或未取回的文件作为缺失证据交给分析。结果只读取已验证的基础 VASP 文件。命令本身无需 SSH 或预先登记结果目录。
+
+可用 `--scan-type kmesh` 或 `--scan-type lattice` 分析其他两种扫描。晶格可加 `--fit-lattice` 请求五点拟合。采样阈值和拟合仍由 [收敛分析](API.md#跨目录收敛分析) 判定。
+
+处理已经提交、仍在排队或运行的扫描时，加 `--watch` 将跟踪、取回和分析合在一条命令里。
+
+```powershell
+dftw --json compute analyze-scan RUN_ID_A RUN_ID_B RUN_ID_C --watch --scan-type encut --energy-quantity energy_sigma_to_zero_eV --energy-tolerance-mev-per-atom 1
+```
+
+命令先核对作业号、分析参数和允许目录，再开始[批量跟踪](#长时间排队)。各作业分别提醒、重试并在终态后取回。只有每个作业均以 `COMPLETED / 0:0` 结束，且所有归档均通过校验时，才分析这组数据。窗口到期可以用原作业号续跑，已验证的归档可复用。`--interval-seconds` 和 `--timeout-minutes` 在此入口需与 `--watch` 同用。[JSON 结果和退出码](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+### 保存扫描报告
+
+在离线分析或 `--watch` 命令中加入 `--report NAME`，将本次分析保存在 `security.output_root/compute_jobs/scan_reports/NAME/`。
+
+```powershell
+dftw compute analyze-scan RUN_ID_A RUN_ID_B RUN_ID_C --scan-type encut --energy-quantity energy_sigma_to_zero_eV --energy-tolerance-mev-per-atom 1 --report gaas-encut
+```
+
+| 文件 | 内容 |
+|---|---|
+| `points.csv` | 按传入作业号顺序保存扫描设置、能量、每原子能量差和收敛三轴，缺值留空 |
+| `analysis.json` | 完整科学分析信封，包含判定、证据等级、警告和可选拟合 |
+| `manifest.json` | 查询参数、各作业的回执与计划身份、暂存输入及两份报告数据的大小和 SHA-256 |
+
+报告名由最多 64 个小写英文字母、数字、下划线或连字符组成，首字符须为字母或数字。请选择尚未使用且避开 Windows 设备名的名称。分析为 `ok`、`partial` 或 `unknown` 时均可保存。若发布失败，可以用原作业号及新的报告名重试，已取回的归档可复用。[文件格式与错误](DATA_SCHEMA.md#扫描报告schema-10)
+
+### 查找扫描报告
+
+用 `list-scan-reports` 查看当前输出根下保存的报告名、创建时间、扫描类型、原分析状态和作业数。
+
+```powershell
+dftw compute list-scan-reports
+dftw --json compute list-scan-reports
+```
+
+结果按报告名排序。若有下一页，将返回的 `next_after` 值传给 `--after NAME`。JSON 的 `issues` 提供无法列出的报告名和错误码。列表只核对固定文件节点和清单结构。拿到报告名后，用 `verify-scan-report NAME` 核验完整报告。[分页与返回字段](DATA_SCHEMA.md#扫描报告schema-10)
+
+### 校验扫描报告
+
+传入保存时使用的报告名，检查当前输出根下的报告。仅凭报告目录即可离线执行。
+
+```powershell
+dftw compute verify-scan-report gaas-encut
+dftw --json compute verify-scan-report gaas-encut
+dftw --json compute verify-scan-report gaas-encut --verify-inputs
+```
+
+命令核对报告文件的大小、SHA-256 及 CSV、分析 JSON 和清单之间的对应关系。校验通过时退出 0，并显示保存时的原分析状态。
+
+加 `--verify-inputs` 后，报告通过校验才开始读取本机作业归档。此模式使用当前 home 的作业配置和账本，以及输出根下的批准计划和已发布结果。命令核对成功终态、报告记录的作业与计划身份，以及基础文件的大小和摘要。全部通过后 JSON 返回 `input_archives="verified"`。作业归档不可用或与报告不符时，命令退出 2 并显示失败的作业号。需要重新执行科学分析时，可用原作业号运行 `compute analyze-scan`。[校验字段与错误](DATA_SCHEMA.md#扫描报告schema-10)

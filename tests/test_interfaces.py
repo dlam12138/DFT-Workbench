@@ -1117,7 +1117,7 @@ def test_non_finite_number_is_rejected_through_all_three_entries(dftw_home: Path
         assert payload["errors"][0]["message"] == "Parameter 'degeneracy_tol' must be finite."
 
 
-def _comparison_fixture(root: Path, name: str, *, encut: int, energy: float) -> None:
+def _comparison_fixture(root: Path, name: str, *, encut: int, energy: float, version: str = "6.5.0") -> None:
     calc = root / name
     calc.mkdir(parents=True)
     poscar = """Si
@@ -1157,13 +1157,15 @@ NSW = 0
 IBRION = -1
 ISIF = 2
 """
-    outcar = f""" vasp.6.5.0
+    outcar = f""" vasp.{version}
  NIONS = 2
+ Iteration 1(1)
  aborting loop because EDIFF is reached
- Elapsed time (sec): 1.0
- General timing and accounting informations for this job:
+ FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)
  free  energy   TOTEN  =      {energy:.8f} eV
  energy  without entropy=    {energy:.8f}  energy(sigma->0) =    {energy:.8f}
+ Elapsed time (sec): 1.0
+ General timing and accounting informations for this job:
 """
     (calc / "POSCAR").write_text(poscar, encoding="utf-8")
     (calc / "CONTCAR").write_text(poscar, encoding="utf-8")
@@ -1177,13 +1179,23 @@ ISIF = 2
     )
 
 
+@pytest.mark.parametrize(
+    ("versions", "comparability"),
+    [
+        (("6.5.0", "6.5.0"), "partially_comparable"),
+        (("6.4.2", "6.4.2"), "partially_comparable"),
+        (("6.4.3", "6.4.3"), "partially_comparable"),
+        (("6.4.2", "6.4.3"), "not_comparable"),
+        (("6.4.3", "6.5.0"), "not_comparable"),
+    ],
+)
 def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
-    dftw_home: Path, tmp_path: Path
+    dftw_home: Path, tmp_path: Path, versions: tuple[str, str], comparability: str
 ) -> None:
     root = tmp_path / "synthetic-workspace"
     root.mkdir()
-    _comparison_fixture(root, "calc-400", encut=400, energy=-10.0)
-    _comparison_fixture(root, "calc-520", encut=520, energy=-10.1)
+    _comparison_fixture(root, "calc-400", encut=400, energy=-10.0, version=versions[0])
+    _comparison_fixture(root, "calc-520", encut=520, energy=-10.1, version=versions[1])
     WorkspaceRegistry(Config.load(home=dftw_home)).add(name="project", path=root, workspace_id="project")
     arguments = {
         "workspace_id": "project",
@@ -1196,9 +1208,15 @@ def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
     python_payload = Workbench.from_config(home=dftw_home).call(
         "vasp.compare_calculations", **arguments
     ).to_jsonable()
-    assert python_payload["status"] == "partial"
-    assert python_payload["data"]["comparability"] == "partially_comparable"
-    assert python_payload["data"]["evidence_grade"] == "CONDITIONALLY_USABLE"
+    data = python_payload["data"]
+    assert data["comparability"] == comparability
+    assert [row["version_evidence"]["reported_versions"] for row in data["calculations"]] == [[v] for v in versions]
+    if comparability == "not_comparable":
+        assert data["evidence_grade"] == "INVALID_FOR_STATED_PURPOSE"
+        assert {item["code"] for item in data["conflicts"]} == {"version.mismatch"}
+    else:
+        assert python_payload["status"] == "partial"
+        assert data["evidence_grade"] == "CONDITIONALLY_USABLE"
 
     env = os.environ.copy()
     env.pop("DFTW_CONFIG", None)
@@ -1233,6 +1251,45 @@ def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
     )
     assert python_payload == cli_payload == mcp_payload
     assert mcp_payload["data"]["scan_points"][1]["energy_eV"] == -10.1
+
+
+@pytest.mark.parametrize("mixed_version", [False, True])
+def test_convergence_has_same_python_cli_and_actual_mcp_result(
+    dftw_home: Path, tmp_path: Path, mixed_version: bool
+) -> None:
+    root = tmp_path / "scan-inputs"
+    root.mkdir()
+    _comparison_fixture(root, "calc-400", encut=400, energy=-10.0, version="6.4.2")
+    _comparison_fixture(root, "calc-480", encut=480, energy=-10.001, version="6.4.2")
+    _comparison_fixture(root, "calc-520", encut=520, energy=-10.002, version="6.4.3" if mixed_version else "6.4.2")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "convergence"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    arguments = {
+        "workspace_id": "project",
+        "calculation_paths": ["calc-520", "calc-400", "calc-480"],
+        "scan_type": "encut",
+        "energy_tolerance_mev_per_atom": 1,
+    }
+    python_payload = Workbench(config).call("convergence.analyze", **arguments).to_jsonable()
+    assert python_payload["status"] == "partial"
+    data = python_payload["data"]
+    assert [point["energy_eV"] for point in data["scan_points"]] == [-10.002, -10.0, -10.001]
+    if mixed_version:
+        assert data["evidence_grade"] == "INVALID_FOR_STATED_PURPOSE"
+        assert data["assessment"]["outcome"] == "not_comparable"
+        assert any(item["code"] == "version.mismatch" for item in data["conflicts"])
+        assert all(point["delta_meV_per_atom"] is None for point in data["scan_points"])
+    else:
+        assert data["evidence_grade"] == "CONDITIONALLY_USABLE"
+        assert data["assessment"]["outcome"] == "condition_met"
+        assert data["assessment"]["candidate_input_index"] == 2
+        assert data["assessment"]["energy_span_meV_per_atom"] == 1.0
+
+    completed = _run_dftw(dftw_home, "--json", "call", "convergence.analyze", "--params", json.dumps(arguments))
+    assert completed.returncode == 0, completed.stderr
+    mcp_payload = _mcp_tool_payload(dftw_home, "convergence_analyze", arguments)
+    assert python_payload == json.loads(completed.stdout) == mcp_payload
 
 
 def test_compare_version_delimiters_match_python_cli_and_response_first_mcp(

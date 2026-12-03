@@ -8,7 +8,7 @@ First engine: VASP.</p>
 <p>
 <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
 <img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
-<img alt="VASP Target: 6.5.0" src="https://img.shields.io/badge/VASP%20Target-6.5.0-2E8B57">
+<img alt="VASP: 6.4.0–6.4.3 and 6.5.0" src="https://img.shields.io/badge/VASP-6.4.0%E2%80%936.4.3%20%2F%206.5.0-2E8B57">
 <img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
 <img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
 </p>
@@ -107,11 +107,12 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 | `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
 | `data_export` | Enabled by default | CSV/JSON exports, manifests, read-back verification, and `data_export.export_electronic`. |
 | `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
+| `convergence` | Optional | Compare energy across existing ENCUT, regular Γ mesh, and uniform lattice scans. |
 | `sumo` | Optional | Sumo 3.0.0 capability discovery, six typed operations, and compatible `sumo.plot` / `sumo.validate` tools. |
 | `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
 | `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
 
-With the default `vasp` and `data_export` plugins, the model tool catalog has **15 tools**. Enabling all six built-in plugins exposes **33 tools**. The standalone starter exposes exactly **3 tools**: `core.echo`, `knowledge.search`, and `knowledge.read`.
+With the default `vasp` and `data_export` plugins, the model tool catalog has **15 tools**. Enabling all seven built-in plugins exposes **34 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
 
 > [!IMPORTANT]
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
@@ -278,11 +279,14 @@ dftw compute check PROFILE INPUT_SET
 dftw --json call compute_jobs.prepare --params '{"profile_id":"PROFILE","input_set_id":"INPUT_SET","memory_mib_per_node":2048,"walltime_min":30}'
 dftw compute approve RUN_ID
 dftw compute submit RUN_ID
-dftw compute sync RUN_ID
-dftw compute fetch RUN_ID
+dftw compute watch RUN_ID --fetch
 ```
 
-`compute_jobs.prepare` creates a reviewable plan and script under the derived output root. The trusted local commands perform site checks, per-run approval, SSH submission, status synchronization, and verified retrieval. See the [Slurm job guide](docs/COMPUTE_JOBS.md).
+`compute_jobs.prepare` creates a reviewable plan and script under the derived output root. The local `watch --fetch` command follows the approved run and retrieves verified files when the scheduler reports a terminal state. The `sync` and `fetch` commands are also available separately. [Slurm job guide](docs/COMPUTE_JOBS.md)
+
+Use `compute analyze-scan` with the Workbench run IDs to verify archives and analyze a convergence scan. Add `--watch` to follow submitted Slurm jobs and fetch their results in the same command. Add `--report NAME` to save the points CSV, full analysis JSON, and verification manifest. [Analyze a scan](docs/COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+Run `dftw compute list-scan-reports` to find saved report names. Use `dftw compute verify-scan-report NAME` to check a report offline. Add `--verify-inputs` to match its recorded inputs against the local job archives. [Find a scan report](docs/COMPUTE_JOBS.md#查找扫描报告) · [Verify a scan report](docs/COMPUTE_JOBS.md#校验扫描报告)
 
 ### Sumo Plotting & Operations
 
@@ -354,7 +358,7 @@ These applications and hosts are installed separately; none is distributed in th
 
 | Software or host | Relationship to DFT Workbench | Distribution and evidence boundary |
 |---|---|---|
-| [VASP](https://www.vasp.at/) | Primary DFT engine for read-only parsing, electronic analysis, and generated Slurm scripts; current target is `6.5.0`. | Not bundled. Users need an independent VASP license and a site-provided executable. |
+| [VASP](https://www.vasp.at/) | Primary DFT engine for read-only parsing, electronic analysis, and generated Slurm scripts. | Running VASP requires its own license and executable. |
 | [Origin / OriginPro](https://www.originlab.com/) | Optional external desktop target for editable `.opju` workflows through the `vasp-origin-tutorial-plots` skill. | Not a runtime dependency or part of the wheel. |
 | [OpenAI Codex](https://openai.com/codex/), [DSH](https://www.npmjs.com/package/%40deepseek-ai/dsh) (`@deepseek-ai/dsh`), and [Claude Code](https://code.claude.com/docs/en/memory) | External Agent hosts; the project is agent-agnostic and documents MCP and instruction-file compatibility. | Host discovery and acceptance differ. See [Agent compatibility](docs/AGENT_COMPATIBILITY.md) and [P0 status](docs/P0_STATUS.md) for the exact evidence. |
 
@@ -419,7 +423,7 @@ These public projects are scientific or architectural references, not DFT Workbe
 
 ## Validation Scope
 
-The exact current target is VASP **6.5.0**. Real-data acceptance covers VASP 6.5.0 GaAs with `ISPIN=1`, without SOC or hybrid calculations. Other VASP versions and broader material/setting combinations are not established by that evidence. See [P0_STATUS](docs/P0_STATUS.md) for the current implementation-versus-validation matrix.
+Workbench recognizes VASP **6.4.0–6.4.3 and 6.5.0** with exact version evidence. Cross-directory energy comparison requires matching versions. See the verification matrix for the real calculations and settings tested. [P0_STATUS](docs/P0_STATUS.md)
 
 Trajectory files, Parquet export, and raw CHGCAR readers are **not implemented**. Native readers do not read POTCAR body text, WAVECAR, CHG, or CHGCAR. Adapter fixtures and implementation presence do not by themselves establish scientific acceptance.
 

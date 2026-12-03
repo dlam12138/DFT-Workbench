@@ -30,20 +30,24 @@ flowchart LR
 “这个报错以前是否出现过”，并把官方说明、本地约定和验证案例分开呈现。资料库不做推理，
 也不把检索成功当成科学结论成立。
 
-第一版覆盖六个专题：结构优化、静态 SCF、数值收敛、DOS、能带、排错。
+运行时有六类主题，覆盖结构优化、静态 SCF、数值收敛、DOS、能带和排错。公开源码另提供 [版本参考](https://github.com/dlam12138/DFT-Workbench/tree/v0.3.0/knowledge/versions) 和 [方法专题](https://github.com/dlam12138/DFT-Workbench/tree/v0.3.0/knowledge/topics/supplemental) 供查阅。配置本机来源目录时，按已有主题登记卡片，未声明的版本范围保留为 `unknown`。
 
 ## 2. 仓库内容与运行数据分离
 
-仓库（可提交）：
+公开源码包含以下资料。
 
 ```text
 knowledge/
-  catalog/sources.toml      来源与文档登记、集合、主题、版本适用性、抓取模式
+  catalog/starter.toml      六张入门卡的纯本机来源目录
   catalog/vocabulary.toml   参数名、中英文术语、问答扩展词
   topics/*.md               六张人工编写知识卡（来源、前置条件、参数、失败分支、验收）
-  cases/gaas-6.5.0-summary.md  脱敏 GaAs 6.5.0 案例总结（不含原始 VASP 数据）
-  evaluation/queries.toml   人工标注问题集（日期与测量见历史快照）（中英文、参数、版本、无答案、冲突）
+  topics/supplemental/*.md  自旋、泛函、色散、表面、声子与分子动力学补充卡
+  versions/*.md             带官方版本证据的 VASP 版本参考卡
 ```
+
+### 方法与版本证据
+
+通用 Wiki 参数和方法页用于核对设置与流程。只有页面明确给出的版本边界才能登记为 `declared`。版本参考使用发布公告、Changelog 与 Known issues 锚点追溯引入、首见和修复版本。卡片提供原创摘要与来源链接。
 
 运行数据（在 `security.output_root/knowledge`，默认被 Git 忽略）：
 
@@ -66,9 +70,9 @@ jobs/、reports/、state/tombstones.json、state/current.json、state/writer.loc
 enabled_plugins = ["vasp", "data_export", "sumo", "knowledge"]
 
 [plugins.knowledge]
-workspace_id = "example"                                   # 已注册 workspace
-catalog_path = "DFT-Workbench/knowledge/catalog/sources.toml"
-vocabulary_path = "DFT-Workbench/knowledge/catalog/vocabulary.toml"
+workspace_id = "example"                                   # 已注册的 knowledge/ 目录
+catalog_path = "catalog/starter.toml"
+vocabulary_path = "catalog/vocabulary.toml"
 fetch_timeout_seconds = 30
 fetch_max_bytes = 8388608
 fetch_delay_ms = 300
@@ -80,7 +84,7 @@ ocr_enabled = true
 ocr_python_executable = "C:/path/to/python.exe"
 ocr_site_packages = "C:/path/to/ocr-site"
 ocr_engine = "rapidocr"
-ocr_model_manifest = "DFT-Workbench/knowledge/catalog/ocr-model.json"
+ocr_model_manifest = "catalog/ocr-model.json"
 ocr_dpi = 200
 ocr_min_native_chars = 40
 ocr_max_pages = 12
@@ -88,7 +92,7 @@ ocr_timeout_seconds = 180
 ocr_max_chars_per_page = 8000
 ```
 
-`catalog_path`/`vocabulary_path` 相对于 Workspace 根，经 `WorkspaceRegistry` 解析。
+`catalog_path`、`vocabulary_path` 及卡片的 `local_path` 都相对于 Workspace 根，经 `WorkspaceRegistry` 解析。此例的 Workspace 指向 checkout 的 `knowledge/`。启用自有集合时，请设置本机准备的来源目录。
 `pdf_python_executable` 为空时不解析 PDF，返回 `KNOWLEDGE_PDF_UNAVAILABLE`，不会静默跳过。
 
 可选的本机 MinerU PDF 分支（默认关闭；仅 PDF，其他格式完全走原策略）：
@@ -99,7 +103,7 @@ pdf_backend = "mineru"
 pdf_python_executable = "<mineru-venv>/Scripts/python.exe"  # 实际 MinerU 4.2.3 解释器
 mineru_site_packages = ""                                    # 可选：隔离 site 目录
 mineru_model_dir = "<absolute MinerU model.base_dir>"        # 含 MinerU-4_models_onnx
-mineru_model_manifest = "DFT-Workbench/knowledge/catalog/mineru-model.json"
+mineru_model_manifest = "catalog/mineru-model.json"
 mineru_timeout_seconds = 600
 # ocr_enabled / ocr_min_native_chars / ocr_max_pages /
 # ocr_max_chars_per_page / ocr_max_render_pixels 与 pdf_max_pages 复用为 MinerU 边界
@@ -122,7 +126,7 @@ dftw --json knowledge rebuild --incremental  # 复用未变化修订
 dftw --json knowledge tombstone --document X --reason "withdrawn"
 dftw --json knowledge tombstone --document X --reason "restore" --restore
 dftw --json knowledge verify                 # 完整性、快照哈希、chunk 定位抽样
-dftw --json knowledge bench --queries "DFT-Workbench/knowledge/evaluation/queries.toml" --synthetic "10000,100000"
+dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,100000"
 ```
 
 抓取只读取目录中已登记的 URL/本地路径；不存在“给一个 URL 就下载”的参数。
@@ -313,3 +317,5 @@ cursor 记录 `generation_id`、查询哈希和检索游标版本 `v`（当前�
 
 新空 home 可用 `dftw --home NEW starter init` 导出六张自有知识卡、词表和纯本地 catalog，注册 `starter` workspace；随后 `knowledge fetch` 只读这些卡片，不抓取网上资料。详见 [DELIVERY](DELIVERY.md)。
 starter 不携带生产索引、私有培训/案例、OCR 模型或第三方页面，版本适用性保持 unknown，不能替代真实 GaAs 或外部软件环境验收。
+
+版本参考与专题卡可在公开 Git checkout 中查阅。wheel 和 sdist 随附原有六张 starter 卡。各版本的 Workbench 读取能力见 [验证矩阵](P0_STATUS.md#v030-收口验收)。

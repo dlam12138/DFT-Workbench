@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.core.errors import WorkbenchError
+from dft_workbench.plugins.vasp.parser import electronic_common
 
 ORBITALS = {
     10: ["s", "p", "d"],
@@ -181,6 +183,241 @@ def test_native_reader_layouts_and_units(config: Config, tmp_path: Path, ispin: 
         assert "dx2-y2" in weights.data["rows"][0]["orbital_weights"]
 
 
+@pytest.mark.parametrize("repeated_nions", [2, 3])
+def test_procar_repeated_dimensions_delimit_second_spin(
+    config: Config, tmp_path: Path, repeated_nions: int,
+) -> None:
+    workspace, calc = write_calculation(tmp_path, ispin=2)
+    procar = make_procar(ispin=2).replace("spin component 1\n", "").replace(
+        "spin component 2", f"# of k-points:   2   # of bands:   2   # of ions:   {repeated_nions}"
+    )
+    (calc / "PROCAR").write_text(procar, encoding="utf-8")
+    workbench = make_workbench(config, workspace)
+    first = workbench.call("vasp.read_procar", workspace_id="synthetic", view="weights", limit=12)
+
+    if repeated_nions != 2:
+        assert first.errors[0].details["reason"] == "shape_mismatch"
+        return
+    assert first.status.value == "ok", first.to_jsonable()
+    assert first.data["total_rows"] == 24
+    assert {row["spin"] for row in first.data["rows"]} == {"up"}
+    second = workbench.call(
+        "vasp.read_procar", workspace_id="synthetic", view="weights",
+        offset=first.data["next_offset"], expected_id=first.data["dataset_id"], limit=12,
+    )
+    assert second.status.value == "ok", second.to_jsonable()
+    assert {row["spin"] for row in second.data["rows"]} == {"down"}
+    assert second.data["rows"][0]["orbital_weights"]["s"] > first.data["rows"][0]["orbital_weights"]["s"]
+
+
+def test_context_normalizes_bare_outcar_and_xml_logical_parameters(
+    config: Config, tmp_path: Path
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    incar = calc / "INCAR"
+    incar.write_text(incar.read_text(encoding="utf-8") + "LDAU = .FALSE.\n", encoding="utf-8")
+    outcar = calc / "OUTCAR"
+    outcar.write_text(outcar.read_text(encoding="utf-8") + "LDAU = F\n", encoding="utf-8")
+    vasprun = calc / "vasprun.xml"
+    vasprun.write_text(
+        vasprun.read_text(encoding="utf-8").replace(
+            "</parameters>", '<i name="LDAU" type="logical">F</i></parameters>'
+        ),
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert result.data["parameters"]["reported"]["LDAU"] is False
+    assert result.data["parameters"]["evidence"]["LDAU"]["source_agreement"] == "agree"
+    assert "LDAU" not in result.data["execution_parameter_conflicts"]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "LDAUU = 4.0 0.0 LSORBIT = T",
+        "MAGMOM = 2*1.0 4*0.0; LSORBIT = T",
+        "MAGMOM = 2*1.0 4*; LSORBIT = T",
+        "RWIGS = 2*1.0 4*0.0; LNONCOLLINEAR = T",
+        "NSW = 0;LSORBIT = T",
+    ],
+)
+def test_outcar_unsupported_mode_is_found_after_adjacent_settings(
+    config: Config, tmp_path: Path, setting: str
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(outcar.read_text(encoding="utf-8") + setting + "\n", encoding="utf-8")
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_eigenval", workspace_id="synthetic", view="states"
+    )
+
+    assert result.status.value == "invalid"
+    assert result.errors[0].code == "CALCULATION_INVALID"
+    assert result.errors[0].details["reason"] == "unsupported_layout"
+
+
+def test_outcar_reader_stops_before_mode_like_prose(config: Config, tmp_path: Path) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(
+        outcar.read_text(encoding="utf-8")
+        + "NSW = 0 definition example: LSORBIT = T\n",
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_eigenval", workspace_id="synthetic", view="states"
+    )
+
+    assert result.status.value == "ok", result.to_jsonable()
+
+
+@pytest.mark.parametrize("flag", ["LSORBIT", "LNONCOLLINEAR", "LHFCALC"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        ("",),
+        ("   ",),
+        ("", "F"),
+        ("F", ""),
+        ("   ", ".FALSE."),
+        (".FALSE.", "   "),
+    ],
+)
+def test_xml_empty_or_blank_mode_flags_reject_numeric_reader_in_any_order(
+    config: Config, tmp_path: Path, flag: str, values: tuple[str, ...]
+) -> None:
+    workspace, calc = write_calculation(tmp_path, include_context=False)
+    observations = "".join(f'<i name="{flag}" type="logical">{value}</i>' for value in values)
+    (calc / "vasprun.xml").write_text(
+        f'<modeling><parameters><i name="ISPIN">1</i>{observations}</parameters></modeling>',
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_eigenval", workspace_id="synthetic", view="states"
+    )
+
+    assert result.status.value == "invalid"
+    assert result.errors[0].code == "CALCULATION_INVALID"
+    assert result.errors[0].details["reason"] == "unsupported_layout"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("0", "F"), ("F", "0"), ("1", "T"), ("T", "1")],
+)
+def test_context_does_not_equate_xml_numeric_and_logical_observations(
+    config: Config, tmp_path: Path, first: str, second: str
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    vasprun = calc / "vasprun.xml"
+    vasprun.write_text(
+        '<modeling><parameters><i name="ISPIN">1</i>'
+        f'<i name="LDAU" type="logical">{first}</i>'
+        f'<i name="LDAU" type="logical">{second}</i>'
+        "</parameters></modeling>",
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert "LDAU" in result.data["execution_parameter_conflicts"]
+
+
+@pytest.mark.parametrize(("outcar_value", "xml_value"), [("0", "F"), ("1", "T")])
+def test_context_marks_invalid_numeric_logical_source_agreement_unknown(
+    config: Config, tmp_path: Path, outcar_value: str, xml_value: str
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(outcar.read_text(encoding="utf-8") + f"LDAU = {outcar_value}\n", encoding="utf-8")
+    vasprun = calc / "vasprun.xml"
+    vasprun.write_text(
+        vasprun.read_text(encoding="utf-8").replace(
+            "</parameters>",
+            f'<i name="LDAU" type="logical">{xml_value}</i></parameters>',
+        ),
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert result.data["parameters"]["evidence"]["LDAU"]["source_agreement"] == "unknown"
+
+
+def test_context_preserves_conflicts_between_valid_logical_sources(config: Config, tmp_path: Path) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(outcar.read_text(encoding="utf-8") + "LDAU = F\n", encoding="utf-8")
+    vasprun = calc / "vasprun.xml"
+    vasprun.write_text(
+        vasprun.read_text(encoding="utf-8").replace(
+            "</parameters>", '<i name="LDAU" type="logical">T</i></parameters>'
+        ),
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert result.data["parameters"]["evidence"]["LDAU"]["source_agreement"] == "conflict"
+    assert "LDAU" in result.data["execution_parameter_conflicts"]
+
+
+@pytest.mark.parametrize("repeated", ["R2SCAN", "SCAN"])
+def test_native_reader_ignores_xc_name_case_but_keeps_conflicts(
+    config: Config, tmp_path: Path, repeated: str,
+) -> None:
+    workspace, calc = write_calculation(tmp_path, ispin=2)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(
+        outcar.read_text(encoding="utf-8").replace("6.5.0", "6.4.2")
+        + f" METAGGA = R2scan\n METAGGA = {repeated}  LMAXTAU = 6\n",
+        encoding="utf-8",
+    )
+    vasprun = calc / "vasprun.xml"
+    vasprun.write_text(vasprun.read_text(encoding="utf-8").replace("6.5.0", "6.4.2"), encoding="utf-8")
+    workbench = make_workbench(config, workspace)
+    summary = workbench.call("vasp.read_electronic_context", workspace_id="synthetic").data
+    dos = workbench.call("vasp.read_doscar", workspace_id="synthetic", view="site", site_index=1)
+
+    if repeated == "R2SCAN":
+        assert "METAGGA" not in summary["execution_parameter_conflicts"]
+        assert dos.status.value == "ok", dos.to_jsonable()
+    else:
+        assert "METAGGA" in summary["execution_parameter_conflicts"]
+        assert dos.errors[0].details["reason"] == "unsupported_layout"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (" number of electron 32.0 magnetization 1.5\n number of electron 32.0 magnetization -0.187\n", -0.187),
+        (" total magnetization = 2.0\n number of electron 32.0 magnetization 1.0\n", 2.0),
+        (" number of electron 32.0 magnetization 1.0invalid\n", None),
+        (" number of electron 32.0 magnetization 1.0 0.5 0.0\n", None),
+        (" number of electron 32.0 magnetization \n", None),
+    ],
+)
+def test_context_reads_reported_cell_magnetization(
+    config: Config, tmp_path: Path, lines: str, expected: float | None,
+) -> None:
+    workspace, calc = write_calculation(tmp_path, ispin=2)
+    outcar = calc / "OUTCAR"
+    outcar.write_text(outcar.read_text(encoding="utf-8") + lines, encoding="utf-8")
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert result.data["total_magnetization_muB_per_cell"] == expected
+
+
 @pytest.mark.parametrize(
     ("command", "file_name", "content", "params", "reason"),
     [
@@ -321,6 +558,11 @@ def test_context_views_report_evidence_and_never_open_forbidden_files(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspace, calc = write_calculation(tmp_path)
+    (calc / "KPOINTS").write_text(
+        "Band path\n20 ! points per segment\nline mode\nfractional\n"
+        "0 0 0 G\n.5 0 0 ! X\n\n.5 0 0 X\n.5 .5 0 # M\n",
+        encoding="utf-8",
+    )
     for name in ("POTCAR", "WAVECAR", "CHG", "CHGCAR", "LOCPOT"):
         (calc / name).write_text("DO_NOT_OPEN_" + name, encoding="utf-8")
     workbench = make_workbench(config, workspace)
@@ -358,7 +600,151 @@ def test_context_views_report_evidence_and_never_open_forbidden_files(
         {"site_index": 2, "element": "As", "fractional_coordinates": [0.5, 0.5, 0.5]},
     ]
     kpath = workbench.call("vasp.read_electronic_context", workspace_id="synthetic", view="kpath", limit=8)
+    assert kpath.data["points_per_segment"] == 20
+    assert kpath.data["coordinate_system"] == "Reciprocal"
     assert [row["start"]["label"] for row in kpath.data["rows"]] == ["G", "X"]
+    assert [row["end"]["label"] for row in kpath.data["rows"]] == ["X", "M"]
+
+
+@pytest.mark.parametrize(
+    ("outcar", "xml_version", "expected_status", "expected_versions", "markers", "unrecognized"),
+    [
+        pytest.param(
+            b" vasp.6.5.0 15Apr\n vasp.\n", "6.5.0", "unresolved", ["6.5.0"], 2, 1,
+            id="valid-and-empty-marker-is-unresolved",
+        ),
+        pytest.param(
+            b" vasp.6.5.0 15Apr\r vasp.6.4.3 14Apr\r", "6.5.0", "conflicting",
+            ["6.4.3", "6.5.0"], 2, 0, id="cr-only-run-headers-conflict",
+        ),
+        pytest.param(
+            b" vasp.6.4.3(build)\n", "6.4.3", "observed_supported", ["6.4.3"], 1, 0,
+            id="parenthesized-build-suffix-keeps-version",
+        ),
+        pytest.param(
+            b" vasp.6.4.2 20Jul23\n", "6.4.2", "observed_supported", ["6.4.2"], 1, 0,
+            id="supported-6-4-2",
+        ),
+        pytest.param(
+            b" vasp.6.4.99 24Sep2024\n", "6.4.99", "unsupported", ["6.4.99"], 1, 0,
+            id="unreviewed-6-4-patch",
+        ),
+        pytest.param(
+            b" vasp.6.3.8 24Sep2024\n", "6.3.8", "unsupported", ["6.3.8"], 1, 0,
+            id="unsupported-6-3-x",
+        ),
+        pytest.param(
+            b" vasp.5.4.4 24Sep2024\n", "5.4.4", "unsupported", ["5.4.4"], 1, 0,
+            id="unsupported-5-4-4",
+        ),
+        pytest.param(
+            b" vasp.6.5.0 15Apr\n"
+            b"| documentation vasp.4.4\nCOPYR = software VASP.\n"
+            b"GGA_COMPAT = T compatible to vasp.4.4-vasp.4.6\n",
+            "6.5.0", "observed_supported", ["6.5.0"], 1, 0,
+            id="supported-header-ignores-body-references",
+        ),
+        pytest.param(
+            b"\xef\xbb\xbf vasp.6.5.0 15Apr\n", "6.5.0", "observed_supported",
+            ["6.5.0"], 1, 0, id="utf8-bom-keeps-electronic-compatibility",
+        ),
+    ],
+)
+def test_context_version_evidence_uses_shared_outcar_run_header_parser(
+    config: Config,
+    tmp_path: Path,
+    outcar: bytes,
+    xml_version: str,
+    expected_status: str,
+    expected_versions: list[str],
+    markers: int,
+    unrecognized: int,
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    (calc / "OUTCAR").write_bytes(outcar)
+    xml_path = calc / "vasprun.xml"
+    xml_text = xml_path.read_text(encoding="utf-8")
+    xml_path.write_text(
+        xml_text.replace('name="version">6.5.0', f'name="version">{xml_version}'),
+        encoding="utf-8",
+    )
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_electronic_context", workspace_id="synthetic"
+    )
+
+    evidence = result.data["version_evidence"]
+    assert evidence["status"] == expected_status
+    assert evidence["reported_versions"] == expected_versions
+    assert evidence["outcar_marker_count"] == markers
+    assert evidence["outcar_unrecognized_count"] == unrecognized
+    source = next(item for item in result.data["source_files"] if item["role"] == "OUTCAR")
+    assert source["size_bytes"] == len(outcar)
+    assert source["sha256"] == hashlib.sha256(outcar).hexdigest()
+
+
+@pytest.mark.parametrize("value", ["", "6.4.2-private-canary", "<ignored/>6.4.2"])
+def test_context_does_not_echo_or_trust_malformed_xml_version(config: Config, tmp_path: Path, value: str) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    xml_path = calc / "vasprun.xml"
+    xml = xml_path.read_text(encoding="utf-8")
+    xml_path.write_text(xml.replace('name="version">6.5.0', f'name="version">{value}'), encoding="utf-8")
+
+    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    evidence = result.data["version_evidence"]
+    assert evidence["status"] == "unresolved"
+    assert evidence["reported_versions"] == ["6.5.0"]
+    assert evidence["xml_unrecognized_count"] == 1
+    assert "private-canary" not in str(result.to_jsonable())
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\r"], ids=["crlf", "cr-only"])
+def test_context_outcar_line_limit_accepts_exact_cr_boundary_and_preserves_source(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: bytes
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    records = (calc / "OUTCAR").read_bytes().splitlines()
+    records[0] = b"\xef\xbb\xbf" + records[0]
+    records.extend([b""] * (12 - len(records)))
+    outcar = newline.join(records) + newline
+    assert len(outcar.splitlines()) == 12
+    monkeypatch.setattr(electronic_common, "MAX_LINES", 12)
+    (calc / "OUTCAR").write_bytes(outcar)
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_electronic_context", workspace_id="synthetic"
+    )
+
+    assert result.status.value == "ok", result.to_jsonable()
+    assert result.data["version_evidence"]["reported_versions"] == ["6.5.0"]
+    source = next(item for item in result.data["source_files"] if item["role"] == "OUTCAR")
+    assert source["size_bytes"] == len(outcar)
+    assert source["sha256"] == hashlib.sha256(outcar).hexdigest()
+
+
+def test_context_outcar_line_limit_rejects_excess_mixed_cr_records(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, calc = write_calculation(tmp_path)
+    records = (calc / "OUTCAR").read_bytes().splitlines()
+    records[0] = b"\xef\xbb\xbf" + records[0]
+    records.extend([b"padding"] * 5)
+    separators = (b"\r", b"\r\n", b"\n")
+    outcar = b"".join(
+        record + separators[index % len(separators)] for index, record in enumerate(records)
+    )
+    assert len(outcar.splitlines()) == 13
+    assert outcar.count(b"\n") < 12
+    monkeypatch.setattr(electronic_common, "MAX_LINES", 12)
+    (calc / "OUTCAR").write_bytes(outcar)
+
+    result = make_workbench(config, workspace).call(
+        "vasp.read_electronic_context", workspace_id="synthetic"
+    )
+
+    assert result.status.value == "invalid", result.to_jsonable()
+    assert result.errors[0].details["reason"] == "record_limit"
 
 
 @pytest.mark.parametrize(

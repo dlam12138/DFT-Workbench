@@ -206,4 +206,11 @@ Sumo 接手修复补充：gzip 的压缩总量和展开总量分别计费，快�
 - 服务器设置窗口在本机打开。它保存 `compute.toml` 中的站点字段和 SSH 文件路径。保存使用 Windows `msvcrt.LK_NBLCK` 字节锁保护读改写，并核对 revision 以检测外部修改；没有 POSIX `fcntl` 后备。用户点击预检后才发起 SSH，预检绑定窗口已载入的保存版本。
 - `dftw compute check` 根据已登记别名使用相同的 SSH 认证和超时限制，执行固定的只读路径、权限和调度查询。仅返回逐项状态，输入文件检查限于元数据，远端诊断及查询内容不进入结果。
 - 用户用本机交互批准指定计划。批准绑定当前脚本和配置摘要，提交按本地作业号原子认领。SSH 回执缺失时，只查询已有回执并保留根据站点核对的机会。同一 OS 账号下可执行任意命令的进程属于受信本机边界。
+- `dftw compute sync` 按保存的回执限定集群和作业号，同时匹配账号和完整作业名。排队摘要限于预置原因码和可解析的 UTC 时间，节点明细在站端过滤。确认终态需匹配 `sacct` 的主作业记录。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+- `dftw compute watch` 在受信本机 CLI 内按间隔复用 `sync`。一批最多包含 20 个显式指定的 Workbench 作业号，CLI 在查询前检查作业号格式和重复项，并依序处理。每个作业的自动取回沿用各自的终态、计划、回执和批准校验。等待 SSH 客户端期间按 Ctrl+C 会触发本机进程清理。[作业跟踪](COMPUTE_JOBS.md#长时间排队)
+- `dftw compute analyze-scan` 在受信本机入口先检查归档目录是否在已配置的 `allowed_roots` 内，再核对已发布结果及终态账本。清单的 Slurm 状态和退出码须与账本一致。分析只使用清单内的基础文件，复制前检查逐文件大小和链接。在 `security.output_root/compute_jobs/staging` 下重新校验复制字节的大小及 SHA-256，再交给本次调用的只读工作区。工作区快照在内存中维护，临时输入目录在命令退出前清理。原归档、账本和持久工作区登记保持只读。[归档分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+- 显式使用 `analyze-scan --watch` 时，在全部作业号、分析参数和目录范围校验后，才调用批量 `watch --fetch` 的本机查询与取回流程。账本观测和归档按原取回规则保存。科学分析阶段重新核验整组归档与成功终态。[跟踪后分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+- `analyze-scan --report NAME` 在跟踪前核对单层目录名、链接链及目标是否已存在。报告在独占暂存目录写入并回读，发布前复核路径，以 Windows 同卷无覆盖重命名将完整目录发布到 `security.output_root/compute_jobs/scan_reports`。清单使用归档相对路径及已核验的文件摘要。[保存扫描报告](COMPUTE_JOBS.md#保存扫描报告)
+- `compute list-scan-reports` 在同一固定集合中只读枚举最多 10,000 个直接子项，完成枚举和分页后才打开本页清单。它检查路径链和三个固定成员的类型，每份清单受 64 KiB 和 `security.max_file_size_bytes` 中的较低值约束。输出限于安全报告名、固定摘要字段和错误码。大小与摘要校验由 `verify-scan-report` 执行。[查找扫描报告](COMPUTE_JOBS.md#查找扫描报告)
+- `compute verify-scan-report NAME` 按同一报告名规则，就地只读打开报告目录中的三个固定普通文件。检查路径链及读取预算，并以读取的同一批字节核对大小、SHA-256 和内容关系。显式加 `--verify-inputs` 时，报告校验通过后按已验证的 `run_id` 和 `allowed_roots` 检查固定归档路径，复用本机只读计划、批准、账本及结果校验。清单中的归档路径只作数据核对。校验结果对应本次逐项读取。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 - SSH 客户端使用经核验的主机密钥、批处理身份验证和固定命令。服务器已准备的输入与派生运行目录分离，势文件使用站点已有引用。本机只为已通过批准绑定校验的计划取回其固定清单。DOS 计划仅额外允许 `DOSCAR`，结果文件经大小与哈希核验，下载到独占 staging 后以同卷 `os.rename` no-replace 发布到输出根；不保留逐文件或 manifest-last 后备。SSH 原始输出和凭据留在各自的本机/站点边界。[配置与操作](COMPUTE_JOBS.md) · [OpenSSH 配置手册](https://man.openbsd.org/ssh_config.5)

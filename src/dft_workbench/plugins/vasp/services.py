@@ -25,8 +25,10 @@ from .comparison_policy import (
     SCAN_PROTOCOLS,
     SUPPORTED_VASP_VERSIONS,
     UNSUPPORTED_ACTIVE_FIELDS,
+    _ordered_potential_type_count,
     evaluate_comparison,
-    values_equal,
+    parameter_values_equal,
+    regular_gamma_mesh,
 )
 from .parser.inputs import parse_incar, parse_kpoints, parse_potcar_metadata, parse_structure, pymatgen_version
 from .parser.oszicar import _is_access_denied, parse_oszicar
@@ -40,6 +42,77 @@ def _finite_energy(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
         return None
     return float(value)
+
+
+def _outcar_potcar_fallback(
+    outcar: dict[str, Any] | None,
+    structure: Any,
+    source_identity: dict[str, Any],
+) -> dict[str, Any] | None:
+    candidate = outcar.get("potcar_metadata") if isinstance(outcar, dict) else None
+    if not isinstance(candidate, dict) or candidate.get("status") != "ok":
+        return None
+    structure_data = structure.model_dump(mode="json") if hasattr(structure, "model_dump") else structure
+    species = structure_data.get("species") if isinstance(structure_data, dict) else None
+    titles, enmax, vrhfin = (
+        candidate.get("titel"), candidate.get("enmax"), candidate.get("vrhfin_elements")
+    )
+    if (
+        not isinstance(species, list)
+        or not species
+        or not isinstance(titles, list)
+        or not isinstance(enmax, list)
+        or not isinstance(vrhfin, list)
+        or len(titles) != len(enmax)
+        or len(titles) != len(vrhfin)
+        or not all(type(title) is str and title for title in titles)
+        or not all(_finite_energy(value) is not None and value > 0 for value in enmax)
+    ):
+        return None
+    ordered_groups: list[str] = []
+    for symbol in species:
+        if type(symbol) is not str or not symbol:
+            return None
+        if not ordered_groups or symbol != ordered_groups[-1]:
+            ordered_groups.append(symbol)
+    if not ordered_groups or len(set(ordered_groups)) != len(ordered_groups):
+        return None
+
+    blocks = list(zip(titles, enmax, vrhfin, strict=True))
+    expected_count = len(ordered_groups)
+    if len(blocks) == 2 * expected_count and expected_count >= 2 and blocks[:expected_count] == blocks[expected_count:]:
+        blocks = blocks[:expected_count]
+    if (
+        len(blocks) != expected_count
+        or [block[2] for block in blocks] != ordered_groups
+    ):
+        return None
+    metadata = {"status": "ok", "titel": [block[0] for block in blocks], "enmax": [block[1] for block in blocks]}
+    record = {"structure_final": structure_data, "potcar_metadata": metadata}
+    if _ordered_potential_type_count(record) != expected_count:
+        return None
+    relative_path = source_identity.get("relative_path")
+    sha256 = source_identity.get("sha256")
+    if (
+        source_identity.get("role") != "OUTCAR"
+        or not isinstance(relative_path, str)
+        or not relative_path
+        or relative_path.startswith(("/", "\\"))
+        or (len(relative_path) > 1 and relative_path[1] == ":")
+        or any(part == ".." for part in relative_path.replace("\\", "/").split("/"))
+        or not isinstance(sha256, str)
+        or len(sha256) != 64
+        or any(character not in "0123456789abcdef" for character in sha256)
+    ):
+        return None
+    return {
+        **metadata,
+        "max_enmax": max(block[1] for block in blocks),
+        "evidence_kind": "outcar_potcar_headers_weak",
+        "source_role": "OUTCAR",
+        "source_file": relative_path,
+        "sha256": sha256,
+    }
 
 
 @dataclass
@@ -460,11 +533,19 @@ class VaspService:
             "unrecognized_marker_count": unrecognized_count,
             "observations": version_observations,
         }
+        potcar_missing = False
         try:
             potcar_path = self._calculation_file(workspace_id, root, base, "POTCAR")
         except WorkbenchError as exc:
             warnings.append(f"POTCAR metadata skipped ({exc.code}).")
             potcar_path = None
+        if potcar_path is None:
+            try:
+                (base / "POTCAR").lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                potcar_missing = True
+            except OSError:
+                pass
         if potcar_path is not None:
             try:
                 sources.append(source_file(root, potcar_path, "POTCAR_METADATA"))
@@ -477,12 +558,14 @@ class VaspService:
 
         def parameter_source_entry(field_name: str, source_name: str, values: dict[str, Any], evidence_kind: str) -> dict[str, Any]:
             identity = source_identities.get(source_name, {})
-            available = field_name in values and values[field_name] is not None
+            present = field_name in values
+            available = present and values[field_name] is not None
             source_parse = incar if source_name == "INCAR" else vasprun
             parsed = isinstance(source_parse, dict) and (
                 source_name != "vasprun.xml" or source_parse.get("status") == "ok"
             )
             return {
+                "present": present,
                 "available": available,
                 "value": values.get(field_name) if available else None,
                 "source_file": identity.get("relative_path"),
@@ -500,7 +583,7 @@ class VaspService:
             incar_side = parameter_source_entry(key, "INCAR", incar_parameters, "input_request")
             xml_side = parameter_source_entry(key, "vasprun.xml", xml_parameters, "xml_reported_parameter")
             if incar_side["available"] and xml_side["available"]:
-                agreement = "agree" if values_equal(incar_side["value"], xml_side["value"]) else "conflict"
+                agreement = "agree" if parameter_values_equal(key, incar_side["value"], xml_side["value"]) else "conflict"
             elif incar_side["available"] or xml_side["available"]:
                 agreement = "single_source"
             else:
@@ -525,6 +608,9 @@ class VaspService:
             }
 
         parser_by_source = {"OUTCAR": outcar, "OSZICAR": oszicar, "vasprun.xml": vasprun}
+        outcar_final_section = (
+            outcar.get("final_energy_output_section_index") if isinstance(outcar, dict) else None
+        )
 
         def records_for_energy(source_name: str, quantity: str) -> tuple[list[dict[str, Any]], int | None]:
             parsed = parser_by_source.get(source_name)
@@ -535,6 +621,9 @@ class VaspService:
                 if not records and parsed.get(quantity) is not None:
                     records = [{"value_eV": parsed.get(quantity)}]
                 return records if isinstance(records, list) else [], len(records) if isinstance(records, list) else None
+            if source_name == "OSZICAR":
+                records = (parsed.get("energy_records") or {}).get(quantity, [])
+                return records if isinstance(records, list) else [], len(records) if isinstance(records, list) else None
             steps = parsed.get("ionic_steps")
             if not isinstance(steps, list):
                 return [], None
@@ -544,9 +633,50 @@ class VaspService:
                     "value_eV": step.get(quantity),
                 }
                 for index, step in enumerate(steps)
-                if isinstance(step, dict) and step.get(quantity) is not None
+                if isinstance(step, dict)
             ]
             return records, len(steps)
+
+        def physical_step_sequence(
+            source_name: str,
+            parsed: dict[str, Any] | None,
+            raw_records: list[dict[str, Any]],
+        ) -> tuple[int | None, bool]:
+            if not isinstance(parsed, dict):
+                return None, False
+            if source_name == "OUTCAR":
+                count = parsed.get("energy_summary_block_count")
+                step_records = [record for record in raw_records if type(record.get("ionic_step")) is int]
+                steps = [record.get("ionic_step") for record in step_records]
+                complete = (
+                    type(count) is int
+                    and count > 0
+                    and all(record.get("ionic_step_sequence_complete") is True for record in raw_records)
+                    and len(step_records) == count
+                    and steps == list(range(1, count + 1))
+                    and all(_finite_energy(record.get("value_eV")) is not None for record in step_records)
+                )
+            elif source_name == "OSZICAR":
+                count = len(raw_records)
+                steps = [record.get("ionic_step") for record in raw_records]
+                complete = (
+                    count > 0
+                    and steps == list(range(1, count + 1))
+                    and all(_finite_energy(record.get("value_eV")) is not None for record in raw_records)
+                )
+            else:
+                source_steps = parsed.get("ionic_steps")
+                if not isinstance(source_steps, list):
+                    return None, False
+                count = len(source_steps)
+                steps = [record.get("ionic_step") for record in raw_records]
+                complete = (
+                    count > 0
+                    and len(raw_records) == count
+                    and steps == list(range(1, count + 1))
+                    and all(_finite_energy(record.get("value_eV")) is not None for record in raw_records)
+                )
+            return (count if type(count) is int and count > 0 else None), complete
 
         energy_evidence: dict[str, Any] = {}
         for quantity in ENERGY_QUANTITIES:
@@ -554,11 +684,27 @@ class VaspService:
             selected_identity = source_identities.get(selected_name, {}) if selected_name else {}
             observations: list[dict[str, Any]] = []
             availability: list[dict[str, Any]] = []
+            records_by_source: dict[str, list[dict[str, Any]]] = {}
+            step_counts_by_source: dict[str, int | None] = {}
+            step_sequence_complete_by_source: dict[str, bool] = {}
+            invalid_final_record_seen = False
             for source_name in ("OUTCAR", "OSZICAR", "vasprun.xml"):
                 parsed = parser_by_source.get(source_name)
                 raw_records, record_count = records_for_energy(source_name, quantity)
+                records_by_source[source_name] = raw_records
+                step_count, step_sequence_complete = physical_step_sequence(source_name, parsed, raw_records)
+                step_counts_by_source[source_name] = step_count
+                step_sequence_complete_by_source[source_name] = step_sequence_complete
                 finite_count = 0
                 nonfinite_count = 0
+                invalid_final_record = (
+                    bool(raw_records)
+                    and (
+                        not isinstance(raw_records[-1], dict)
+                        or _finite_energy(raw_records[-1].get("value_eV")) is None
+                    )
+                )
+                invalid_final_record_seen = invalid_final_record_seen or invalid_final_record
                 identity = source_identities.get(source_name, {})
                 for ordinal, raw_record in enumerate(raw_records, start=1):
                     if not isinstance(raw_record, dict):
@@ -570,6 +716,11 @@ class VaspService:
                     finite_count += 1
                     raw_step = raw_record.get("ionic_step")
                     step_index = raw_step if type(raw_step) is int and raw_step > 0 else None
+                    is_final_record = ordinal == record_count if type(record_count) is int else None
+                    if source_name == "OUTCAR" and type(outcar_final_section) is int and is_final_record is not None:
+                        is_final_record = (
+                            is_final_record and raw_record.get("output_section_index") == outcar_final_section
+                        )
                     observations.append(
                         {
                             "quantity": quantity,
@@ -581,7 +732,9 @@ class VaspService:
                             "record_ordinal": ordinal,
                             "record_count": record_count,
                             "ionic_step_index": step_index,
-                            "is_final_record": ordinal == record_count if type(record_count) is int else None,
+                            "ionic_step_count": step_count,
+                            "ionic_step_sequence_complete": step_sequence_complete,
+                            "is_final_record": is_final_record,
                         }
                     )
                 if files[source_name] is None:
@@ -590,6 +743,8 @@ class VaspService:
                     state = "unavailable"
                 elif isinstance(parsed, dict) and parsed.get("status") == "unreadable":
                     state = "unreadable"
+                elif invalid_final_record and finite_count:
+                    state = "invalid_final_record"
                 elif finite_count:
                     state = "available"
                 elif nonfinite_count:
@@ -606,14 +761,49 @@ class VaspService:
                 )
 
             final_observations = [item for item in observations if item.get("is_final_record") is True]
+            selected_value = _finite_energy(energies.get(quantity))
+            selection_matches_final: bool | None = None
+            if selected_name is not None and selected_value is not None:
+                # A finite value is usable only when its legacy-selected source record is the observed final record.
+                selected_final_observations = [
+                    item for item in final_observations if item.get("role") == selected_name
+                ]
+                selection_matches_final = len(selected_final_observations) == 1
+                if selection_matches_final:
+                    final_observation = selected_final_observations[0]
+                    selection_matches_final = (
+                        final_observation.get("record_ordinal") == final_observation.get("record_count")
+                        and math.isclose(final_observation["value_eV"], selected_value, rel_tol=0, abs_tol=1e-12)
+                    )
+                    if selected_name in {"OUTCAR", "OSZICAR"}:
+                        selected_records = [
+                            (ordinal, record)
+                            for ordinal, record in enumerate(records_by_source.get(selected_name, []), start=1)
+                            if isinstance(record, dict) and record.get("legacy_selected") is True
+                        ]
+                        selection_matches_final = selection_matches_final and len(selected_records) == 1
+                        if selection_matches_final:
+                            ordinal, selected_record = selected_records[0]
+                            selected_record_value = _finite_energy(selected_record.get("value_eV"))
+                            selection_matches_final = (
+                                ordinal == final_observation.get("record_ordinal")
+                                and selected_record_value is not None
+                                and math.isclose(selected_record_value, selected_value, rel_tol=0, abs_tol=1e-12)
+                            )
+                        if selection_matches_final and selected_name == "OUTCAR" and type(outcar_final_section) is int:
+                            selection_matches_final = selected_record.get("output_section_index") == outcar_final_section
             comparisons: list[dict[str, Any]] = []
             for left, right in itertools.combinations(final_observations, 2):
                 if left["role"] == right["role"]:
                     continue
                 left_step = left.get("ionic_step_index")
                 right_step = right.get("ionic_step_index")
-                left_count = left.get("record_count")
-                right_count = right.get("record_count")
+                left_record_count = left.get("record_count")
+                right_record_count = right.get("record_count")
+                left_step_count = step_counts_by_source.get(left["role"])
+                right_step_count = step_counts_by_source.get(right["role"])
+                left_sequence_complete = step_sequence_complete_by_source.get(left["role"]) is True
+                right_sequence_complete = step_sequence_complete_by_source.get(right["role"]) is True
                 has_identity = bool(
                     left.get("sha256")
                     and right.get("sha256")
@@ -625,17 +815,31 @@ class VaspService:
                     and type(left_step) is int
                     and type(right_step) is int
                     and left_step > 0
+                    and type(left_step_count) is int
+                    and left_step_count > 0
+                    and type(right_step_count) is int
+                    and right_step_count > 0
+                    and left_sequence_complete
+                    and right_sequence_complete
                     and left_step == right_step
-                    and type(left_count) is int
-                    and left_count > 0
-                    and left_count == right_count
-                    and left_step == left_count
-                    and right_step == right_count
+                    and left_step_count == right_step_count
+                    and left_step == left_step_count
+                    and right_step == right_step_count
                 )
-                if not has_identity or left_step is None or right_step is None or left_count is None or right_count is None:
+                if (
+                    not has_identity
+                    or left_step is None
+                    or right_step is None
+                    or type(left_step_count) is not int
+                    or type(right_step_count) is not int
+                    or left_record_count is None
+                    or right_record_count is None
+                    or not left_sequence_complete
+                    or not right_sequence_complete
+                ):
                     relation = "unresolved"
                     delta = None
-                elif left_step != right_step or left_count != right_count:
+                elif left_step != right_step or left_step_count != right_step_count:
                     relation = "different_final_step"
                     delta = None
                 elif not aligned:
@@ -650,23 +854,32 @@ class VaspService:
                         "right_source": right["role"],
                         "left_step_index": left_step,
                         "right_step_index": right_step,
-                        "left_record_count": left_count,
-                        "right_record_count": right_count,
+                        "left_record_count": left_record_count,
+                        "right_record_count": right_record_count,
+                        "left_ionic_step_count": left_step_count,
+                        "right_ionic_step_count": right_step_count,
                         "relation": relation,
                         "delta_eV": delta,
                     }
                 )
             relations = {item["relation"] for item in comparisons}
             source_roles = {item["role"] for item in observations}
-            if not observations:
+            has_invalid_final_record = invalid_final_record_seen
+            if "contradictory" in relations:
+                alignment_status = "contradictory"
+                alignment_reason = "aligned_sources_disagree"
+            elif has_invalid_final_record:
+                alignment_status = "unresolved"
+                alignment_reason = "source_final_record_invalid"
+            elif selection_matches_final is False:
+                alignment_status = "unresolved"
+                alignment_reason = "selected_source_final_record_mismatch"
+            elif not observations:
                 alignment_status = "missing"
                 alignment_reason = "no_finite_observation"
             elif len(source_roles) == 1:
                 alignment_status = "single_source"
                 alignment_reason = None
-            elif "contradictory" in relations:
-                alignment_status = "contradictory"
-                alignment_reason = "aligned_sources_disagree"
             elif "different_final_step" in relations:
                 alignment_status = "different_final_step"
                 alignment_reason = "final_records_do_not_align"
@@ -690,6 +903,7 @@ class VaspService:
                 "alignment": {
                     "status": alignment_status,
                     "reason": alignment_reason,
+                    "selected_record_matches_final": selection_matches_final,
                     "tolerance_eV": 1e-5,
                     "relative_tolerance": 0,
                     "comparisons": comparisons,
@@ -730,6 +944,10 @@ class VaspService:
                 "policy_version": POLICY_VERSION,
             }
 
+        potcar_metadata = parse_potcar_metadata(potcar_path) if potcar_path is not None else None
+        if potcar_metadata is None and potcar_missing:
+            potcar_metadata = _outcar_potcar_fallback(outcar, final_structure, outcar_identity)
+
         data = {
             "schema_version": "1.0",
             "workspace_id": workspace_id,
@@ -746,7 +964,7 @@ class VaspService:
             "parameter_evidence": parameter_evidence,
             "version_evidence": version_evidence,
             "kpoints": kpoints,
-            "potcar_metadata": parse_potcar_metadata(potcar_path) if potcar_path is not None else None,
+            "potcar_metadata": potcar_metadata,
             "energies": energies,
             "energy_evidence": energy_evidence,
             "force_summary": outcar.get("force_summary") if outcar else None,
@@ -1226,6 +1444,18 @@ class VaspService:
                 policy["comparability"] = "unknown"
                 policy["evidence_grade"] = "NOT_YET_TRUSTED"
 
+        axis_sources = {}
+        if purpose in {"kmesh_convergence", "lattice_scan"}:
+            axis_sources = {
+                (record["requested_index"], source["role"]): {
+                    "role": source["role"],
+                    "path": source["relative_path"],
+                    "sha256": source["sha256"],
+                }
+                for record in readable
+                for source in record.get("source_files", ())
+                if source["role"] in {"KPOINTS", "POSCAR", "CONTCAR", "vasprun.xml"}
+            }
         scan_points: list[dict[str, Any]] = []
         if purpose == "encut_convergence":
             for item in calculations:
@@ -1247,9 +1477,25 @@ class VaspService:
                         "energy_source": energy_evidence.get("selected_source"),
                     }
                 )
+        elif purpose == "kmesh_convergence":
+            for item in calculations:
+                mesh = regular_gamma_mesh(item.get("kpoints"))
+                energy_evidence = ((item.get("energy_evidence") or {}).get(energy_quantity) or {})
+                scan_points.append(
+                    {
+                        "requested_index": item["requested_index"],
+                        "calculation_path": item["calculation_path"],
+                        "kmesh": mesh,
+                        "kmesh_source": "KPOINTS" if mesh is not None else None,
+                        "axis_source": axis_sources.get((item["requested_index"], "KPOINTS")) if mesh is not None else None,
+                        "energy_eV": (item.get("energies") or {}).get(energy_quantity),
+                        "energy_source": energy_evidence.get("selected_source"),
+                    }
+                )
         elif purpose == "lattice_scan":
             for item in calculations:
                 structure = item.get("structure_final") or item.get("structure_initial") or {}
+                structure_role = structure.get("source_file", "vasprun.xml") if structure else None
                 energy_evidence = ((item.get("energy_evidence") or {}).get(energy_quantity) or {})
                 scan_points.append(
                     {
@@ -1257,6 +1503,7 @@ class VaspService:
                         "calculation_path": item["calculation_path"],
                         "lattice_angstrom": structure.get("lattice"),
                         "fractional_coordinates": structure.get("fractional_coordinates"),
+                        "axis_source": axis_sources.get((item["requested_index"], structure_role)),
                         "energy_eV": (item.get("energies") or {}).get(energy_quantity),
                         "energy_source": energy_evidence.get("selected_source"),
                     }

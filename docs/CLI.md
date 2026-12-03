@@ -59,9 +59,22 @@ dftw --json call vasp.check_stage_handoff --params '{"source_workspace_id":"cata
 
 `vasp.check_stage_handoff` 比较松弛阶段 `CONTCAR` 与静态阶段 `POSCAR` 的受限交接证据，并报告收敛和参数差异；字节相同不证明几何等价。
 
-`vasp.compare_calculations` 默认使用 `settings_audit`，也可请求 `encut_convergence`、`lattice_scan` 或 `energy_ranking`。能量定义和扫描协议以 Schema 声明值为准。命令记录证据和限制，不执行能量排序；公开 R1 的 `energy_ranking` 在缺少 execution-bound potential identity 时保持 `unknown`。完整输出和容差见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
+`vasp.compare_calculations` 默认使用 `settings_audit`，也可请求 `encut_convergence`、`kmesh_convergence`、`lattice_scan` 或 `energy_ranking`。能量定义和扫描协议以 Schema 声明值为准。命令记录证据和限制，不执行能量排序；公开 R1 的 `energy_ranking` 在缺少 execution-bound potential identity 时保持 `unknown`。完整输出和容差见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
 
-比较适用性绑定于版本证据：只有行首 OUTCAR run header 中、完整且有界的数值 token 精确等于 `6.5.0` 时，才会启用已审查的条件分支；忽略 OUTCAR 正文中的版本引用。格式错误的 header，或同一文件中同时存在有效和无法识别的 header，都会使适用性保持 `unknown`。比较 active-U 数组还要求证明结构元素顺序与 TITEL 元数据行的对应关系，并逐个独立检查子数组。ENCUT 扫描点使用 XML 优先的比较值；能量来源只有在定义相同且末步可证明对齐时才比较。字段解释见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
+比较适用性由行首 OUTCAR run header 中完整的版本号决定。支持精确的 `6.4.0`、`6.4.1`、`6.4.2`、`6.4.3` 和 `6.5.0`。存在无法识别的 header 时，适用性保持 `unknown`。已确认的版本不同会产生 `version.mismatch`，收敛扫描随即停在单点回读，跨点能量差与拟合保持空值。比较 active-U 数组还要求证明结构元素顺序与 TITEL 元数据行的对应关系，并逐个独立检查子数组。ENCUT 扫描点使用 XML 优先的比较值。能量来源只有在定义相同且末步可证明对齐时才比较。字段解释见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
+
+## 跨目录收敛分析
+
+对同一工作区内已有的计算目录启用 `convergence`，并指定能量阈值，单位为 meV/atom。
+
+```powershell
+dftw plugins enable convergence
+dftw --json call convergence.analyze --params '{"workspace_id":"catalyst-project","calculation_paths":["cutoff-400","cutoff-450","cutoff-500","cutoff-550"],"scan_type":"encut","energy_tolerance_mev_per_atom":1}'
+```
+
+`scan_type` 还可选 `kmesh`（无偏移规则 Γ 网格）和 `lattice`（固定分数坐标的均匀晶胞缩放）。使用 `energy_quantity` 选择一种明确的能量定义。判定限于传入样本及其可比性证据，输出保留缺失值和不满足判定的原因。示例阈值由调用者按研究目标指定。见 [数据契约](DATA_SCHEMA.md#54-跨目录收敛分析)。
+
+`lattice` 可附加 `fit_lattice: true` 请求五点局部二次拟合。拟合使用同一请求能量阈值限制最大残差，并要求唯一采样最低点两侧各有两个样本及有效的局部曲率与顶点。结果限于提交的局部能量曲线。其他扫描类型启用此参数时返回 `ARGUMENT_INVALID`。
 
 ## 电子结构分析与导出
 
@@ -143,10 +156,28 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 | `dftw call compute_jobs.prepare --params JSON` | 使用已启用的 `compute_jobs` 插件离线生成脚本和计划；`result_set=basic` 为 7 个基础文件，`dos` 增加 `DOSCAR`，`band` 增加 `EIGENVAL` 和 `PROCAR`（schema 3.0） |
 | `dftw compute approve RUN_ID` | 在本机终端审阅并批准具体作业 |
 | `dftw compute submit RUN_ID` | 使用已批准的计划提交 Slurm 作业 |
-| `dftw compute sync RUN_ID` | 查询已知作业及回执，更新本地状态 |
+| `dftw compute sync RUN_ID` | 查询已知作业及回执，更新本地状态。匹配排队记录时显示原因、已等待时间和 Slurm 估时 |
+| `dftw compute watch RUN_ID [RUN_ID ...] [--interval-seconds 300] [--timeout-minutes 1440] [--fetch]` | 在前台跟踪当前 home 内的 1–20 个已提交作业，分别提醒并按需取回 |
 | `dftw compute fetch RUN_ID` | 取回已确认进入终态的作业结果并核验完整性 |
+| `dftw compute analyze-scan RUN_ID [RUN_ID ...] --scan-type TYPE --energy-tolerance-mev-per-atom VALUE [--watch] [--report NAME]` | 分析 ENCUT、k 网格或晶格扫描。`--watch` 先跟踪和取回，`--report` 保存分析报告 |
+| `dftw compute list-scan-reports [--after NAME]` | 只读列出当前输出根下保存的扫描报告 |
+| `dftw compute verify-scan-report NAME [--verify-inputs]` | 离线校验已保存的扫描报告，可同时核对本机作业归档 |
 
 `compute check` 的退出码：`0` 表示所有检查通过，`1` 表示已收到检查结果且至少一项失败，`2` 表示参数、配置、连接或响应错误。使用 `dftw --json compute check PROFILE INPUT_SET` 时，JSON 包含 `ok`、两个别名和逐项 `checks`，也可能返回标准 CLI 错误对象。详细流程见 [Slurm 作业工作流](COMPUTE_JOBS.md)。
+
+`dftw --json compute sync RUN_ID` 在匹配到 `PENDING` 队列记录时附带 `queue`。用于回读已保存状态的 `compute_jobs.status` 仅返回账本字段。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测) · [长时间排队处置](COMPUTE_JOBS.md#长时间排队)
+
+`watch` 的轮询间隔至少为 60 秒，跟踪窗口为 1 至 10080 分钟。同一命令中的作业号必须互不相同。单作业返回一个跟踪摘要，多作业返回按参数排序的 `runs`。每个作业的查询和取回各自处理错误与重试。`outcome` 区分确认终态、窗口到期和跟踪错误。全部作业已确认终态或等到窗口到期时返回 0。有跟踪或取回错误时返回 2，Ctrl+C 返回 130。`--json` 在结束时向 stdout 写一个对象，排队提醒和重试提示实时写 stderr。[跟踪结果字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+`analyze-scan` 接受当前 home 下 2–20 个互不相同的 Workbench 作业号。可选 `--energy-quantity` 和 `--fit-lattice`。分析返回 `convergence.analyze` 的结果，扫描点按传入顺序保留作业号。归档核验失败时退出 2 并指出对应作业。[按作业号分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+`analyze-scan --watch` 沿用 `watch` 的查询间隔和窗口。JSON 包含逐作业跟踪结果和收敛分析结果。窗口到期、作业失败或归档核验失败时，分析为空、退出码为 2。[跟踪分析结果](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+`--report NAME` 可与离线分析或 `--watch` 同用。成功时将 CSV、JSON 和校验清单保存到输出根下的 `compute_jobs/scan_reports/NAME/`。文本模式将相对路径提示写入 stderr，`--json` 沿用原输出结构。保存失败时退出 2。[保存扫描报告](COMPUTE_JOBS.md#保存扫描报告)
+
+`list-scan-reports` 按报告名排序。用顶层 `--json` 获取报告摘要、逐项问题和下一页游标。列表成功退出 0，配置、游标或集合读取失败时退出 2。[查找扫描报告](COMPUTE_JOBS.md#查找扫描报告)
+
+`verify-scan-report` 复用保存时的报告名。加 `--verify-inputs` 会同时核对报告记录的本机作业和归档文件。使用顶层 `--json` 输出校验摘要。失败时退出 2，归档阶段还会指出失败作业的 `run_id`。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 
 ## 全局选项与退出码
 

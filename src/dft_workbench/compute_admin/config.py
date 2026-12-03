@@ -192,7 +192,7 @@ def load_compute_config_snapshot(home: Path) -> ComputeConfigSnapshot:
         return ComputeConfigSnapshot(ComputeConfig(), None)
     try:
         raw = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeError, tomllib.TOMLDecodeError):
+    except (UnicodeError, ValueError, RecursionError):
         raise WorkbenchError(
             ErrorCode.CONFIG_INVALID, "The compute configuration is unreadable or invalid TOML."
         ) from None
@@ -222,7 +222,7 @@ def load_compute_profile_local_paths(
         raise WorkbenchError(ErrorCode.CONFIG_INVALID, "The compute configuration changed during diagnostics.")
     try:
         raw = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeError, tomllib.TOMLDecodeError):
+    except (UnicodeError, ValueError, RecursionError):
         raise WorkbenchError(
             ErrorCode.CONFIG_INVALID, "The compute configuration is unreadable or invalid TOML."
         ) from None

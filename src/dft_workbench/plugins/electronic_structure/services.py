@@ -352,6 +352,14 @@ class ElectronicStructureService:
                 }
             if conflicts:
                 return False, f"{label}_{sorted(conflicts)[0].lower()}_evidence_conflict"
+        distinct_calculations = context.get("calculation_path", calculation_path) != scf_context.get(
+            "calculation_path", scf_path
+        )
+        version_evidence = [candidate.get("version_evidence", {}) for candidate in (context, scf_context)]
+        if distinct_calculations and all(
+            item.get("status") in {"observed_supported", "unsupported"} for item in version_evidence
+        ) and version_evidence[0].get("reported_versions") != version_evidence[1].get("reported_versions"):
+            return False, "vasp_version_mismatch"
         reported_icharg = scf_reported.get("ICHARG")
         requested_icharg = scf_requested.get("ICHARG")
         if any(type(value) is int and value >= 10 for value in (reported_icharg, requested_icharg)):
@@ -422,6 +430,8 @@ class ElectronicStructureService:
         if any(abs(float(a) - float(b)) > 1e-4 for lr, rr in zip(lattices[0], lattices[1], strict=True)
                for a, b in zip(lr, rr, strict=True)):
             return False, "lattice_mismatch"
+        if distinct_calculations and any(item.get("status") != "observed_supported" for item in version_evidence):
+            return None, "vasp_version_unverified"
         return True, None
 
     @staticmethod

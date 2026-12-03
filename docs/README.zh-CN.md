@@ -8,7 +8,7 @@
 <p>
 <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
 <img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
-<img alt="VASP Target: 6.5.0" src="https://img.shields.io/badge/VASP%20Target-6.5.0-2E8B57">
+<img alt="VASP: 6.4.0–6.4.3 和 6.5.0" src="https://img.shields.io/badge/VASP-6.4.0%E2%80%936.4.3%20%2F%206.5.0-2E8B57">
 <img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
 <img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
 </p>
@@ -110,11 +110,12 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 | `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较、阶段交接检查，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
 | `data_export` | 默认启用 | CSV/JSON 导出、manifest、回读核验和 `data_export.export_electronic`。 |
 | `electronic_structure` | 可选 | 经 VASP 公共命令派生 DOS/PDOS、能带、采样路径带隙和 d 带中心。 |
+| `convergence` | 可选 | 汇总 ENCUT、规则 Γ 网格和均匀晶格扫描。按用户给定的单原子能量阈值判定采样结果，见 [使用说明](CLI.md#跨目录收敛分析)。 |
 | `sumo` | 可选 | Sumo 3.0.0 能力发现、六个类型化操作，以及兼容的 `sumo.plot` / `sumo.validate` 工具。 |
 | `knowledge` | 可选 | 通过 `knowledge.search` 和 `knowledge.read` 进行带引用的本地检索；维护命令仍是受信本地操作。 |
 | `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本，支持 basic、DOS 和 band 结果集；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
 
-默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **15 个工具**。启用全部六个内置插件时共 **33 个工具**。独立 starter 精确提供 **3 个工具**：`core.echo`、`knowledge.search` 和 `knowledge.read`。
+默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **15 个工具**。启用全部七个内置插件时共 **34 个工具**。独立 starter 提供 **3 个工具**，即 `core.echo`、`knowledge.search` 和 `knowledge.read`。
 
 > [!IMPORTANT]
 > 作业结束不代表科学收敛。文件完整性、解析状态、科学适用性和图像审核属于不同证据。
@@ -281,11 +282,14 @@ dftw compute check PROFILE INPUT_SET
 dftw --json call compute_jobs.prepare --params '{"profile_id":"PROFILE","input_set_id":"INPUT_SET","memory_mib_per_node":2048,"walltime_min":30}'
 dftw compute approve RUN_ID
 dftw compute submit RUN_ID
-dftw compute sync RUN_ID
-dftw compute fetch RUN_ID
+dftw compute watch RUN_ID --fetch
 ```
 
-`compute_jobs.prepare` 会在派生输出根目录生成可审阅的计划和脚本。受信本机命令负责站点检查、逐作业批准、SSH 提交、状态同步和完整性核验后的结果取回。详见 [Slurm 作业指南](COMPUTE_JOBS.md)。
+`compute_jobs.prepare` 会在派生输出根目录生成可审阅的计划和脚本。本机 `watch --fetch` 跟踪已批准的作业，确认终态后取回并核验文件。也可分别用 `sync` 查询和 `fetch` 取回。[Slurm 作业指南](COMPUTE_JOBS.md)
+
+将扫描的 Workbench 作业号传给 `compute analyze-scan`，即可核验归档并执行收敛分析。加 `--watch` 可在同一命令中跟踪已提交作业并取回结果。[按作业号分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+分析时可用 `--report NAME` 保存报告。用 `dftw compute list-scan-reports` 查找报告名，再用 `dftw compute verify-scan-report NAME` 离线校验。加 `--verify-inputs` 可同时核对本机作业归档。[查找报告](COMPUTE_JOBS.md#查找扫描报告) · [校验报告](COMPUTE_JOBS.md#校验扫描报告)
 
 ### Sumo 绘图与操作
 
@@ -357,7 +361,7 @@ dftw workspace list
 
 | 软件或宿主 | 与 DFT Workbench 的关系 | 分发与验证边界 |
 |---|---|---|
-| [VASP](https://www.vasp.at/) | 只读解析、电子结构分析和 Slurm 脚本生成所面向的主要 DFT 引擎；当前目标为 `6.5.0`。 | 不随包分发。用户须持有独立 VASP 许可，并由站点提供可执行程序。 |
+| [VASP](https://www.vasp.at/) | 只读解析、电子结构分析和 Slurm 脚本生成所面向的主要 DFT 引擎。 | 运行 VASP 需要独立的许可证和可执行程序。 |
 | [Origin / OriginPro](https://www.originlab.com/) | 可选外部桌面软件，通过 `vasp-origin-tutorial-plots` skill 支持可编辑 `.opju` 工作流。 | 不是运行时依赖，也不包含在 wheel 中。 |
 | [OpenAI Codex](https://openai.com/codex/)、[DSH](https://www.npmjs.com/package/%40deepseek-ai/dsh)（`@deepseek-ai/dsh`）和 [Claude Code](https://code.claude.com/docs/en/memory) | 外部 Agent 宿主；项目按 Agent 无关原则设计，并记录 MCP 与指令文件兼容方式。 | 各宿主的指令发现和验收范围不同。详见 [Agent 兼容性](AGENT_COMPATIBILITY.md) 和 [P0 状态](P0_STATUS.md)。 |
 
@@ -424,7 +428,7 @@ dftw workspace list
 <a id="validation-scope"></a>
 ## 验证范围与许可证
 
-当前 VASP 目标版本精确为 **6.5.0**。真实数据接受范围为 VASP 6.5.0 GaAs，条件是 `ISPIN=1`、无 SOC、无 hybrid。该证据不代表已覆盖其他 VASP 版本或更广泛的材料与参数组合。完整实现/验证矩阵见 [P0_STATUS](P0_STATUS.md)。
+Workbench 识别 **VASP 6.4.0–6.4.3 和 6.5.0** 的精确版本证据。跨目录比较能量须使用相同版本。各版本、体系和设置的实测范围见验证矩阵。[P0_STATUS](P0_STATUS.md)
 
 Trajectory 文件、Parquet 导出和原始 CHGCAR 读取器**尚未实现**。原生读取器不会读取 POTCAR 正文、WAVECAR、CHG 或 CHGCAR。适配器 fixture 或代码已实现本身，不能单独作为科学接受证据。
 

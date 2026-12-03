@@ -39,7 +39,7 @@ def main() -> None:
         assert dependency.__file__ and Path(dependency.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     assert "include-system-site-packages = false" in (Path(sys.prefix) / "pyvenv.cfg").read_text().lower()
     package = resources.files("dft_workbench")
-    for plugin in ("vasp", "data_export", "electronic_structure", "sumo", "knowledge", "compute_jobs"):
+    for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "sumo", "knowledge", "compute_jobs"):
         for filename in ("plugin.toml", "tools.toml", "agent.md"):
             assert package.joinpath(f"plugins/{plugin}/{filename}").is_file()
     assert package.joinpath("core/tools.toml").is_file()
@@ -64,7 +64,7 @@ def main() -> None:
             encoding="utf-8",
         )
         electronic_config = Config.load(home=electronic_home, config_path=electronic_home / "config.toml")
-        electronic_config.set_enabled_plugins(["vasp", "electronic_structure"])
+        electronic_config.set_enabled_plugins(["vasp", "electronic_structure", "convergence"])
         electronic = Workbench(electronic_config)
         electronic.runtime.workspaces.add(name="synthetic", workspace_id="synthetic", path=calculation)
         analysis = electronic.call(
@@ -72,6 +72,15 @@ def main() -> None:
         )
         assert analysis.status.value == "ok", analysis.to_jsonable()
         assert analysis.data["rows"] and analysis.data["rows"][0]["energy_eV"] == -1.0
+        scan = electronic.call(
+            "convergence.analyze",
+            workspace_id="synthetic",
+            calculation_paths=[".", "absent"],
+            scan_type="encut",
+            energy_tolerance_mev_per_atom=1,
+        )
+        assert scan.data["coverage"]["all_inputs_read"] is False, scan.to_jsonable()
+        assert [point["read_status"] for point in scan.data["scan_points"]] == ["read", "failed"]
 
     def cli(*parts: str) -> dict:
         called = subprocess.run(
@@ -181,7 +190,7 @@ def main() -> None:
         "mcp_version": importlib.metadata.version("mcp"), "tool_names": sorted(names),
         "resource_count": len(RESOURCE_PATHS), "console_path": str(console),
         "cli": ["console_entrypoint", "init", "doctor", "echo", "local_fetch", "search", "citation_readback", "unknown_version_partial"],
-        "python_api": ["echo", "search", "citation_readback"],
+        "python_api": ["echo", "search", "citation_readback", "convergence_incomplete_coverage"],
         "mcp": ["initialize", "tools/list", "echo", "search", "citation_readback", "clean_exit"],
         "scope": "Core + MCP + offline authored starter. Scientific parsers, Sumo and OCR environments not rebuilt.",
     }, indent=2) + "\n", encoding="utf-8")

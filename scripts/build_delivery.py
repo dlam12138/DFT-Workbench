@@ -35,8 +35,11 @@ KNOWLEDGE_FILES = {
 }
 RUNTIME_FILES = {
     "core/tools.toml",
-    *(f"plugins/{plugin}/{name}" for plugin in ("vasp", "data_export", "electronic_structure", "sumo", "knowledge", "compute_jobs")
-      for name in ("plugin.toml", "tools.toml", "agent.md")),
+    *(
+        f"plugins/{plugin}/{name}"
+        for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "sumo", "knowledge", "compute_jobs")
+        for name in ("plugin.toml", "tools.toml", "agent.md")
+    ),
 }
 RETAINED_SKILLS = {"vasp-research-workflow", "vasp-origin-tutorial-plots", "vasp-sumo-plots"}
 EXCLUDED_SDIST_PREFIXES = {

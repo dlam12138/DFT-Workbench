@@ -26,7 +26,7 @@ Maintenance commands (`knowledge.fetch`, `rebuild`, `tombstone`, `verify`, `benc
   without a text layer when a backend and models are configured. OCR text is flagged in
   every passage and formulas, subscripts, signs and numbers remain unreliable.
 - OCR is never a reason to treat a passage as official or verified evidence.
-- It does not decide that an `unknown`-version page applies to 6.5.
+- Treat pages with `unknown` version applicability as background for the requested `target_version`.
 
 ## How to report failures
 

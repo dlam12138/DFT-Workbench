@@ -29,6 +29,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -73,6 +74,27 @@ _REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 _STATE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_ ]{0,39}$")
 _EXIT_CODE_RE = re.compile(r"^[0-9]{1,10}:[0-9]{1,10}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_QUEUE_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
+
+# JobArrayId is the qualified ID from %i, including array and heterogeneous offsets.
+_QUEUE_FORMAT = (
+    "JobArrayId:0|,State:0|,UserName:0|,SubmitTime:0|,EligibleTime:0|,"
+    "StartTime:0|,Reason:0|,Name:0|end"
+)
+_PENDING_FIELDS = {"queue_reason", "submitted_at", "eligible_at", "estimated_start_at"}
+# Slurm's Reason field can also contain site-provided text. Only pass these
+# scheduler codes across the transport. See https://slurm.schedmd.com/job_reason_codes.html
+_PENDING_REASONS = frozenset(
+    {
+        "AccountingPolicy", "AssocGrpCpuLimit", "AssocGrpJobsLimit", "BadConstraints",
+        "BeginTime", "Dependency", "DependencyNeverSatisfied", "InvalidAccount", "InvalidQOS",
+        "JobHeldAdmin", "JobHeldUser", "Licenses", "MaxJobsPerAccount", "MaxMemPerLimit",
+        "PartitionCpuLimit", "PartitionDown", "PartitionInactive", "PartitionNodeLimit", "PartitionTimeLimit",
+        "Priority", "QOSGrpCpuLimit", "QOSGrpJobsLimit", "QOSGrpMemLimit", "QOSJobLimit",
+        "QOSMaxJobsPerUserLimit", "QOSResourceLimit", "QOSTimeLimit", "ReqNodeNotAvail",
+        "Reservation", "ReservationDeleted", "Resources",
+    }
+)
 
 _CHECK_INPUTS = ("INCAR", "POSCAR", "KPOINTS", "POTCAR")
 _CHECK_FIELDS = (
@@ -413,23 +435,24 @@ scope=--local
 name="dftw-$run"
 if ! me=$(id -un 2>/dev/null); then fail user_unknown; fi
 
-if ! queue_output=$(squeue --noheader "$scope" --jobs="$job_id" --format='%i|%.40T|%.64u|%.64j' 2>/dev/null); then
+if ! queue_output=$(TZ=UTC SLURM_TIME_FORMAT=standard squeue --noheader "$scope" --jobs="$job_id" \
+    --Format='@QUEUE_FORMAT@' 2>/dev/null); then
     queue_output=''
 fi
 queue_main=0
 queue_foreign=0
 queue_state=''
-while IFS='|' read -r q_id q_state q_user q_name; do
-    q_id=$(printf '%s' "$q_id" | tr -d ' ')
-    q_user=$(printf '%s' "$q_user" | tr -d ' ')
-    q_name=$(printf '%s' "$q_name" | tr -d ' ')
-    trim_spaces "$q_state"
-    q_state=$trimmed
-    if [ -z "$q_id" ]; then continue; fi
+while IFS='|' read -r q_id q_state q_user q_submit q_eligible q_start q_reason q_name; do
+    if [ -z "$q_id$q_name" ] && [ -z "$queue_output" ]; then continue; fi
     if [ "$q_id" = "$job_id" ]; then
-        if [ "$q_user" = "$me" ] && [ "$q_name" = "$name" ]; then
+        # The complete name is last, with a suffix that also binds its end.
+        if [ "$q_user" = "$me" ] && [ "$q_name" = "$name|end" ]; then
             queue_main=$((queue_main + 1))
             queue_state=$q_state
+            queue_submit=$q_submit
+            queue_eligible=$q_eligible
+            queue_start=$q_start
+            queue_reason=$q_reason
         else
             queue_foreign=$((queue_foreign + 1))
         fi
@@ -453,6 +476,24 @@ if [ "$queue_main" -eq 1 ] && [ "$queue_foreign" -eq 0 ]; then
     esac
     if [ "$queue_terminal" -eq 0 ]; then
         printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=queue\nstate=%s\nexit_code=\n' "$queue_state"
+        if [ "$queue_state" = 'PENDING' ]; then
+            queue_time() {
+                case "$1" in
+                    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9])
+                        printf '%s' "$1" ;;
+                esac
+            }
+            case "$queue_reason" in
+                ReqNodeNotAvail,UnavailableNodes:*) queue_reason=ReqNodeNotAvail ;;
+            esac
+            case "$queue_reason" in
+                @PENDING_REASONS@) ;;
+                *) queue_reason='' ;;
+            esac
+            printf 'queue_reason=%s\nsubmitted_at=%s\neligible_at=%s\nestimated_start_at=%s\n' \
+                "$queue_reason" "$(queue_time "$queue_submit")" "$(queue_time "$queue_eligible")" \
+                "$(queue_time "$queue_start")"
+        fi
         exit 0
     fi
 elif [ "$queue_main" -ne 0 ] || [ "$queue_foreign" -ne 0 ]; then
@@ -515,7 +556,7 @@ if [ "$acct_main" -ne 0 ] || [ "$acct_foreign" -ne 0 ] || [ "$acct_steps" -ne 0 
     exit 0
 fi
 printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=none\nstate=\nexit_code=\n'
-"""
+""".replace("@QUEUE_FORMAT@", _QUEUE_FORMAT).replace("@PENDING_REASONS@", "|".join(sorted(_PENDING_REASONS)))
 )
 
 
@@ -584,6 +625,33 @@ class SlurmProfile(Protocol):
     identity_file: Path | None
     remote_run_root: str
     timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class QueueObservation:
+    """The parsed fields from an identity-matched pending queue row."""
+
+    reason: str | None
+    submitted_at: datetime | None
+    eligible_at: datetime | None
+    estimated_start_at: datetime | None
+
+    def summary(self, observed_at: str) -> dict[str, Any]:
+        observed = datetime.fromisoformat(observed_at)
+        return {
+            "reason": self.reason,
+            "submitted_at": self.submitted_at.isoformat() if self.submitted_at is not None else None,
+            "eligible_at": self.eligible_at.isoformat() if self.eligible_at is not None else None,
+            "estimated_start_at": self.estimated_start_at.isoformat() if self.estimated_start_at is not None else None,
+            "wait_seconds": _elapsed_seconds(observed, self.submitted_at),
+            "eligible_wait_seconds": _elapsed_seconds(observed, self.eligible_at),
+        }
+
+
+def _elapsed_seconds(observed: datetime, start: datetime | None) -> int | None:
+    if start is None or start > observed:
+        return None
+    return int((observed - start).total_seconds())
 
 
 @dataclass(frozen=True)
@@ -690,15 +758,19 @@ class SlurmSSH:
             [self._settings.remote_run_root, run, "STATUS", job_id, cluster],
             stdout_limit=_MAX_OPERATION_BYTES,
         )
-        fields = _parse_fields(stdout, "STATUS", {"status", "source", "state", "exit_code", "reason"})
+        base_fields = {"status", "source", "state", "exit_code"}
+        fields = _parse_fields(stdout, "STATUS", base_fields | _PENDING_FIELDS | {"reason"})
         if fields["status"] == "failed":
             _require_failed_shape(fields)
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         if fields["status"] != "ok":
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
-        _require_exact_keys(fields, {"status", "source", "state", "exit_code"})
+        has_pending_fields = not _PENDING_FIELDS.isdisjoint(fields)
+        _require_exact_keys(fields, base_fields | _PENDING_FIELDS if has_pending_fields else base_fields)
         source = fields["source"]
         if source not in {"queue", "accounting", "none", "ambiguous"}:
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+        if has_pending_fields and (source != "queue" or fields["state"] != "PENDING"):
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         if source in {"none", "ambiguous"}:
             if fields["state"] or fields["exit_code"]:
@@ -713,7 +785,18 @@ class SlurmSSH:
                 raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         elif not _EXIT_CODE_RE.fullmatch(exit_code):
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
-        return _map_state(state, exit_code or None)
+        result = _map_state(state, exit_code or None)
+        if source == "queue" and result["state"] in {"completed", "failed"}:
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+        if has_pending_fields:
+            queue_reason = fields["queue_reason"]
+            result["queue"] = QueueObservation(
+                reason=queue_reason if queue_reason in _PENDING_REASONS else None,
+                submitted_at=_queue_timestamp(fields["submitted_at"]),
+                eligible_at=_queue_timestamp(fields["eligible_at"]),
+                estimated_start_at=_queue_timestamp(fields["estimated_start_at"]),
+            )
+        return result
 
     def fetch(self, run_id: str, name: str, limit: int) -> bytes | None:
         run = _require_run_id(run_id)
@@ -998,6 +1081,15 @@ def _require_failed_shape(fields: dict[str, str]) -> None:
 # Response parsing
 
 
+def _queue_timestamp(value: str) -> datetime | None:
+    if _QUEUE_TIME_RE.fullmatch(value) is None:
+        return None
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 def _parse_fields(stdout: bytes, operation: str, allowed: set[str]) -> dict[str, str]:
     try:
         text = stdout.decode("ascii")
@@ -1177,19 +1269,20 @@ def _run_process(
     ]
     if payload is not None:
         threads.append(threading.Thread(target=write_payload, daemon=True))
-    for thread in threads:
-        thread.start()
-
     timed_out = False
     try:
+        for thread in threads:
+            thread.start()
         process.wait(timeout=max(0.001, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         terminate()
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        timed_out = True
 
     for thread in threads:
         thread.join(timeout=5)

@@ -16,7 +16,7 @@ import dft_workbench.core.workspace as workspace_module
 from dft_workbench.core.config import Config
 from dft_workbench.core.errors import ErrorCode, WorkbenchError
 from dft_workbench.core.security import is_within, resolve_output_path, resolve_within, safe_relative_path
-from dft_workbench.core.workspace import WorkspaceRegistry
+from dft_workbench.core.workspace import Workspace, WorkspaceRegistry
 from dft_workbench.workspace_layout import collect_slurm_run, init_user_workspace
 
 
@@ -29,6 +29,26 @@ def test_workspace_registration_and_resolution(config: Config, tmp_path: Path) -
     assert info.workspace_id == "catalyst"
     assert registry.resolve("catalyst", "OUTCAR", must_be_file=True).name == "OUTCAR"
     assert registry.list(include_roots=True)[0].root == str(root.resolve())
+
+
+def test_read_only_snapshot_does_not_load_or_modify_the_persistent_registry(
+    config: Config, tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    persistent = WorkspaceRegistry(config)
+    persistent.add(name="Persistent", path=root, workspace_id="persistent")
+    original = persistent.path.read_bytes()
+    record = Workspace("temporary", "Temporary", root, "2026-12-02T00:00:00+00:00")
+    snapshot = WorkspaceRegistry(config, snapshot=(record,))
+
+    assert [workspace.workspace_id for workspace in snapshot.list()] == ["temporary"]
+    with pytest.raises(WorkbenchError, match="read-only"):
+        snapshot.remove("temporary")
+    with pytest.raises(WorkbenchError, match="read-only"):
+        snapshot.add(name="Second", path=root)
+    assert snapshot.get("temporary") == record
+    assert persistent.path.read_bytes() == original
 
 
 @pytest.mark.parametrize("relative", ["../secret", "a/../../secret", "/etc/passwd", "C:/Windows/win.ini"])

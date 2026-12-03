@@ -12,7 +12,9 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -38,11 +40,13 @@ from .paths import (
     is_link_like,
     plan_relative_path,
     reject_link_chain,
+    require_allowed_result,
     result_relative_path,
     results_root,
     staging_root,
 )
 from .plans import (
+    RESULT_FILES,
     RUN_ID_PATTERN,
     TRANSPORT_MAX_FILE_BYTES,
     PlanArtifact,
@@ -53,6 +57,7 @@ from .plans import (
     sha256_bytes,
     validate_resources,
 )
+from .slurm import QueueObservation
 
 _SHA_RE = r"^[0-9a-f]{64}$"
 _JOB_ID_RE = re.compile(r"^[0-9]{1,20}$")
@@ -60,6 +65,9 @@ _CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _EXIT_CODE_RE = re.compile(r"^[0-9]{1,3}:[0-9]{1,3}$")
 _SCHEDULER_STATES = {"queued", "running", "completed", "failed", "unknown"}
 _TERMINAL_STATES = {"completed", "failed"}
+_QUEUE_REMINDER_THRESHOLDS = ((24 * 60 * 60, "review_queue"), (2 * 60 * 60, "check_queue"))
+_MAX_WATCH_RUNS = 20
+_WatchStage = Literal["query", "fetch"]
 _PLAN_CHANGED = "The compute plan is invalid or has changed."
 _MANIFEST_MAX_BYTES = 65_536
 
@@ -160,7 +168,8 @@ def _validate_scheduler_state(value: Any) -> str | None:
 
 
 def _validate_status(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != {"state", "slurm_state", "exit_code"}:
+    fields = {"state", "slurm_state", "exit_code"}
+    if not isinstance(value, dict) or not fields <= value.keys() <= fields | {"queue"}:
         raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
     state = value.get("state")
     if state not in _SCHEDULER_STATES:
@@ -169,7 +178,15 @@ def _validate_status(value: Any) -> dict[str, Any]:
     exit_code = value.get("exit_code")
     if exit_code is not None and (not isinstance(exit_code, str) or _EXIT_CODE_RE.fullmatch(exit_code) is None):
         raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
-    return {"state": state, "slurm_state": slurm_state, "exit_code": exit_code}
+    status = {"state": state, "slurm_state": slurm_state, "exit_code": exit_code}
+    if "queue" in value:
+        snapshot = value["queue"]
+        if state != "queued" or slurm_state != "PENDING" or exit_code is not None or not isinstance(
+            snapshot, QueueObservation
+        ):
+            raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler response is invalid.")
+        status["queue"] = snapshot
+    return status
 
 
 def _read_bounded(path: Path, limit: int) -> bytes:
@@ -181,6 +198,72 @@ def _read_bounded(path: Path, limit: int) -> bytes:
     if len(data) > limit:
         raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is invalid.")
     return data
+
+
+@dataclass
+class _WatchedRun:
+    run_id: str
+    observation: dict[str, Any] | None = None
+    reminders: list[dict[str, Any]] = field(default_factory=list)
+    last_threshold: int = 0
+    result: dict[str, Any] | None = None
+    error: WorkbenchError | None = None
+    failures: int = 0
+    finished: bool = False
+
+    @property
+    def terminal(self) -> bool:
+        return self.observation is not None and self.observation["state"] in _TERMINAL_STATES
+
+    def record_observation(self, observation: dict[str, Any]) -> dict[str, Any] | None:
+        self.observation = observation
+        eligible_wait = observation.get("queue", {}).get("eligible_wait_seconds")
+        if eligible_wait is None:
+            return None
+        for threshold, action in _QUEUE_REMINDER_THRESHOLDS:
+            if self.last_threshold < threshold <= eligible_wait:
+                reminder = {
+                    "action": action,
+                    "observed_at": observation["observed_at"],
+                    "eligible_wait_seconds": eligible_wait,
+                }
+                self.last_threshold = threshold
+                self.reminders.append(reminder)
+                return reminder
+        return None
+
+    def summary(self) -> dict[str, Any]:
+        if self.error is not None:
+            outcome = "error"
+        else:
+            outcome = "terminal" if self.terminal else "timeout"
+        return {
+            "outcome": outcome,
+            "observation": self.observation,
+            "reminders": self.reminders,
+            "result": self.result,
+        }
+
+
+def require_completed_result(summary: dict[str, Any] | None, run_id: str) -> None:
+    if summary is None or (summary["state"], summary["slurm_state"], summary["exit_code"]) != (
+        "completed", "COMPLETED", "0:0",
+    ):
+        raise WorkbenchError(
+            ErrorCode.COMPUTE_RESULT_INVALID,
+            "Scan analysis requires a verified result with COMPLETED and exit code 0:0.",
+            details={"run_id": run_id},
+        )
+
+
+def scan_archive_projection(summary: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{key: summary[key] for key in (
+            "run_id", "profile_id", "job_id", "cluster", "slurm_state", "exit_code",
+            "plan_sha256", "config_digest", "manifest_relative_path",
+        )},
+        "files": [item for item in summary["files"] if item["name"] in RESULT_FILES],
+    }
 
 
 class ComputeService:
@@ -441,14 +524,153 @@ class ComputeService:
             raise WorkbenchError(
                 ErrorCode.COMPUTE_SSH_FAILED, "The SSH query failed; the recorded state is preserved."
             ) from None
+        observed_at = utc_now()
         job = self.ledger.update_status(
             run_id,
             status["state"],
             status["slurm_state"],
             status["exit_code"],
-            utc_now(),
+            observed_at,
         )
-        return self._status_summary(job)
+        result = self._status_summary(job)
+        if "queue" in status and job.state == "queued" and job.slurm_state == "PENDING":
+            result["queue"] = status["queue"].summary(observed_at)
+        return result
+
+    def watch(
+        self,
+        run_id: str,
+        *,
+        interval_seconds: int,
+        timeout_minutes: int,
+        fetch_results: bool = False,
+        on_observation: Callable[[dict[str, Any], dict[str, Any] | None], None] | None = None,
+        on_retry: Callable[[], None] | None = None,
+        on_fetch_retry: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Follow one submitted run using the existing sync and fetch gates."""
+        def notify_retry(_run_id: str, stage: _WatchStage) -> None:
+            notify = on_retry if stage == "query" else on_fetch_retry
+            if notify is not None:
+                notify()
+
+        run, = self._watch_runs(
+            (run_id,),
+            interval_seconds=interval_seconds,
+            timeout_minutes=timeout_minutes,
+            fetch_results=fetch_results,
+            on_observation=on_observation,
+            on_retry=notify_retry,
+        )
+        if run.error is not None:
+            raise run.error
+        return run.summary()
+
+    def watch_many(
+        self,
+        run_ids: Sequence[str],
+        *,
+        interval_seconds: int,
+        timeout_minutes: int,
+        fetch_results: bool = False,
+        on_observation: Callable[[dict[str, Any], dict[str, Any] | None], None] | None = None,
+        on_retry: Callable[[str, _WatchStage], None] | None = None,
+    ) -> dict[str, Any]:
+        """Follow an explicit group of runs in one foreground watch window."""
+        if not 2 <= len(run_ids) <= _MAX_WATCH_RUNS:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Provide 2 to {_MAX_WATCH_RUNS} run IDs.")
+        if any(not isinstance(run_id, str) or not re.fullmatch(RUN_ID_PATTERN, run_id) for run_id in run_ids):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Each run ID must be 32 lowercase hexadecimal characters.")
+        if len(set(run_ids)) != len(run_ids):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Run IDs must be distinct.")
+
+        runs = self._watch_runs(
+            run_ids,
+            interval_seconds=interval_seconds,
+            timeout_minutes=timeout_minutes,
+            fetch_results=fetch_results,
+            on_observation=on_observation,
+            on_retry=on_retry,
+        )
+        summaries = [
+            {
+                "run_id": run.run_id,
+                **run.summary(),
+                "error": run.error.as_public_dict() if run.error is not None else None,
+            }
+            for run in runs
+        ]
+        outcomes = {summary["outcome"] for summary in summaries}
+        if "error" in outcomes:
+            outcome = "error"
+        else:
+            outcome = "timeout" if "timeout" in outcomes else "terminal"
+        return {"outcome": outcome, "runs": summaries}
+
+    def _watch_runs(
+        self,
+        run_ids: Sequence[str],
+        *,
+        interval_seconds: int,
+        timeout_minutes: int,
+        fetch_results: bool,
+        on_observation: Callable[[dict[str, Any], dict[str, Any] | None], None] | None,
+        on_retry: Callable[[str, _WatchStage], None] | None,
+    ) -> list[_WatchedRun]:
+        if type(interval_seconds) is not int or interval_seconds < 60:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The watch interval must be at least 60 seconds.")
+        if type(timeout_minutes) is not int or not 1 <= timeout_minutes <= 10_080:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The watch timeout must be 1 to 10080 minutes.")
+
+        deadline = time.monotonic() + timeout_minutes * 60
+
+        def attempt(run: _WatchedRun, stage: _WatchStage) -> dict[str, Any] | None:
+            operation = self.sync if stage == "query" else self.fetch
+            try:
+                result = operation(run.run_id)
+            except WorkbenchError as exc:
+                # Keep the public failure without retaining the transfer traceback and its buffers.
+                run.error = WorkbenchError(exc.code, exc.message, details=exc.details)
+                run.failures += 1
+                run.finished = (
+                    exc.code != ErrorCode.COMPUTE_SSH_FAILED
+                    or run.failures >= 3
+                    or interval_seconds >= deadline - time.monotonic()
+                )
+                if not run.finished and on_retry is not None:
+                    on_retry(run.run_id, stage)
+                return None
+            run.error = None
+            run.failures = 0
+            return result
+
+        runs = [_WatchedRun(run_id) for run_id in run_ids]
+        pending = runs
+        while pending:
+            for run in pending:
+                if time.monotonic() >= deadline:
+                    return runs
+                if not run.terminal:
+                    observation = attempt(run, "query")
+                    if observation is None:
+                        continue
+                    reminder = run.record_observation(observation)
+                    if on_observation is not None:
+                        on_observation(observation, reminder)
+                    if not run.terminal:
+                        continue
+                if fetch_results:
+                    run.result = attempt(run, "fetch")
+                    if run.result is None:
+                        continue
+                run.finished = True
+
+            pending = [run for run in pending if not run.finished]
+            remaining = deadline - time.monotonic()
+            if not pending or remaining <= 0:
+                break
+            time.sleep(min(interval_seconds, remaining))
+        return runs
 
     def fetch(self, run_id: str) -> dict[str, Any]:
         artifact, profile, _input_path = self._plan_context(run_id)
@@ -529,6 +751,13 @@ class ComputeService:
                 "manifest_relative_path": relative_manifest_path,
             }
         )
+        return summary
+
+    def verify_scan_input(self, run_id: str) -> dict[str, Any]:
+        """Check one allowed, successfully completed scan input without writes."""
+        require_allowed_result(self.config, run_id)
+        summary = self.verify_published_result(run_id)
+        require_completed_result(summary, run_id)
         return summary
 
     def _download(
@@ -717,6 +946,8 @@ class ComputeService:
             or manifest.profile_id != artifact.plan.profile_id
             or manifest.input_set_id != artifact.plan.input_set_id
             or manifest.state != job.state
+            or manifest.slurm_state != job.slurm_state
+            or manifest.exit_code != job.exit_code
         ):
             raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "The result manifest is not bound to this job.")
         for item in manifest.files:

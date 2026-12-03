@@ -59,7 +59,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 ## 2. 当前模型工具索引
 
-六个内置插件全部启用时，此表对应 33 个工具。默认配置启用 vasp/data_export，共 15 个工具并包含四个 VASP 原生读取工具、阶段交接检查及电子导出入口；`electronic_structure` 分析工具需显式启用。starter 仍精确启用 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
+七个内置插件全部启用时，此表对应 34 个工具。默认配置启用 vasp/data_export，共 15 个工具并包含四个 VASP 原生读取工具、阶段交接检查及电子导出入口。`electronic_structure` 和 `convergence` 的分析工具由配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
 
 | 命令 | Schema 必填参数 | 返回与重要约定 |
 |---|---|---|
@@ -70,6 +70,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `vasp.check_convergence` | workspace_id | electronic/ionic/completed 各自状态、证据与警告 |
 | `vasp.extract_series` | workspace_id, series_name | ionic_energy/scf_energy/force_summary；缺失或不可信 series 可为 null |
 | `vasp.compare_calculations` | workspace_id, calculation_paths | 2–20 个目录；可选 purpose/energy_quantity/scan_protocol；报告可比性与证据限制，不执行或输出能量排序 |
+| `convergence.analyze` | workspace_id, calculation_paths, scan_type, energy_tolerance_mev_per_atom | 可选 convergence，按指定能量定义整理 2–20 个静态计算的扫描点，并评估采样范围内的能量阈值 |
 | `vasp.check_stage_handoff` | source_workspace_id, source_calculation_path, target_workspace_id, target_calculation_path | 检查松弛 CONTCAR 到静态 POSCAR 的字节交接、源收敛证据及参数差异；`handoff_type` 默认 `relax_to_static`，几何等价保持未验证 |
 | `vasp.read_electronic_context` | workspace_id | summary/sites/kpath 上下文；有限页、来源身份；不触碰 POTCAR |
 | `vasp.read_doscar` | workspace_id | summary/total/site；site 视图还要求 site_index；分别返回 states/eV 的总 DOS 或位点 PDOS |
@@ -107,7 +108,11 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 `electronic_structure.dos` 的 `kind=pdos` 是对 DOSCAR 位点谱的选择/求和，不保证投影总和等于 TDOS。三个能量参考固定为 `file`、`calculation_fermi`、`scf_fermi`；SCF 零点要求执行来源报告 ICHARG 0/1/2，单有 INCAR 请求不足以证明实际执行方式。所有 ICHARG≥10、INCAR/执行证据冲突均拒绝，缺少执行证据保持 unknown。`bands` 只接受与 EIGENVAL 顺序可核验的 reciprocal line-mode KPOINTS；带隙只描述采样路径，不推断全布里渊区极值。带隙输出占据分类/热尾计数及 ISMEAR/SIGMA 证据，并要求每自旋占据带数、带序和本次费米分割一致；缺失/不一致时不返回可信带边或带隙。电子收敛为 `not_converged/unknown` 或 MD 预测本征值时，带隙与 d 带中心为 unknown；原始只读页仍可读取。d-band center 采用 `piecewise_linear_moments_v1`，缺谱/零权重/负谱不伪造中心。分析和导出的详细字段、容差及状态见 [DATA_SCHEMA](DATA_SCHEMA.md) 与 [ADR 0015](adr/0015-electronic-structure-phase3.md)。
 
+电子上下文从 OUTCAR 读取末次报告的标量 `total magnetization`，也可使用 `number of electron … magnetization` 行末的标量。共线双自旋 PROCAR 可在两个完整序列之间重复相同维度头。线路径 KPOINTS 接受点数行的注释，端点标签可以紧跟坐标，或使用 `!`、`#` 分隔。
+
 `data_export.export_electronic` 在 data_export 已启用时可发现；它按需调用 `electronic_structure`，因此不把该插件设为 data_export 的硬依赖。禁用或未能加载分析插件时，导出在 staging 前返回 `PLUGIN_DEPENDENCY_MISSING`。四类电子 kind 的列、预算、V2 `analysis` 元数据和独立校验语义见 [DATA_SCHEMA](DATA_SCHEMA.md)。
+
+当电子结构分析使用另一计算的 `scf_fermi`，两目录需要同一已观测的支持版本。已知版本不同会返回 `CALCULATION_INVALID/vasp_version_mismatch`。版本缺失、冲突或超出支持范围时，版本兼容性保持 `unknown`，零点保持 null。
 
 ### Dataset export publication
 
@@ -150,7 +155,7 @@ Sumo 的结构化选择器、spin、共享能量参考、单位、上游排除�
 `vasp.compare_calculations` defaults to `purpose="settings_audit"`,
 `energy_quantity="free_energy_TOTEN_eV"`, and
 `scan_protocol="uniform_fixed_fractional"`. Supported purposes are `settings_audit`,
-`encut_convergence`, `lattice_scan`, and `energy_ranking`. The energy quantity must
+`encut_convergence`, `kmesh_convergence`, `lattice_scan`, and `energy_ranking`. The energy quantity must
 be exactly `free_energy_TOTEN_eV`, `energy_without_entropy_eV`, or
 `energy_sigma_to_zero_eV`; a missing selected value stays unknown and never falls
 back to another energy definition. The only R1 scan protocol is
@@ -167,18 +172,38 @@ remains `unknown` / `NOT_YET_TRUSTED` without execution-bound potential identity
 a known blocker takes precedence and yields `not_comparable`; when independent unknown evidence also exists, the envelope remains `partial`. Geometry differences
 alone are allowed for ranking, and the tool never returns a ranked list.
 
-Applicability is assessed per calculation. Conditional `LHFCALC` and `LDAU`
-branches become `not_applicable` only when the input reports the switch as false
-and a hashed OUTCAR reports the exact currently reviewed version `6.5.0`; missing,
-conflicting, unbound or other version evidence stays unknown. The parser uses the
+When POTCAR is absent, the comparison can use complete OUTCAR potential headers
+whose element order matches the structure. The result records the OUTCAR path
+and hash and uses the headers as weak metadata for conditional comparisons.
+
+Applicability is assessed per calculation. The reviewed exact versions are `6.4.0`,
+`6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Conditional `LHFCALC` and `LDAU` branches
+require the corresponding false switch and a hashed OUTCAR that reports a reviewed
+version. Missing, conflicting, unbound or unsupported version evidence keeps the
+branch unknown. The parser uses the
 complete bounded numeric token immediately after a line-start OUTCAR run-header
 `vasp.` (optional ASCII space/tab); body references in URLs, copyright or
 compatibility text are ignored. `6.5.0.1` remains that full unsupported token,
 while attached suffixes, overlong tokens and other malformed headers are
-represented only by a fixed unrecognized-marker count. A valid `6.5.0` header
-cannot override an unrecognized header in the same OUTCAR.
-Version observations retain the guarded source identity, but do not validate
-arbitrary real calculations.
+represented only by a fixed unrecognized-marker count. A valid header and an
+unrecognized header in the same OUTCAR keep the version unresolved. Distinct
+source-bound versions in a pair yield `version.mismatch` and `not_comparable`.
+`convergence.analyze` retains the individual measurements and withholds cross-point
+deltas, thresholds and fits. Version support and real-data coverage are recorded
+in [P0_STATUS](P0_STATUS.md).
+
+The comparison preserves each source's reported value for `PREC` and treats
+`Accurate` and `Accura` as equivalent spellings. For a reviewed version,
+the tool can mark a parameter inactive when the bound settings establish its
+inactive value. Omitted `METAGGA` requires a parsed INCAR explicitly selecting
+PBE with no requested `METAGGA`, `XC`, `XC_C`, or XC scaling coefficients.
+When XML reports `XC_C` or any coefficient, the default branch requires `6.4.3`
+or `6.5.0`, nonhybrid settings in both sources and bound scalar 1 observations for each
+reported coefficient. A reported `XC_C` must be scalar 1 and requires all six
+coefficients (`ALDAX`, `ALDAC`, `AGGAX`, `AGGAC`, `AMGGAX`, `AMGGAC`).
+The comparison preserves unsupported scaling and source disagreements even
+when XML omits `XC_C`.
+[VASP XC](https://vasp.at/wiki/XC) · [VASP XC_C](https://vasp.at/wiki/XC_C) · [VASP METAGGA](https://vasp.at/wiki/METAGGA)
 
 For active LDAU, only methods 1, 2 and 4 have reviewed ordered `LDAUL`/`LDAUU`/
 `LDAUJ` comparisons. A mapping is known only when contiguous ordered structure
@@ -194,8 +219,10 @@ Only exact integer `ICHARG` 0/1/2 is treated as supported self-consistent initia
 charge; 10/11/12 is a fixed-charge blocker for scientific energy purposes (and descriptive in `settings_audit`), while all other modes remain unknown.
 `ISPIN` is compared only for pairs proven collinear; proven noncollinear pairs mark
 it not relevant while preserving the reported values and source disagreements.
-The reviewed 6.5.0 `ISPIN=2` + `MAGMOM` + `LNONCOLLINEAR=true` combination is a
-separate blocker; incomplete evidence leaves that legality unknown.
+VASP 6.5.0 aborts on `ISPIN=2` + `MAGMOM` + `LNONCOLLINEAR=true`, so the comparison
+flags a blocker when those settings are known. In VASP 6.4.0 through 6.4.3, ISPIN
+is ignored in that branch. Incomplete version evidence leaves legality unknown.
+[VASP ISPIN](https://vasp.at/wiki/ISPIN) · [VASP known issue 26](https://vasp.at/wiki/Known_issues#I26)
 
 `energy_evidence` retains the legacy selected value/source plus every finite
 observation for each of the three energy definitions from OUTCAR, OSZICAR and
@@ -206,14 +233,54 @@ difference beyond the 1e-5 eV text-source consistency tolerance adds an unknown
 limitation, while differing steps or unproven alignment are not called physical
 conflicts. `vasprun_final_energy_eV` is a separate definition. ENCUT scan points
 use the same XML-first `comparison_value` as policy and retain source agreement.
+For each energy definition, `alignment.selected_record_matches_final` reports
+whether the selected value is backed by the final record of its source. OUTCAR
+recognizes iteration and energy-summary headers as well as later groups where
+the energy-label sequence starts over. If sections can be identified, final-record
+evidence requires an observation in the last section. Source agreement is reported separately.
+Explicit OUTCAR ionic energy summaries supply a separate physical step count.
+Alignment with OSZICAR and XML uses complete matching step sequences when this
+information is available. Earlier electronic iterations retain their original
+observation ordinals.
 When a blocker coexists with independent unknown evidence, `comparability` remains
 `not_comparable` and the envelope is `partial`.
+
+For `kmesh_convergence`, the reviewed input format is an unshifted regular Γ
+mesh from `KPOINTS`. Mesh subdivisions may vary across fixed structures, while
+the ENCUT and other comparison fields use the same gates as the other scan
+purposes. The mesh is a declaration from the archived input. Fixed Γ and
+Monkhorst-Pack comparisons use the declared shift. Unverifiable shifts are
+reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point_mesh)
+
+### 跨目录收敛分析
+
+`convergence.analyze` 由可选 `convergence` 插件提供。提交同一已注册工作区的
+2–20 个相对目录，`scan_type` 选 `encut`、`kmesh` 或 `lattice`。`energy_tolerance_mev_per_atom` 为
+0–1,000,000 meV/atom 的有限数。可选 `energy_quantity` 沿用比较工具的三种定义，
+默认 `free_energy_TOTEN_eV`。工具以只读方式汇总现有计算，逐点保留来源和缺项。
+
+计算跨点差值要求整组满足用途可比性、静态三轴收敛和末步能量证据条件。
+检测到损坏的末步能量或选值与末步记录不符时，对应扫描值留空。比较工具的告警按条数汇总。
+ENCUT 和 k-mesh 的判定针对采样范围内至少三个点的高精度尾段。晶格扫描使用
+均匀缩放条件下的体积轴，评估最低采样点与两侧相邻点。阈值根据所需物理量设置，
+同组计算只使用同一种能量定义。详见 [DATA_SCHEMA](DATA_SCHEMA.md#54-跨目录收敛分析)
+和 [VASP ENCUT](https://vasp.at/wiki/ENCUT)。
+
+晶格扫描可选 `fit_lattice`，默认 `false`。通过原有证据门槛后，工具要求唯一最低点两侧各有两个采样点、二次曲率为正、顶点位于相邻体积之间，且五点最大残差不超过所请求能量阈值。通过这些检查的拟合仅描述所提交样本的局部能量曲线。ENCUT 或 k-mesh 扫描启用此参数时返回 `ARGUMENT_INVALID`。
 
 ## 3. 本地管理面
 
 CLI 提供 doctor、workspace add/list/remove、plugins list/enable/disable、tools list、starter init 及 knowledge 管理子命令；这些不是额外 MCP 工具。starter 需要显式新空 home，拒绝 config override，见 [DELIVERY](DELIVERY.md)。
 
-VASP 作业的配置、站点检查、批准与 SSH 操作通过受信本机 CLI `dftw compute` 完成。`dftw compute settings` 从本机桌面打开配置窗口。`compute_jobs` 的三个 Runtime 工具使用站点和输入别名以及本地 `run_id`，执行离线准备与本地状态读取。操作顺序与返回约定见 [VASP 作业工作流](COMPUTE_JOBS.md)。
+VASP 作业的配置、站点检查、批准与 SSH 操作通过受信本机 CLI `dftw compute` 完成。`dftw compute settings` 从本机桌面打开配置窗口。`compute_jobs` 的三个 Runtime 工具使用站点和输入别名以及本地 `run_id`，执行离线准备与本地状态读取。使用本机 `dftw --json compute sync RUN_ID` 查询当次队列详情，或使用 `dftw --json compute watch RUN_ID [RUN_ID ...]` 持续跟踪已提交的作业。[VASP 作业工作流](COMPUTE_JOBS.md) · [队列和跟踪字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+`dftw compute analyze-scan` 在本机核验已发布归档，随后用临时只读工作区调用 `convergence.analyze`。CLI 将作业号作为相对计算路径，科学参数使用现有工具声明验证。调用期间的工作区仅供这次本机分析使用。[用法](COMPUTE_JOBS.md#按作业号分析收敛扫描) · [结果和错误](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+本机 `dftw --json compute list-scan-reports` 返回当前输出根中的报告摘要，支持用 `--after NAME` 翻页。将返回的报告名传给 `dftw compute verify-scan-report NAME` 可核验完整报告，加 `--verify-inputs` 时也核对本机作业归档。[查找报告](COMPUTE_JOBS.md#查找扫描报告) · [返回字段](DATA_SCHEMA.md#扫描报告schema-10)
+
+`compute analyze-scan --watch` 可先按现有作业回执跟踪和取回。只有整组作业完成并通过归档验证后才调用科学分析。JSON 同时返回跟踪摘要和科学信封。[跟踪分析用法](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+本机 CLI 的 `--report NAME` 可保存科学信封、采样点 CSV 及输入输出校验清单。[保存扫描报告](COMPUTE_JOBS.md#保存扫描报告)
 
 knowledge 插件另外注册下列 Runtime 命令，`w.call(...)` 可在受信本地使用。它们没有 tools.toml 声明，所以不享有模型工具那套完整参数 Schema；调用者仍须遵守服务层校验与维护授权。
 

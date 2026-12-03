@@ -29,7 +29,7 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
     assert not any(name.startswith("electronic_structure_") for name in tool_names)
 
 
-def test_electronic_structure_is_optional_and_all_builtin_tools_register(config: Config) -> None:
+def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Config) -> None:
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure"])
     runtime = Runtime(config)
     names = {tool["name"] for tool in runtime.list_tools()}
@@ -42,9 +42,12 @@ def test_electronic_structure_is_optional_and_all_builtin_tools_register(config:
         "data_export_export_electronic",
     } <= names
 
-    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "sumo", "knowledge", "compute_jobs"])
+    assert "convergence_analyze" not in names
+    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "convergence", "sumo", "knowledge", "compute_jobs"])
     all_enabled = Runtime(config)
-    assert len(all_enabled.list_tools()) == 33
+    all_names = {tool["name"] for tool in all_enabled.list_tools()}
+    assert "convergence_analyze" in all_names
+    assert len(all_names) == 34
 
     config.set_enabled_plugins(["knowledge"])
     starter = Runtime(config)

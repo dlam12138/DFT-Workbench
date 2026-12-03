@@ -118,6 +118,12 @@ def test_public_skill_inventory_frontmatter_manifest_and_cleanliness() -> None:
     fence = chr(96) * 3
     fenced_code = re.compile(rf"(?ms)^{fence}[^\n]*\n.*?^{fence}[^\n]*$")
     link_pattern = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)")
+    verified_source = (workflow_root / "references" / "vasp.md").read_text(encoding="utf-8")
+    verified_urls = set(re.findall(r"\]\((https://[^)]+)\)", verified_source))
+    # Pin the independently verified 2026-11-27 reference URLs.
+    assert _sha256("\n".join(sorted(verified_urls)).encode("utf-8")) == (
+        "1499095c733e5ece1c85c293b6f9872671fd1fbe8dea77e01d74a37a4edec6b6"
+    )
     for markdown in markdown_files:
         text = fenced_code.sub("", markdown.read_text(encoding="utf-8"))
         for raw_target in link_pattern.findall(text):
@@ -125,6 +131,8 @@ def test_public_skill_inventory_frontmatter_manifest_and_cleanliness() -> None:
             parsed = urllib.parse.urlsplit(target)
             if parsed.scheme:
                 assert parsed.scheme == "https"
+                if markdown.is_relative_to(workflow_root):
+                    assert target in verified_urls, f"Missing verified reference: {target}"
                 continue
             if not parsed.path:
                 continue

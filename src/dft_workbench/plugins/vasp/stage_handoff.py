@@ -15,8 +15,8 @@ from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope, Status
 from ...core.security import safe_relative_path
-from .electronic import ElectronicService
-from .parser.electronic_common import BoundedLineReader, invalid
+from .electronic import _BOOLEAN_TAGS, ElectronicService, _boolean_value
+from .parser.electronic_common import MAX_NUMBER_BYTES, BoundedLineReader, invalid, iter_outcar_parameter_fields
 from .parser.oszicar import _IONIC_RE
 from .services import _evaluate_handoff_convergence
 
@@ -32,10 +32,8 @@ PHYSICAL_PARAMETERS = (
 ALL_PARAMETERS = STAGE_PARAMETERS + COMMON_PARAMETERS + tuple(
     name for name in PHYSICAL_PARAMETERS if name not in COMMON_PARAMETERS
 )
-_OUTCAR_PARAMETER_NAMES = tuple(sorted((name for name in ALL_PARAMETERS if name != "KPOINTS"), key=len, reverse=True))
-_OUTCAR_PARAMETER_RE = re.compile(
-    r"\b(" + "|".join(_OUTCAR_PARAMETER_NAMES) + r")\b\s*=\s*(\S+)", re.IGNORECASE
-)
+_OUTCAR_PARAMETER_NAMES = frozenset(name for name in ALL_PARAMETERS if name != "KPOINTS")
+_OUTCAR_ARRAY_NAMES = frozenset({"LDAUU", "LDAUL"})
 _INTEGER_TOKEN_RE = re.compile(r"[-+]?\d+\Z", re.ASCII)
 _FLOAT_TOKEN_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?\Z", re.ASCII)
 
@@ -128,34 +126,46 @@ def _add_source(
     return result
 
 
-def _parse_outcar_parameter_value(name: str, line: str, match: re.Match[str]) -> Any:
-    first = match.group(2).rstrip(",;")
+def _parse_outcar_parameter_value(name: str, raw_value: str | list[str]) -> Any:
+    first = (raw_value[0] if isinstance(raw_value, list) else raw_value).rstrip(",;")
     if name in {"LDAUU", "LDAUL"}:
+        if not isinstance(raw_value, list):
+            return raw_value
+        if len(raw_value) > 128:
+            return " ".join(raw_value[:129])
         values: list[int | float] = []
-        tokens = [first, *line[match.end(2):].split()]
-        for token in tokens[:128]:
+        for token in raw_value:
             token = token.rstrip(",;")
-            if _INTEGER_TOKEN_RE.fullmatch(token):
-                values.append(int(token))
-            elif _FLOAT_TOKEN_RE.fullmatch(token):
-                number = float(token)
-                if not math.isfinite(number):
-                    break
-                values.append(number)
-            else:
-                break
-        return values if values else first
-    if name in {"LSORBIT", "LNONCOLLINEAR", "LDAU"}:
-        token = first.casefold()
-        if token in {"t", ".true.", "true"}:
-            return True
-        if token in {"f", ".false.", "false"}:
-            return False
-        return first
+            if len(token) > MAX_NUMBER_BYTES:
+                return " ".join(raw_value[:129])
+            try:
+                if _INTEGER_TOKEN_RE.fullmatch(token):
+                    values.append(int(token))
+                elif _FLOAT_TOKEN_RE.fullmatch(token):
+                    number = float(token)
+                    if not math.isfinite(number):
+                        return " ".join(raw_value[:129])
+                    values.append(number)
+                else:
+                    return " ".join(raw_value[:129])
+            except (OverflowError, ValueError):
+                return " ".join(raw_value[:129])
+        return values
+    if name in _BOOLEAN_TAGS:
+        boolean = _boolean_value(first)
+        return first if boolean is None else boolean
     if _INTEGER_TOKEN_RE.fullmatch(first):
-        return int(first)
+        if len(first) > MAX_NUMBER_BYTES:
+            return first
+        try:
+            return int(first)
+        except ValueError:
+            return first
     if _FLOAT_TOKEN_RE.fullmatch(first):
-        number = float(first)
+        try:
+            number = float(first)
+        except (OverflowError, ValueError):
+            return first
         return number if math.isfinite(number) else first
     return first
 
@@ -179,9 +189,10 @@ def _read_outcar_report_parameters(
     with BoundedLineReader(path, reader.budget, key) as line_reader:
         while (row := line_reader.readline()) is not None:
             line = row[2]
-            for match in _OUTCAR_PARAMETER_RE.finditer(line):
-                name = match.group(1).upper()
-                value = _parse_outcar_parameter_value(name, line, match)
+            for name, raw_value in iter_outcar_parameter_fields(
+                line, _OUTCAR_PARAMETER_NAMES, array_names=_OUTCAR_ARRAY_NAMES
+            ):
+                value = _parse_outcar_parameter_value(name, raw_value)
                 if name in values and not _same_value(
                     values[name], value, casefold=name in {"GGA", "METAGGA"}
                 ):

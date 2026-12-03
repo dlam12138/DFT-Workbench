@@ -11,7 +11,6 @@ import json
 import math
 import re
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -44,17 +43,15 @@ def render(request):
     emin, emax = p["energy_min_ev"], p["energy_max_ev"]
     warnings = []
     vrs = {}
+    vasp_versions = {}
+    operations = _load_sibling("dftw_sumo_operations_worker", "operations_worker.py")
     for role in ("band", "dos", "scf"):
         source = root / role / "vasprun.xml"
         if not source.exists():
             continue
+        last_steps, version = operations._vasp_xml_observations(source)
         if role == "band":
             vr = BSVasprun(source, parse_projected_eigen=False, parse_potcar_file=False)
-            last_steps = 0
-            for _, node in ET.iterparse(source, events=("end",)):
-                if node.tag == "calculation":
-                    last_steps = len(node.findall("scstep"))
-                    node.clear()
             if not last_steps or last_steps >= int(vr.parameters.get("NELM", 60)):
                 raise InvalidCalculation("Band electronic iteration limit reached or evidence missing.")
         else:
@@ -65,11 +62,16 @@ def render(request):
                 raise InvalidCalculation("Electronic convergence is required.")
         if role != "band" and vr.kpoints.style == Kpoints.supported_modes.Line_mode:
             raise InvalidCalculation("SCF and DOS inputs must use regular k-point grids.")
-        if str(vr.vasp_version) != "6.5.0":
-            warnings.append("This VASP version is outside the currently validated 6.5.0 data set.")
+        if version is None:
+            warnings.append("Could not verify the VASP version from every XML input.")
+        elif version != "6.5.0":
+            warnings.append("This VASP version is outside the original 6.5.0 five-plot data set.")
+        vasp_versions[role] = version
         vrs[role] = vr
     if not vrs:
         raise InvalidCalculation("No XML inputs.")
+    if len({version for version in vasp_versions.values() if version is not None}) > 1:
+        raise InvalidCalculation("Input calculations report different VASP versions.")
     reference_vr = next(iter(vrs.values()))
     structure = reference_vr.final_structure
     # Comparing energy axes is permitted only for the same cell, geometry and Hamiltonian.
@@ -131,7 +133,7 @@ def render(request):
         "dos_normalization": "spin-summed, per simulation cell; projections are not rescaled to total DOS",
         "atom_count": len(structure),
         "formula": structure.composition.reduced_formula,
-        "vasp_versions": {role: vr.vasp_version for role, vr in vrs.items()},
+        "vasp_versions": vasp_versions,
         "assumptions": [
             "Shared structure and Hamiltonian checks are necessary, not a full scientific audit.",
             "Band extrema describe the sampled path, not a full Brillouin-zone search.",

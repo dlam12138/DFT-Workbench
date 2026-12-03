@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.plugins.electronic_structure.services import ElectronicStructureService
@@ -308,6 +310,37 @@ def test_scf_fermi_requires_proven_self_consistent_icharg(config: Config, tmp_pa
     )
     assert conflict.status.value == "invalid"
     assert conflict.errors[0].details["reason"] == "scf_icharg_evidence_conflict"
+
+
+@pytest.mark.parametrize(
+    ("header", "status", "reason"),
+    [
+        (" vasp.6.4.2 20Jul23\n", "ok", None),
+        (" vasp.6.4.3 19Mar24\n", "invalid", "vasp_version_mismatch"),
+        ("", "unknown", "vasp_version_unverified"),
+    ],
+)
+def test_scf_fermi_requires_matching_supported_versions(
+    config: Config, tmp_path: Path, header: str, status: str, reason: str | None
+) -> None:
+    calc = _write_calculation(tmp_path)
+    for filename in ("OUTCAR", "vasprun.xml"):
+        path = calc / filename
+        path.write_text(path.read_text(encoding="utf-8").replace("6.5.0", "6.4.2"), encoding="utf-8")
+    outcar = _write_scf(calc, fermi=0.25) / "OUTCAR"
+    outcar.write_text(header + outcar.read_text(encoding="utf-8").split("\n", 1)[1], encoding="utf-8")
+
+    result = _workbench(config, calc).call(
+        "electronic_structure.dos", workspace_id="synthetic", scf_path="scf", energy_reference="scf_fermi"
+    )
+
+    assert result.status.value == status, result.to_jsonable()
+    if status == "invalid":
+        assert result.errors[0].details["reason"] == reason
+    else:
+        reference = result.data["analysis"]["energy_reference"]
+        assert reference["compatibility"]["reason"] == reason
+        assert reference["value_eV"] == (0.25 if status == "ok" else None)
 
 
 def test_fermi_observations_use_their_printed_resolution() -> None:

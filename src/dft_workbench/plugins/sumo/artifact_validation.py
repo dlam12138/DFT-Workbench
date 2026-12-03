@@ -139,6 +139,7 @@ def _source_coordinates(data, reference, parameters):
     expected, actual, point_total = {}, {}, 0
     required_keys, row_keys = set(), []
     not_applicable, coincident, panel_roles = [], [], {}
+    band_endpoints, singleton_band_rows = set(), []
 
     def keys(points, render, panel):
         kind = render.get("kind", "line")
@@ -154,7 +155,7 @@ def _source_coordinates(data, reference, parameters):
     for index, row in enumerate(rows):
         _require(isinstance(row, dict), "source_series_invalid")
         channel, points = row.get("channel"), row.get("points")
-        _require(isinstance(channel, dict) and isinstance(points, list) and len(points) >= 2, "source_series_invalid")
+        _require(isinstance(channel, dict) and isinstance(points, list) and points, "source_series_invalid")
         _require(all(isinstance(pair, list) and len(pair) == 2 and all(_number(v) for v in pair) for pair in points), "source_series_non_finite")
         point_total += len(points)
         _require(point_total <= MAX_POINTS, "source_series_limit")
@@ -169,6 +170,19 @@ def _source_coordinates(data, reference, parameters):
         if "axes" in data:
             _require(panel["axis"] < len(data["axes"]), "source_panel_missing")
             _require(data["axes"][panel["axis"]].get("role", panel["role"]) == panel["role"], "plot_panel_role_mismatch")
+        ordinary_band = (
+            render_series is None and channel.get("observable") == "band" and render["kind"] == "line"
+            and channel.get("spin") in ("up", "down") and type(channel.get("band")) is int
+        )
+        if ordinary_band:
+            identity = (panel["axis"], channel["spin"], channel["band"], _line_style(render.get("linestyle")))
+            if len(points) == 1:
+                # Repeated symmetry points may appear as singleton branches in the upstream path split.
+                singleton_band_rows.append((index, channel, (*identity, *points[0])))
+                row_keys.append(set())
+                continue
+            band_endpoints.update(((*identity, *points[0]), (*identity, *points[-1])))
+        _require(len(points) >= 2, "source_series_invalid")
         row_set = keys(points, render, panel)
         row_keys.append(row_set)
         for key in row_set:
@@ -192,6 +206,9 @@ def _source_coordinates(data, reference, parameters):
             required_keys.update(row_set)
         else:
             not_applicable.append({"source": index, "channel": channel, "reason": applicability})
+    for index, channel, endpoint in singleton_band_rows:
+        _require(endpoint in band_endpoints, "source_series_invalid")
+        not_applicable.append({"source": index, "channel": channel, "reason": "duplicate_band_endpoint"})
     matched = 0
     for artist in data["artists"]:
         attributes = artist["attributes"]

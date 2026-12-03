@@ -66,6 +66,7 @@ flowchart LR
 | `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，以及有界 DOSCAR/EIGENVAL/PROCAR 原生读取和电子上下文 |
 | `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
+| `plugins/convergence` | 可选分析插件，基于 VASP 公共比较结果整理多目录采样及能量阈值判定 |
 | `plugins/data_export` | P0 序列及电子分析结果导出：CSV/JSON + Manifest + 回读核验 |
 | `plugins/sumo` | 可选 Integration Plugin：固定 Worker 驱动 Sumo 绘图与校验 |
 | `plugins/knowledge` | 可选知识插件：目录/修订/规范化文本、SQLite/FTS5、search/read、本地维护 |
@@ -76,6 +77,8 @@ flowchart LR
 目录前缀为 `src/dft_workbench/`。`__main__.py`/pyproject 的 console entry 指向 CLI；包顶层导出 Workbench。`starter.py` 是受信本地初始化流程，不是插件/模型工具。`knowledge/` 是人工资料输入，`skills/` 是研究方法，`scripts/` 是开发/交付/显式本地维护；这些层不参与插件动态发现。
 
 三分区 workspace 和 setup 管理调用属于受信本机 CLI，不注册为 Runtime/MCP 模型工具。工作区布局服务将用户 inbox 放在 `security.output_root` 之外，并将派生 runs 与 deliverables 放在输出根下；结果收集通过 no-replace 发布及 manifest 记录衔接只读科学数据。`setup check` 对空 home 不写配置，并以本地离线检查诊断可选组件。
+
+`compute_admin/scan.py` 负责已发布 Slurm 作业的本地核验与分析接入。CLI 使用 `WorkspaceRegistry` 的只读快照给本次 Runtime 提供临时工作区，通过现有 `convergence.analyze` 执行科学分析。[作业规范](adr/0013-vasp-compute-jobs.md)
 
 ## 3. 启动与插件生命周期
 
@@ -107,6 +110,7 @@ flowchart TB
     Series["vasp.extract_series - ionic energy / SCF / force summary"]
     Compare["vasp.compare_calculations - comparability gates"]
     Handoff["vasp.check_stage_handoff - bounded stage evidence"]
+    ScanAssessment["convergence.analyze - sampled energy trends"]
     Export["data_export.export - CSV / JSON / manifest / read-back"]
     Readers["vasp.read_doscar / read_eigenval / read_procar / read_electronic_context"]
     Analysis["electronic_structure.dos / bands / band_gap / d_band_center"]
@@ -116,6 +120,7 @@ flowchart TB
 
     Workspace --> Scan --> Inspect --> Convergence --> Series --> Compare --> Export
     Inspect --> Handoff
+    Compare --> ScanAssessment
     Export --> Readers --> Analysis --> ElectronicExport --> Validate --> Consumers
 ```
 
@@ -195,6 +200,14 @@ flowchart LR
 starter 则在新空 home 导出允许的自有六卡/词表，注册 workspace、只启用 knowledge，再由本地 fetch 建索引；它不交付完整私有语料或科学后端。
 
 VASP 计算作业由 `compute_jobs.prepare` 在派生输出根生成脚本和计划。受信本机 `dftw compute` 按本地作业号核对批准并调用 SSH 适配器，使用站端专用运行目录及 Slurm 回执管理作业。确认终态后按批准计划取回固定文件集合：`basic` 为 7 个文件，`dos` 增加 DOSCAR，`band` 增加 EIGENVAL 和 PROCAR（schema 3.0）。文件校验后接入现有 Workspace 读取和分析链。[ADR 0013](adr/0013-vasp-compute-jobs.md)
+
+`compute watch` 在本机前台依序为显式指定的一个或多个 `run_id` 调用 `sync`，在共享的单调时钟窗口内按轮刷新。用户指定 `--fetch` 并取得账本终态时，各作业沿用 `fetch` 的批准、回执和发布流程。[作业跟踪](COMPUTE_JOBS.md#长时间排队)
+
+`compute analyze-scan --watch` 先校验扫描请求，再复用相同的批量跟踪和取回流程。整组作业以成功终态结束后，通过本地归档验证和调用期工作区执行分析。[按作业号分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+`compute analyze-scan --report` 在同一本机流程中用分析信封和暂存输入身份生成报告。报告先写入调用期暂存目录并回读，再以同卷无覆盖重命名发布。[扫描报告](COMPUTE_JOBS.md#保存扫描报告)
+
+`compute verify-scan-report` 由 `compute_admin/scan_report.py` 从输出根回读已发布的报告文件。显式加 `--verify-inputs` 时，先校验报告，再复用本机归档服务核对报告记录的作业和文件身份。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 
 ## 9. 选型、扩展与开发知识入口
 

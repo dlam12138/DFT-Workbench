@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Iterator, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -26,10 +27,141 @@ MAX_NUMBER_BYTES = 64
 MAX_CACHE_BYTES = 32 * 1024 * 1024
 _INTEGER = re.compile(r"^[+]?[0-9]+$", re.ASCII)
 _NUMBER_TOKEN = re.compile(r"[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?|nan|inf(?:inity)?)\Z", re.IGNORECASE | re.ASCII)
+_OUTCAR_ASSIGNMENT = re.compile(r"([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*", re.ASCII)
+_OUTCAR_FIELD_TOKEN = re.compile(r"[^ \t;]+")
+_MAX_OUTCAR_ARRAY_VALUES = 128
 
 
 def invalid(reason: str, message: str = "VASP electronic input is invalid.") -> WorkbenchError:
     return WorkbenchError(ErrorCode.CALCULATION_INVALID, message, details={"reason": reason})
+
+
+def iter_outcar_parameter_fields(
+    text: str,
+    names: Set[str],
+    *,
+    array_names: Set[str] = frozenset(),
+) -> Iterator[tuple[str, str | list[str]]]:
+    """Read adjacent OUTCAR assignments without scanning into prose."""
+    position = len(text) - len(text.lstrip(" \t"))
+
+    def assignment_at(offset: int) -> re.Match[str] | None:
+        return _OUTCAR_ASSIGNMENT.match(text, offset)
+
+    def next_assignment(offset: int) -> int | None:
+        while offset < len(text) and text[offset] in " \t":
+            offset += 1
+        if offset < len(text) and text[offset] == ";":
+            offset += 1
+            while offset < len(text) and text[offset] in " \t":
+                offset += 1
+        return offset if assignment_at(offset) is not None else None
+
+    def skip_numeric_sequence(offset: int) -> int | None:
+        while True:
+            following = next_assignment(offset)
+            if following is not None:
+                return following
+            cursor = offset
+            while cursor < len(text) and text[cursor] in " \t":
+                cursor += 1
+            if cursor >= len(text) or text[cursor] == ";":
+                return None
+            token_match = _OUTCAR_FIELD_TOKEN.match(text, cursor)
+            if token_match is None:
+                return None
+            token = token_match.group().rstrip(",")
+            if not numeric_status(token)[0]:
+                return None
+            offset = token_match.end()
+
+    def numeric_status(token: str) -> tuple[bool, bool]:
+        token = token.rstrip(",")
+        if _NUMBER_TOKEN.fullmatch(token) is None:
+            magnitude = token[1:] if token.startswith(("+", "-")) else token
+            numeric_prefix = bool(magnitude) and (
+                magnitude[0] in "0123456789"
+                or len(magnitude) > 1 and magnitude[0] == "." and magnitude[1] in "0123456789"
+            )
+            star_overflow = bool(token) and all(character == "*" for character in token)
+            return numeric_prefix or star_overflow, False
+        if len(token) > MAX_NUMBER_BYTES:
+            return True, False
+        try:
+            finite = math.isfinite(float(token))
+        except (OverflowError, ValueError):
+            finite = False
+        return True, finite
+
+    while (match := assignment_at(position)) is not None:
+        name = match.group(1).upper()
+        token_match = _OUTCAR_FIELD_TOKEN.match(text, match.end())
+        if token_match is None:
+            return
+        first = token_match.group().rstrip(",")
+        if not first:
+            return
+        position = token_match.end()
+
+        if name in array_names and name in names:
+            raw_tokens = [first]
+            valid_tokens: list[str] = []
+            invalid_array = False
+            overflow = False
+            lexical_number, valid_number = numeric_status(first)
+            if lexical_number and valid_number:
+                valid_tokens.append(first)
+            else:
+                invalid_array = True
+
+            while True:
+                following = next_assignment(position)
+                if following is not None:
+                    position = following
+                    break
+                cursor = position
+                while cursor < len(text) and text[cursor] in " \t":
+                    cursor += 1
+                if cursor >= len(text) or text[cursor] == ";":
+                    position = cursor
+                    break
+                token_match = _OUTCAR_FIELD_TOKEN.match(text, cursor)
+                if token_match is None:
+                    position = cursor
+                    break
+                token = token_match.group().rstrip(",")
+                lexical_number, valid_number = numeric_status(token)
+                if not lexical_number:
+                    position = token_match.end()
+                    break
+                if len(raw_tokens) <= _MAX_OUTCAR_ARRAY_VALUES:
+                    raw_tokens.append(token)
+                if not valid_number:
+                    invalid_array = True
+                elif len(valid_tokens) < _MAX_OUTCAR_ARRAY_VALUES:
+                    valid_tokens.append(token)
+                else:
+                    overflow = True
+                position = token_match.end()
+
+            if invalid_array or overflow:
+                yield name, " ".join(raw_tokens)
+            else:
+                yield name, valid_tokens
+            if assignment_at(position) is not None:
+                continue
+            return
+
+        if name in names:
+            yield name, first
+            following = next_assignment(position)
+        elif numeric_status(first)[0]:
+            following = skip_numeric_sequence(position)
+        else:
+            following = next_assignment(position)
+        if following is None:
+            return
+        position = following
 
 
 def finite_number(token: str) -> float:
@@ -102,10 +234,13 @@ class CallBudget:
 class BoundedLineReader:
     """Binary line reader that hashes exactly the bytes the parser consumes."""
 
-    def __init__(self, path: Path, budget: CallBudget, key: str) -> None:
+    def __init__(
+        self, path: Path, budget: CallBudget, key: str, *, count_cr_lines: bool = False
+    ) -> None:
         self.path = path
         self.budget = budget
         self.key = key
+        self.count_cr_lines = count_cr_lines
         self.before = budget.register(key, path)
         self.handle: BinaryIO | None = None
         self.digest = hashlib.sha256()
@@ -145,7 +280,10 @@ class BoundedLineReader:
         raw = self.handle.readline(MAX_LINE_BYTES + 1)
         if not raw:
             return None
-        self.line_count += 1
+        if self.count_cr_lines:
+            self.line_count += 1 + raw.count(b"\r") - int(raw.endswith((b"\r", b"\r\n")))
+        else:
+            self.line_count += 1
         self.byte_count += len(raw)
         if len(raw) > MAX_LINE_BYTES or self.line_count > MAX_LINES:
             raise invalid("record_limit", "Electronic input exceeds a line or line-count limit.")
@@ -156,7 +294,7 @@ class BoundedLineReader:
             text = raw.decode("utf-8", errors="strict")
         except UnicodeDecodeError:
             raise invalid("shape_mismatch", "Electronic input is not valid UTF-8 text.") from None
-        if self.line_count == 1:
+        if offset == 0:
             text = text.removeprefix("\ufeff")
         return offset, raw, text.rstrip("\r\n")
 

@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "convergence"
+version = "0.1.0"
+api_version = "1"
+kind = "analysis"
+description = "Conservative sampled ENCUT, k-mesh, and lattice scan analysis from VASP comparison evidence."
+entrypoint = "dft_workbench.plugins.convergence.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

@@ -73,6 +73,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `electronic_structure.bands` | `electronic_structure_bands` | 可选：electronic_structure |
 | `electronic_structure.band_gap` | `electronic_structure_band_gap` | 可选：electronic_structure |
 | `electronic_structure.d_band_center` | `electronic_structure_d_band_center` | 可选：electronic_structure |
+| `convergence.analyze` | `convergence_analyze` | 可选 convergence，已有静态计算的扫描汇总 |
 
 ### Sumo（可选插件）
 
@@ -103,7 +104,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `compute_jobs.prepare` | `compute_jobs_prepare` | 可选：compute_jobs |
 | `compute_jobs.status` | `compute_jobs_status` | 可选：compute_jobs |
 
-默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **15 个工具**。六个内置插件全部启用时共 **33 个工具**；starter 精确启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。客户端可能缓存工具目录；启用或禁用插件后，应重新发现工具或建立新连接。
+默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **15 个工具**。七个内置插件全部启用时共 **34 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
 
 `dftw workspace init/paths/collect` 和 `dftw setup check/sumo` 是受信本机 CLI 管理入口，不是 MCP 工具；MCP 不提供工作区分区创建、归档收集或冷启动诊断。
 
@@ -114,6 +115,12 @@ VASP 原生电子结构工具随 `vasp` 插件启用。可选的 `electronic_str
 Sumo 工具使用 `src/dft_workbench/plugins/sumo/tools.toml` 中的 Schema。先调用 `sumo_capabilities` 查看后端版本、固定 Sumo 操作的参数覆盖和输入代码范围；能力发现本身不代表某个操作已验证。`sumo_validate` 会分别验证 legacy schema `1.0` manifest 与 operation schema `2.0` manifest，不执行物理量重算。每个操作仍会校验 workspace 输入，并分别报告文件、数值、科学状态和视觉状态。已配置的 Sumo 子进程必须在 MCP 请求截止时间内完成。插件配置改变后，provider 应刷新工具目录；不会为强制刷新而终止活跃会话。
 
 `compute_jobs` 可通过 MCP 读取站点别名和本地状态，并在输出根目录生成脚本。`compute_jobs_prepare` 支持 `basic`（7 个文件，schema 1.0）、`dos`（增加 `DOSCAR`，schema 2.0）和 `band`（增加 `EIGENVAL`、`PROCAR`，schema 3.0）结果集。用户通过本机 `dftw compute settings` 配置站点；站点检查、用户批准和 SSH 操作使用本机 `dftw compute` 命令。若宿主授权 Agent 执行受信本机 CLI，Agent 可使用同一 `run_id` 串联准备、提交、查询和取回。[Slurm 作业工作流](COMPUTE_JOBS.md)
+
+排队原因和估时通过本机 `dftw compute sync` 获取，持续跟踪一批指定作业使用本机 `dftw compute watch`。`compute_jobs_status` 回读最近保存的作业状态。[队列和跟踪字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
+
+按作业号核验并分析归档使用本机 `dftw compute analyze-scan`。在同一本机入口加 `--watch` 可跟踪和取回，加 `--report NAME` 可保存扫描报告。MCP 的 `convergence_analyze` 使用当前连接快照中的工作区。[本机归档分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
+
+在受信本机 CLI 中，用 `dftw compute list-scan-reports` 查找已保存的报告名，再用 `dftw compute verify-scan-report NAME` 核验。校验入口支持 `--verify-inputs`，同时核对报告与本机作业归档。[查找报告](COMPUTE_JOBS.md#查找扫描报告) · [校验报告](COMPUTE_JOBS.md#校验扫描报告)
 
 ## 协议与结果
 

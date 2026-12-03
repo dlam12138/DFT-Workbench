@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dft_workbench import Workbench
+from dft_workbench.core.config import Config
+from dft_workbench.core.workspace import WorkspaceRegistry
+from dft_workbench.plugins.vasp import services as vasp_services
+
+
+def write_calc(
+    root: Path,
+    name: str,
+    *,
+    version: str = "6.5.0",
+    precision: str = "Accurate",
+    ispin: int = 1,
+    lhfcalc: bool = False,
+    extra_tags: tuple[str, ...] = (),
+) -> Path:
+    calc = root / name
+    calc.mkdir(parents=True)
+    poscar = """Si
+1.0
+5.43 0 0
+0 5.43 0
+0 0 5.43
+Si
+2
+Direct
+0 0 0
+0.25 0.25 0.25
+"""
+    incar = f"""ENCUT = 400
+GGA = PE
+LHFCALC = {'.TRUE.' if lhfcalc else '.FALSE.'}
+LDAU = .FALSE.
+NELECT = 8
+ISPIN = {ispin}
+LSORBIT = .FALSE.
+LNONCOLLINEAR = .FALSE.
+SAXIS = 0 0 1
+NUPDOWN = 0
+ISMEAR = 0
+SIGMA = 0.05
+ICHARG = 2
+NELM = 60
+EDIFF = 1e-6
+PREC = {precision}
+LREAL = .FALSE.
+ALGO = Normal
+ADDGRID = .TRUE.
+LASPH = .TRUE.
+LMAXMIX = 4
+NSW = 0
+IBRION = -1
+ISIF = 2
+"""
+    if extra_tags:
+        incar += "\n".join(extra_tags) + "\n"
+    outcar = f""" vasp.{version}
+ NIONS = 2
+ aborting loop because EDIFF is reached
+ Elapsed time (sec): 1.0
+ General timing and accounting informations for this job:
+ free  energy   TOTEN  =      -10.00000000 eV
+ energy  without entropy=    -10.00000000  energy(sigma->0) =    -10.00000000
+"""
+    (calc / "POSCAR").write_text(poscar, encoding="utf-8")
+    (calc / "CONTCAR").write_text(poscar, encoding="utf-8")
+    (calc / "INCAR").write_text(incar, encoding="utf-8")
+    (calc / "KPOINTS").write_text("Synthetic mesh\n0\nGamma\n2 2 2\n0 0 0\n", encoding="utf-8")
+    (calc / "OUTCAR").write_text(outcar, encoding="utf-8")
+    (calc / "OSZICAR").write_text(" 1 F= -10.00000000 E0= -10.00000000 d E = 0.0\n", encoding="utf-8")
+    (calc / "POTCAR").write_text("TITEL = PAW_PBE Si 05Jan2001\nENMAX = 245.345\n", encoding="utf-8")
+    (calc / "vasprun.xml").write_text("<modeling/>", encoding="utf-8")
+    return calc
+
+
+def compare(
+    config: Config,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    xml_parameters: dict[str, dict[str, Any]],
+) -> Any:
+    def parse_xml(path: Path) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "parameters": xml_parameters.get(path.parent.name, {}),
+            "ionic_steps": [],
+            "structures": [],
+        }
+
+    monkeypatch.setattr(vasp_services, "parse_vasprun", parse_xml)
+    WorkspaceRegistry(config).add(name="synthetic", path=root, workspace_id="project")
+    return Workbench(config=config).call(
+        "vasp.compare_calculations",
+        workspace_id="project",
+        calculation_paths=["calc-a", "calc-b"],
+        purpose="settings_audit",
+    )
+
+
+def codes(items: list[dict[str, Any]]) -> set[str]:
+    return {item["code"] for item in items}
+
+
+def default_pbe_xc_xml() -> dict[str, Any]:
+    return {
+        "GGA": "Pe",
+        "LHFCALC": False,
+        "XC_C": 1,
+        "ALDAX": 1.0,
+        "ALDAC": 1.0,
+        "AGGAX": 1.0,
+        "AGGAC": 1.0,
+        "AMGGAX": 1.0,
+        "AMGGAC": 1.0,
+    }
+
+
+def test_runtime_prec_xml_abbreviation_is_an_exact_alias(config: Config, tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a")
+    write_calc(root, "calc-b")
+    result = compare(config, root, monkeypatch, {"calc-a": {"PREC": "Accura"}, "calc-b": {"PREC": "Accura"}})
+
+    assert "source_disagreement.PREC" not in codes(result.data["conflicts"])
+    assert "parameter.PREC" not in codes(result.data["conflicts"])
+    evidence = result.data["calculations"][0]["parameter_evidence"]["PREC"]
+    assert evidence["incar_request"]["value"] == "Accurate"
+    assert evidence["xml_reported"]["value"] == "Accura"
+    assert evidence["source_agreement"] == "agree"
+
+
+def test_runtime_prec_alias_does_not_merge_distinct_precision_levels(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", precision="Accurate")
+    write_calc(root, "calc-b", precision="Normal")
+    result = compare(config, root, monkeypatch, {"calc-a": {"PREC": "Accura"}, "calc-b": {"PREC": "Normal"}})
+
+    assert "source_disagreement.PREC" not in codes(result.data["conflicts"])
+    assert any(item["code"] == "parameter.PREC" and item["input_indices"] == [1, 2] for item in result.data["conflicts"])
+
+
+def test_runtime_reports_version_bound_inactive_defaults_and_metagga_branch(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    extra = ("IVDW = 0", "EFIELD = 0.0", "I_CONSTRAINED_M = 0")
+    write_calc(root, "calc-a", extra_tags=extra)
+    write_calc(root, "calc-b", extra_tags=extra)
+    xml = {
+        name: {
+            "GGA": "Pe",
+            "IVDW": 0.0,
+            "LUSE_VDW": False,
+            "EFIELD": 0.0,
+            "LDIPOL": False,
+            "IDIPOL": 0,
+            "MAGMOM": [1.0, 1.0],
+            "ISPIN": 1,
+            "LSORBIT": False,
+            "LNONCOLLINEAR": False,
+        }
+        for name in ("calc-a", "calc-b")
+    }
+
+    result = compare(config, root, monkeypatch, xml)
+    checks = {(item["code"], item["status"]) for item in result.data["checks"]}
+
+    for key in ("METAGGA", "IVDW", "LUSE_VDW", "EFIELD", "LDIPOL", "IDIPOL", "I_CONSTRAINED_M", "MAGMOM"):
+        assert (f"applicability.{key}", "not_applicable") in checks
+        assert f"unsupported_parameter.{key}" not in codes(result.data["unknowns"])
+    magmom = result.data["calculations"][0]["parameter_evidence"]["MAGMOM"]
+    assert magmom["incar_request"]["present"] is False
+    assert magmom["incar_request"]["read_status"] == "parsed"
+
+
+def test_runtime_keeps_active_parameters_and_source_conflicts_visible(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    active = (
+        "METAGGA = SCAN",
+        "IVDW = 12",
+        "EFIELD = 0.2",
+        "LDIPOL = .TRUE.",
+        "IDIPOL = 3",
+        "I_CONSTRAINED_M = 1",
+    )
+    write_calc(root, "calc-a", extra_tags=active)
+    write_calc(root, "calc-b", extra_tags=active)
+    xml = {
+        name: {
+            "LUSE_VDW": True,
+            "LDIPOL": True,
+            "IDIPOL": 3,
+            "MAGMOM": [2.0, 2.0],
+            "ISPIN": 1,
+            "LSORBIT": False,
+            "LNONCOLLINEAR": False,
+        }
+        for name in ("calc-a", "calc-b")
+    }
+
+    result = compare(config, root, monkeypatch, xml)
+
+    for key in ("IVDW", "LUSE_VDW", "EFIELD", "LDIPOL", "IDIPOL", "I_CONSTRAINED_M", "MAGMOM"):
+        assert f"unsupported_parameter.{key}" in codes(result.data["unknowns"])
+    assert any(item["code"] == "parameter.METAGGA" and item["status"] == "consistent" for item in result.data["checks"])
+    assert not any(
+        item["code"] == "applicability.METAGGA" and item["status"] == "not_applicable"
+        for item in result.data["checks"]
+    )
+
+
+def test_runtime_keeps_true_source_disagreement_for_inactive_candidate_fields(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", extra_tags=("EFIELD = 0.0",))
+    write_calc(root, "calc-b", extra_tags=("EFIELD = 0.0",))
+    xml = {name: {"EFIELD": 0.2} for name in ("calc-a", "calc-b")}
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "source_disagreement.EFIELD" in codes(result.data["conflicts"])
+    assert "unsupported_parameter.EFIELD" in codes(result.data["unknowns"])
+
+
+def test_runtime_does_not_suppress_default_magmoms_when_spin_is_active(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", ispin=2)
+    write_calc(root, "calc-b", ispin=2)
+    xml = {
+        name: {"ISPIN": 2, "LSORBIT": False, "LNONCOLLINEAR": False, "MAGMOM": [1.0, 1.0]}
+        for name in ("calc-a", "calc-b")
+    }
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "unsupported_parameter.MAGMOM" in codes(result.data["unknowns"])
+    assert not any(
+        item["code"] == "applicability.MAGMOM" and item["status"] == "not_applicable"
+        for item in result.data["checks"]
+    )
+
+
+def test_runtime_does_not_infer_inactive_defaults_for_unknown_vasp_version(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    extra = ("IVDW = 0", "EFIELD = 0.0", "I_CONSTRAINED_M = 0")
+    write_calc(root, "calc-a", version="6.4.99", extra_tags=extra)
+    write_calc(root, "calc-b", version="6.4.99", extra_tags=extra)
+    xml = {
+        name: {"GGA": "Pe", "LUSE_VDW": False, "LDIPOL": False, "IDIPOL": 0}
+        for name in ("calc-a", "calc-b")
+    }
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert any(item["code"] == "version.branch" and item["reason"] == "version_unsupported" for item in result.data["unknowns"])
+    assert "unsupported_parameter.IVDW" in codes(result.data["unknowns"])
+    assert "applicability.METAGGA" in codes(result.data["unknowns"])
+    assert not any(item["code"] == "applicability.IVDW" and item["status"] == "not_applicable" for item in result.data["checks"])
+
+
+def test_runtime_requires_a_hashed_parsed_incar_to_prove_metagga_absence(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    first = write_calc(root, "calc-a")
+    write_calc(root, "calc-b")
+    (first / "INCAR").unlink()
+    xml = {name: {"GGA": "Pe"} for name in ("calc-a", "calc-b")}
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "applicability.METAGGA" in codes(result.data["unknowns"])
+    assert not any(
+        item["code"] == "applicability.METAGGA"
+        and item["status"] == "not_applicable"
+        and item["input_indices"] == [1]
+        for item in result.data["checks"]
+    )
+    source = result.data["calculations"][0]["parameter_evidence"]["METAGGA"]["incar_request"]
+    assert source["read_status"] == "missing"
+    assert source["sha256"] is None
+
+
+def test_runtime_custom_xc_blocks_metagga_not_applicable_inference(config: Config, tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", extra_tags=("XC = PE",))
+    write_calc(root, "calc-b", extra_tags=("XC = PE",))
+    xml = {name: {"GGA": "Pe"} for name in ("calc-a", "calc-b")}
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "applicability.METAGGA" in codes(result.data["unknowns"])
+    assert "unsupported_parameter.XC" in codes(result.data["unknowns"])
+    assert not any(
+        item["code"] == "applicability.METAGGA"
+        and item["status"] == "not_applicable"
+        and item["input_indices"] == [1]
+        for item in result.data["checks"]
+    )
+
+
+def test_runtime_accepts_only_complete_default_scalar_pbe_xc_coefficients(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a")
+    write_calc(root, "calc-b")
+    xml = {name: default_pbe_xc_xml() for name in ("calc-a", "calc-b")}
+
+    result = compare(config, root, monkeypatch, xml)
+
+    checks = {(item["code"], item["status"]) for item in result.data["checks"]}
+    assert ("applicability.METAGGA", "not_applicable") in checks
+    assert ("applicability.XC_C", "not_applicable") in checks
+    assert "applicability.METAGGA" not in codes(result.data["unknowns"])
+    assert "unsupported_parameter.XC_C" not in codes(result.data["unknowns"])
+
+
+@pytest.mark.parametrize(
+    ("requested", "reported", "expected_unknown", "expected_conflict"),
+    [(None, 1.0, False, False), (0.55, None, True, False), (None, 0.55, True, False), (0.55, 1.0, True, True)],
+)
+def test_runtime_checks_xc_scaling_without_xc_c(
+    config: Config, tmp_path: Path, monkeypatch, requested, reported, expected_unknown, expected_conflict,
+) -> None:
+    root = tmp_path / "calculations"
+    extra_tags = (f"ALDAC = {requested}",) if requested is not None else ()
+    write_calc(root, "calc-a", extra_tags=extra_tags)
+    write_calc(root, "calc-b")
+    xml = {name: {"GGA": "Pe", "LHFCALC": False} for name in ("calc-a", "calc-b")}
+    if reported is not None:
+        xml["calc-a"]["ALDAC"] = reported
+
+    result = compare(config, root, monkeypatch, xml)
+
+    unknowns = codes(result.data["unknowns"])
+    conflicts = codes(result.data["conflicts"])
+    assert ("unsupported_parameter.ALDAC" in unknowns) is expected_unknown
+    assert ("applicability.METAGGA" in unknowns) is expected_unknown
+    assert ("source_disagreement.ALDAC" in conflicts) is expected_conflict
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "nonunit",
+        "nonunit_scale",
+        "array",
+        "boolean",
+        "explicit_request",
+        "explicit_xc_request",
+        "hybrid",
+        "custom_xc",
+        "missing_scale",
+        "unknown_version",
+        "pre_xc_version",
+    ],
+)
+def test_runtime_keeps_xc_c_unknown_outside_default_pbe_projection(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch,
+    case: str,
+) -> None:
+    root = tmp_path / "calculations"
+    extra_tags = ("XC_C = 1",) if case == "explicit_request" else ()
+    if case == "explicit_xc_request":
+        extra_tags = ("XC = PE",)
+    lhfcalc = case == "hybrid"
+    version = {"unknown_version": "6.4.99", "pre_xc_version": "6.4.2"}.get(case, "6.5.0")
+    write_calc(root, "calc-a", version=version, extra_tags=extra_tags, lhfcalc=lhfcalc)
+    write_calc(root, "calc-b", version=version, extra_tags=extra_tags, lhfcalc=lhfcalc)
+    xml = {name: default_pbe_xc_xml() for name in ("calc-a", "calc-b")}
+    if case == "nonunit":
+        xml["calc-a"]["XC_C"] = 0.75
+        xml["calc-b"]["XC_C"] = 0.75
+    elif case == "nonunit_scale":
+        xml["calc-a"]["AGGAX"] = 0.85
+        xml["calc-b"]["AGGAX"] = 0.85
+    elif case == "array":
+        xml["calc-a"]["XC_C"] = [1.0]
+        xml["calc-b"]["XC_C"] = [1.0]
+    elif case == "boolean":
+        xml["calc-a"]["XC_C"] = True
+        xml["calc-b"]["XC_C"] = True
+    elif case == "hybrid":
+        xml["calc-a"]["LHFCALC"] = True
+        xml["calc-b"]["LHFCALC"] = True
+    elif case == "custom_xc":
+        xml["calc-a"]["XC"] = "PE"
+        xml["calc-b"]["XC"] = "PE"
+    elif case == "missing_scale":
+        del xml["calc-a"]["AMGGAC"]
+        del xml["calc-b"]["AMGGAC"]
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "unsupported_parameter.XC_C" in codes(result.data["unknowns"])
+    assert "applicability.METAGGA" in codes(result.data["unknowns"])
+
+
+def test_runtime_preserves_explicit_xc_c_source_conflict(
+    config: Config, tmp_path: Path, monkeypatch,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", extra_tags=("XC_C = 0.5",))
+    write_calc(root, "calc-b", extra_tags=("XC_C = 0.5",))
+    xml = {name: default_pbe_xc_xml() for name in ("calc-a", "calc-b")}
+
+    result = compare(config, root, monkeypatch, xml)
+
+    assert "source_disagreement.XC_C" in codes(result.data["conflicts"])
+    assert "unsupported_parameter.XC_C" in codes(result.data["unknowns"])
+    assert "applicability.METAGGA" in codes(result.data["unknowns"])

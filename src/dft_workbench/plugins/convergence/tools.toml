@@ -1,0 +1,45 @@
+schema_version = "1.0"
+
+[tools."convergence.analyze"]
+title = "Analyze a VASP convergence scan"
+description = "Analyze only the supplied ENCUT, k-mesh, or lattice samples. Results remain conditional on VASP comparison evidence and do not certify scientific convergence."
+read_only = true
+required = ["workspace_id", "calculation_paths", "scan_type", "energy_tolerance_mev_per_atom"]
+
+[tools."convergence.analyze".parameters]
+
+[tools."convergence.analyze".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."convergence.analyze".parameters.calculation_paths]
+type = "array"
+description = "Two to twenty calculation directories relative to the registered workspace."
+min_items = 2
+max_items = 20
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."convergence.analyze".parameters.scan_type]
+type = "string"
+description = "ENCUT, regular Gamma-centered k-mesh, or lattice-volume scan."
+enum = ["encut", "kmesh", "lattice"]
+
+[tools."convergence.analyze".parameters.energy_tolerance_mev_per_atom]
+type = "number"
+description = "Maximum sampled energy span in meV/atom for a conditional tail or lattice-minimum assessment."
+minimum = 0
+maximum = 1000000
+
+[tools."convergence.analyze".parameters.energy_quantity]
+type = "string"
+description = "Exact VASP energy definition; unavailable values remain unknown."
+enum = ["free_energy_TOTEN_eV", "energy_without_entropy_eV", "energy_sigma_to_zero_eV"]
+default = "free_energy_TOTEN_eV"
+
+[tools."convergence.analyze".parameters.fit_lattice]
+type = "boolean"
+description = "For lattice scans only, request a five-point local quadratic fit when the sampled evidence gates pass."
+default = false

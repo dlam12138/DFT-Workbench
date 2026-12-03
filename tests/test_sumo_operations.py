@@ -396,7 +396,7 @@ def test_optics_numeric_gap_alias_and_limits_have_boundaries(operation_runtime):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("conflict", ["hamiltonian", "spin"])
+@pytest.mark.parametrize("conflict", ["hamiltonian", "spin", "vasp_version"])
 def test_known_electronic_incompatibility_is_rejected_and_unknown_stays_unknown(monkeypatch, conflict):
     from types import SimpleNamespace
 
@@ -404,7 +404,10 @@ def test_known_electronic_incompatibility_is_rejected_and_unknown_stays_unknown(
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
     a = {"structure": None, "parameters": {"ENCUT": 400}, "spins": ["1"]}
     b = {"structure": None, "parameters": {"ENCUT": 400}, "spins": ["1"]}
-    if conflict == "hamiltonian":
+    if conflict == "vasp_version":
+        a["vasp_version"] = "6.4.2"
+        b["vasp_version"] = "6.4.3"
+    elif conflict == "hamiltonian":
         b["parameters"] = {"ENCUT": 500}
     else:
         b["spins"] = ["1", "-1"]
@@ -413,6 +416,9 @@ def test_known_electronic_incompatibility_is_rejected_and_unknown_stays_unknown(
     result = worker._compatible_records([a, a], roles=["band", "dos"])
     assert "structure" in result["unknown"]
     assert "electronic_convergence" in result["unknown"]
+    if conflict == "vasp_version":
+        b["vasp_version"] = None
+        assert "vasp_version" in worker._compatible_records([a, b], roles=["band", "dos"])["unknown"]
 
 
 
@@ -468,6 +474,33 @@ def test_coincident_and_outside_view_source_curves_have_explicit_coverage_semant
     assert check["not_applicable"][0]["reason"] == "outside_view"
 
 
+@pytest.mark.parametrize("mismatch", [None, "energy", "spin", "band"])
+def test_singleton_band_branch_requires_endpoint_evidence(mismatch):
+    from dft_workbench.plugins.sumo.artifact_validation import _source_coordinates
+
+    channel = {"observable": "band", "spin": "up", "band": 4, "branch": 0}
+    points = [[0, 0], [1, 1]]
+    singleton = {"channel": {**channel, "branch": 1}, "points": [[1, 1]]}
+    if mismatch == "energy":
+        singleton["points"] = [[1, 1.01]]
+    elif mismatch == "spin":
+        singleton["channel"]["spin"] = "down"
+    elif mismatch == "band":
+        singleton["channel"]["band"] = 5
+    reference = {"schema": "dftw.sumo.source-series/1", "operation": "bandplot", "energy_reference": None,
+                 "series": [singleton, {"channel": channel, "points": points}]}
+    data = {"operation": "bandplot", "energy_reference": None,
+            "artists": [{"kind": "line", "axis": 0, "channel": channel, "points": points, "attributes": {}}]}
+
+    if mismatch:
+        with pytest.raises(ValueError, match="source_series_invalid"):
+            _source_coordinates(data, reference, {})
+    else:
+        coverage = _source_coordinates(data, reference, {})["render_coverage"]
+        assert coverage["covered_render_items"] == 1
+        assert coverage["not_applicable"][0]["reason"] == "duplicate_band_endpoint"
+
+
 def test_phonon_reference_label_cannot_replace_source_series(operation_runtime):
     runtime, _, _ = operation_runtime
     result = runtime.call("sumo.phonon_bandplot", {"workspace_id": "source", "filename": "band.yaml"})
@@ -493,6 +526,30 @@ def test_missing_or_unusable_nsw_is_not_inferred_static(tmp_path, monkeypatch, p
     monkeypatch.setitem(sys.modules, "pymatgen.io.vasp.outputs", SimpleNamespace(BSVasprun=lambda *a, **kw: parsed, Vasprun=lambda *a, **kw: parsed))
     _, record = _vasp_record(str(source), band=True)
     assert record["convergence"]["ionic"] == expected
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected"),
+    [
+        ([], None),
+        ([" 6.4.2 ", "6.4.2"], "6.4.2"),
+        (["6.4.3.1"], "6.4.3.1"),
+        (["6.4.2", "6.4.3"], None),
+        (["6.4.2", "6.4.2-build"], None),
+        (["6.4.2", "6.4.2<child/>"], None),
+    ],
+)
+def test_sumo_vasp_version_uses_unambiguous_top_level_generator(tmp_path, versions, expected):
+    from dft_workbench.plugins.sumo.operations_worker import _vasp_xml_observations
+
+    entries = "".join(f'<i name="version">{version}</i>' for version in versions)
+    source = tmp_path / "vasprun.xml"
+    source.write_text(
+        f'<modeling><generator>{entries}</generator><calculation><scstep/></calculation>'
+        '<calculation><scstep/><scstep/><generator><i name="version">6.5.0</i></generator></calculation></modeling>',
+        encoding="utf-8",
+    )
+    assert _vasp_xml_observations(source) == (2, expected)
 
 
 @pytest.mark.parametrize("claim", ["outside_view", "zero_weight"])

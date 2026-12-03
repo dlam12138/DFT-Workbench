@@ -133,7 +133,7 @@ items = { type = "string", min_length = 1, max_length = 512 }
 [tools."vasp.compare_calculations".parameters.purpose]
 type = "string"
 description = "Research purpose used for conservative comparison policy."
-enum = ["settings_audit", "encut_convergence", "lattice_scan", "energy_ranking"]
+enum = ["settings_audit", "encut_convergence", "lattice_scan", "energy_ranking", "kmesh_convergence"]
 default = "settings_audit"
 
 [tools."vasp.compare_calculations".parameters.energy_quantity]

@@ -4,6 +4,19 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+- Support the exact VASP releases `6.4.0` through `6.4.3` in addition to `6.5.0`. Keep unresolved version evidence unknown, and block mixed-version energy comparisons, convergence scans and shared Fermi references. See [P0_STATUS](docs/P0_STATUS.md) for sample coverage.
+- Add source-repository VASP cards for `5.4.4`, `6.3.0`–`6.3.2`, `6.4.2`, `6.4.3` and `6.5.0`, plus topical cards covering spin, SOC, HSE06, DFT+U, dispersion, surfaces, phonons and AIMD.
+- Add `convergence.analyze` for ENCUT, unshifted Γ meshes and uniform lattice scans. It checks cross-directory comparability before calculating energy differences or a local quadratic lattice fit.
+- Add foreground `compute watch` for up to 20 approved Slurm jobs, with queue reasons, terminal-state checking, optional verified retrieval and retries after interrupted transfers.
+- Add `compute analyze-scan` for verified local job archives, with `--watch` to follow the jobs and retrieve the results first.
+- Add `compute analyze-scan --report NAME` to save convergence points, the full analysis, and the verified archive identities in one directory.
+- Add `compute verify-scan-report NAME` to check a saved scan report offline, with `--verify-inputs` for local archive verification.
+- Add `compute list-scan-reports` to find saved report names and summaries in the local output root.
+- Read scalar OUTCAR magnetization, repeated collinear PROCAR dimension headers and line-mode KPOINTS labels in the layouts found in the archived slab calculations. Sumo verifies duplicate one-point branches against the endpoints of the matching spin band.
+- Verify archived VASP `6.4.2` MnS spin DOS, Mn d-band centers and magnetization, `6.4.3` Ti₃C₂ and Ti₃C₂O₂ total DOS, and `6.4.1` Ni–TCNQ projected bands. The sample-by-sample convergence, export and plot results are in [P0_STATUS](docs/P0_STATUS.md#v030-收口验收).
+
 ## [0.2.0] - 2026-11-28
 
 ### Version

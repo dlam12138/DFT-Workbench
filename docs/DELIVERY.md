@@ -5,12 +5,11 @@
 | 项 | 内容 |
 |---|---|
 | 本机交付目标 | Windows x64 / CPython 3.13.3；MCP 验证固定为 `mcp==2.3.0` |
-| 产品/Runtime 版本 | `0.2.0`；目标 wheel 名为 `dft_workbench-0.2.0-py3-none-win_amd64.whl`；本次洁净构建和安装验收待完成，实际制品身份以新构建的外置 manifest 为准 |
+| 产品/Runtime 版本 | `0.3.0`。标准 Windows x64 wheel 为 `dft_workbench-0.3.0-py3-none-win_amd64.whl` |
 | 交付流程 | 固定 wheelhouse 与两份干净源码快照 → 两份 sdist / 三份 wheel → hash 与库存审计 → 两路源码外安装 smoke |
 | 当前状态 | 产品实现与验收边界以 [P0_STATUS](P0_STATUS.md) 为准；历史制品身份只适用于其冻结输入 |
 
-本页定义可复现构建与洁净交付流程。第 5 节记录 `91cfd6f` 冻结输入的制品身份和验证结果；该历史身份不代表 `0.2.0` 制品已构建或验收。验收范围见 [P0_STATUS](P0_STATUS.md)。
-核心/MCP/starter 的干净安装与外部 Sumo/OCR、私有 GaAs 的配置验收分开，不能称“新机全部复现”。
+本页定义可复现构建与洁净交付流程。对应版本的制品证据见 [P0_STATUS](P0_STATUS.md)。核心、MCP 和 starter 的安装验证使用锁定依赖。Sumo、OCR 和真实算例各有独立环境与验证记录。
 
 > [!NOTE]
 > 本机宿主、源码运行与构建只支持原生 Windows；远端 Slurm 仍由 Windows OpenSSH 连接 POSIX/Bash 站点，见[作业工作流](COMPUTE_JOBS.md)。
@@ -45,8 +44,8 @@ editable 安装保留给 Windows 开发，Hatchling 会将其标签重置为 `py
 
 ```powershell
 # 为本次构建选择新的空示例目录；不要把历史 stage3 目录作为输出。
-py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/release-v0.2.0/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
-py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.2.0/wheelhouse --output output/release-v0.2.0/release
+py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/release-v0.3.0/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
+py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.3.0/wheelhouse --output output/release-v0.3.0/release
 ```
 
 构建脚本只读源码及 wheelhouse；输出必须是新/空目录，不复用非空结果。已有历史 wheelhouse 可继续作为离线 `--wheelhouse` 输入，但它不是构建输出；不要把新 wheel 写入旧 release 目录。它用系统临时目录的独立 build/smoke venv，锁定依赖且不借用项目 venv/system-site-packages，显式固定 epoch。脚本在创建输出前额外断言 CPython 3.13、`sys.platform == "win32"` 和 `sysconfig.get_platform() == "win-amd64"`；锁定离线依赖只覆盖 Windows x64。
@@ -54,10 +53,10 @@ py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.2.0/wheelho
 
 ## 3. 资源 allowlist 与排除资产
 
-wheel/sdist 显式纳入项目 Python/插件运行文件和声明资源。当前 wheel 的非 Python runtime 资源为 `core/tools.toml` 与六个内置插件各自的 `plugin.toml`、`tools.toml`、`agent.md`，共 19 项，逐项 force-include。`electronic_structure` 加入这些运行资源但不加入强依赖。`compute_jobs` 的服务器配置模板由命令在本机生成，SSH 身份和作业账本在本机保管。另有 8 项 starter 资源；inventory 拒绝未知 runtime 资源。starter 只映射仓库 `knowledge/topics/*.md` 的六张自有卡、`knowledge/catalog/vocabulary.toml` 及 `knowledge/catalog/starter.toml`（共八项），wheel 中位于 `dft_workbench/_starter_resources`。sdist 包含同一组原始输入，源码运行使用同一 allowlist fallback，避免维护另一套卡片正文。
+wheel/sdist 显式纳入项目 Python/插件运行文件和声明资源。当前 wheel 的非 Python runtime 资源为 `core/tools.toml` 与七个内置插件各自的 `plugin.toml`、`tools.toml`、`agent.md`，共 22 项，逐项 force-include。`electronic_structure` 和 `convergence` 由本机配置启用。`compute_jobs` 的服务器配置模板由命令在本机生成，SSH 身份和作业账本在本机保管。另有 8 项 starter 资源；inventory 拒绝未知 runtime 资源。starter 只映射仓库 `knowledge/topics/*.md` 的六张自有卡、`knowledge/catalog/vocabulary.toml` 及 `knowledge/catalog/starter.toml`（共八项），wheel 中位于 `dft_workbench/_starter_resources`。sdist 包含同一组原始输入，源码运行使用同一 allowlist fallback，避免维护另一套卡片正文。
 starter catalog 是同一 allowlist 中的维护输入，初始化原样导出，只声明这六张本地 knowledge_card，无远程抓取项，版本 unknown。
 
-当前源码分发 allowlist 还显式包含 `examples/si650/`、`docs/` 和 `skills/`，因此公开 Si 演示、文档展示图（图像文件存在时）及 `skills/vasp-research-workflow/` 属于 sdist 输入；它们不增加 wheel 的 19 项运行资源或 8 项 starter 资源。`examples/si650` 只含合成数据生成/演示代码，不把裸 VASP 计算文件加入包。
+源码分发 allowlist 包含 `examples/si650/`、面向公众的 `docs/` 和三套公开 Skill。三个 `docs/assets/demo/*.png` 随源码包分发。`examples/si650` 通过代码生成合成演示数据。
 
 以下资产不属于可安装包资源：
 
@@ -72,10 +71,10 @@ sdist 保留三套公开 Skill：VASP 研究流程、Sumo 绘图与 Origin 绘�
 
 ### 自动源码外验证
 
-- 构建脚本以 `scripts/smoke_delivery.py` 在源码之外的 cwd 运行，独立 venv 非 editable 安装，不使用 `--system-site-packages`、用户 site 或源树 PYTHONPATH。Smoke 核对六个插件的已安装资源，并在另一个临时隔离 home 中启用 `vasp` + `electronic_structure`，对合成 DOSCAR 完成分析调用。
+- 构建脚本以 `scripts/smoke_delivery.py` 在源码之外的 cwd 运行，独立 venv 非 editable 安装，不使用 `--system-site-packages`、用户 site 或源树 PYTHONPATH。Smoke 核对七个插件的已安装资源，并在另一个临时隔离 home 中启用 `vasp`、`electronic_structure` 和 `convergence`，对合成 DOSCAR 完成分析调用，并验证缺目录扫描的覆盖反馈。
 - 两条洁净路径分别安装 direct-source wheel 和从独立 sdist-b 重建的 wheel，验证已安装 console CLI、Python API、MCP initialize/list/call/退出和本地 starter。
 - starter 仍只启用 knowledge 并提供三个工具。
-- `91cfd6f` 的冻结制品在两路均通过；该历史包不含 Phase 3 PR 2 资源，当前实现必须以本次目标 SHA 重建后重新核验。可选科学后端需单独验证。
+- 验证记录绑定本次目标提交与制品。可选科学后端需独立验证。
 
 ### 手工复核
 
@@ -89,9 +88,10 @@ $dftwInstallRoot = Join-Path $env:TEMP "dftw-install"
 $dftwStarterHome = Join-Path $env:TEMP "dftw-starter"
 $dftwPython = Join-Path $dftwInstallRoot "Scripts/python.exe"
 $dftwWheelhouse = "path/to/wheelhouse"
-$dftwWheel = "path/to/dft_workbench-0.2.0-py3-none-win_amd64.whl"
+$dftwWheel = "path/to/dft_workbench-0.3.0-py3-none-win_amd64.whl"
+$dftwSmokeLock = "path/to/requirements-smoke.lock"
 py -3.13 -m venv $dftwInstallRoot
-& $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r .\requirements-smoke.lock
+& $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r $dftwSmokeLock
 & $dftwPython -I -m pip install --no-index --no-deps $dftwWheel
 & $dftwPython -I -m dft_workbench --home $dftwStarterHome starter init
 ```
@@ -120,16 +120,11 @@ MCP 可用 `dftw --home NEW mcp serve`，保持 stdout 仅协议；Python API �
 | `source-inventory.json`、`wheelhouse-manifest.json` | 冻结源码输入及离线依赖制品清单 |
 | `smoke-a.json`、`smoke-b.json` | direct-source 与 sdist-derived 两路已安装环境验证 |
 
-### 历史冻结证据
+### 公开发行复验
 
-旧构建报告和制品身份只适用于各自冻结的源码、依赖与环境。本页不将历史结果当作 v0.2.0 的构建或安装验收。
-
-### v0.2.0 公开候选复验
-
-- README、文档、公开 Skill、演示资源、源码与测试均属于 sdist 输入；本轮更新后需按最终源码重新冻结、构建和审计。
-- 本轮测试、Ruff、链接检查和脱敏扫描结果只说明相应检查范围；它们不替代重复构建、源码外安装或可选科学后端验收。
-- Sumo/OCR、真实计算环境和 Agent UI 仍需各自的明确环境与独立验收。取消、超时或断连不承诺撤销已完成的副作用。
-- 本轮不执行 commit、push 或 publish。
+- 以公开目标提交冻结源码、构建并核对库存与 SHA-256。README、文档、公开 Skill、演示资源、源码与测试均属于 sdist 输入。
+- 发布前核对对应提交的 Windows CI、重复构建和两路源码外安装。分别保存每次构建的外置清单和安装报告。
+- Sumo、OCR、真实计算和 Agent UI 各有独立验收。取消、超时或断连后，已经发布的本机产物仍可能保留。
 
 ## 6. 开发指令与文档分发
 

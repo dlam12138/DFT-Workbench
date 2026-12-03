@@ -32,23 +32,24 @@ from .parser.electronic_common import (
     file_stat_identity,
     finite_number,
     invalid,
+    iter_outcar_parameter_fields,
     positive_integer,
     verify_cached_file,
 )
 from .parser.inputs import parse_incar_text, parse_kpoints_text, parse_structure_text
+from .parser.outcar import _NUMBER_ELECTRON_RE, _version_markers, is_safe_version_token
 from .parser.procar import read_procar_page, scan_procar
 
 LAYOUT_VERSION = "vasp-electronic-native-v1"
 PAGE_BYTES = 192 * 1024
 _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?", re.ASCII)
-_OUTCAR_VERSION = re.compile(r"^[ \t]*vasp\.([^\s]+)", re.IGNORECASE | re.ASCII)
 _OUTCAR_FERMI = re.compile(r"E-fermi\s*:\s*(\S+)", re.IGNORECASE)
 _OUTCAR_ELECTRONIC_SUCCESS = re.compile(r"\bEDIFF\s+is\s+reached\b", re.IGNORECASE)
 _OUTCAR_ELECTRONIC_FAILURE = re.compile(r"\baborting\s+loop\s+because\s+NELM\s+was\s+reached\b", re.IGNORECASE)
-_OUTCAR_PARAMETER = re.compile(
-    r"\b(ISPIN|LORBIT|ICHARG|ISMEAR|NSW|IBRION|LSORBIT|LNONCOLLINEAR|LHFCALC|GGA|METAGGA|LDAU|LDAUTYPE|NUPDOWN)\s*=\s*(\S+)",
-    re.IGNORECASE,
-)
+_OUTCAR_PARAMETER_NAMES = frozenset((
+    "ISPIN", "LORBIT", "ICHARG", "ISMEAR", "NSW", "IBRION", "LSORBIT", "LNONCOLLINEAR", "LHFCALC",
+    "GGA", "METAGGA", "LDAU", "LDAUTYPE", "NUPDOWN",
+))
 _NUMERIC_SCALAR = re.compile(r"[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?|nan|inf(?:inity)?)\Z", re.IGNORECASE | re.ASCII)
 _PARAMETER_TAGS = {
     "ISPIN", "LSORBIT", "LNONCOLLINEAR", "LORBIT", "LHFCALC", "ICHARG", "ISMEAR", "SIGMA", "NSW",
@@ -73,6 +74,17 @@ def _boolean_value(value: Any) -> bool | None:
         if token in {"f", ".false.", "false"}:
             return False
     return None
+
+
+def _parameter_comparable(name: str | None, value: Any) -> Any:
+    if name in {"GGA", "METAGGA"} and isinstance(value, str):
+        return value.casefold()
+    if name not in _BOOLEAN_TAGS:
+        return value
+    boolean = _boolean_value(value)
+    if boolean is not None:
+        return ("logical", boolean)
+    return ("invalid_logical", type(value), value)
 
 
 def _safe_value(value: Any) -> Any:
@@ -148,6 +160,7 @@ class _LimitedXmlHandler(ContentHandler):
         self.selected: dict[str, list[str]] = {}
         self.observation_counts: dict[str, int] = {}
         self.distinct_versions: set[str] = set()
+        self.version_unrecognized_count = 0
         self.numeric_values = 0
         self.parameter_first: dict[str, Any] = {}
         self.parameter_conflicts: set[str] = set()
@@ -162,7 +175,11 @@ class _LimitedXmlHandler(ContentHandler):
         self.path.append(name.rsplit("}", 1)[-1])
         tag = self.path[-1]
         attr_name = str(attrs.get("name", ""))
-        if tag == "i" and attr_name == "version" and self.path[-2:-1] == ["generator"]:
+        if self.active == ("version", "version"):
+            self.version_unrecognized_count += 1
+            self.active = None
+            self.content = []
+        if attr_name == "version" and self.path == ["modeling", "generator", "i"]:
             self.active = ("version", "version")
             self.content = []
         elif tag == "i" and attr_name == "efermi":
@@ -185,13 +202,25 @@ class _LimitedXmlHandler(ContentHandler):
         tag = name.rsplit("}", 1)[-1]
         if self.active is not None and self.path and self.path[-1] == tag:
             kind, key = self.active
-            value = "".join(self.content).strip()
-            if value:
+            value = "".join(self.content)
+            if kind == "version":
+                value = value.strip(" \t\r\n")
+                if is_safe_version_token(value):
+                    self.distinct_versions.add(value)
+                    if len(self.distinct_versions) > 16:
+                        raise invalid("record_limit", "vasprun.xml contains too many distinct version values.")
+                else:
+                    self.version_unrecognized_count += 1
+            elif (value := value.strip()) or (kind == "parameter" and key in _READER_MODE_FLAGS):
                 selected_key = kind + ":" + key
                 if kind == "efermi":
                     finite_number(value)
                 elif kind in {"parameter", "flag"}:
-                    parsed_value = _parse_scalar(value)
+                    parsed_value = (
+                        _parse_parameter_scalar(key, value)
+                        if kind == "parameter"
+                        else _parse_scalar(value)
+                    )
                     if kind == "parameter" and key in _READER_EVIDENCE_KEYS:
                         if key in _READER_MODE_FLAGS:
                             state = _boolean_value(parsed_value)
@@ -199,17 +228,11 @@ class _LimitedXmlHandler(ContentHandler):
                                 self.invalid_flags.add(key)
                             elif state:
                                 self.unsupported_flags.add(key)
-                            comparable = state
-                        else:
-                            comparable = parsed_value
+                        comparable = _parameter_comparable(key, parsed_value)
                         if key in self.parameter_first and self.parameter_first[key] != comparable:
                             self.parameter_conflicts.add(key)
                         else:
                             self.parameter_first[key] = comparable
-                elif kind == "version":
-                    self.distinct_versions.add(value)
-                    if len(self.distinct_versions) > 16:
-                        raise invalid("record_limit", "vasprun.xml contains too many distinct version values.")
                 values = self.selected.setdefault(selected_key, [])
                 if len(values) < 2:
                     values.append(value)
@@ -292,7 +315,7 @@ def _parse_xml(path: Path, budget: CallBudget, key: str, relative_path: str) -> 
     for key_name in _PARAMETER_TAGS:
         values = selected.get("parameter:" + key_name, [])
         if values:
-            params[key_name] = _parse_scalar(values[-1])
+            params[key_name] = _parse_parameter_scalar(key_name, values[-1])
     flags = {}
     for key_name in ("converged_electronic", "converged_ionic"):
         values = selected.get("flag:" + key_name, [])
@@ -302,6 +325,7 @@ def _parse_xml(path: Path, budget: CallBudget, key: str, relative_path: str) -> 
     xml_data = {
         "version": xml_versions[0] if len(xml_versions) == 1 else None,
         "versions": xml_versions,
+        "version_unrecognized_count": handler.version_unrecognized_count,
         "parameters": params,
         "parameter_conflicts": sorted(handler.parameter_conflicts),
         "unsupported_flags": sorted(handler.unsupported_flags),
@@ -361,6 +385,15 @@ def _parse_scalar(value: str) -> Any:
         return text[:128]
 
 
+def _parse_parameter_scalar(name: str, value: str) -> Any:
+    parsed = _parse_scalar(value)
+    if name in _BOOLEAN_TAGS:
+        boolean = _boolean_value(parsed)
+        if boolean is not None:
+            return boolean
+    return parsed
+
+
 def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) -> tuple[dict[str, Any], dict[str, Any], list[int]]:
     versions: set[str] = set()
     unrecognized = 0
@@ -376,19 +409,19 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
     reached_accuracy = False
     timing = False
     magnetization: float | None = None
+    electron_count_magnetization: float | None = None
     nions: int | None = None
-    with BoundedLineReader(path, budget, key) as reader:
+    with BoundedLineReader(path, budget, key, count_cr_lines=True) as reader:
         while (row := reader.readline()) is not None:
             text = row[2]
             reader.count_numbers(_numeric_tokens(text))
-            match = _OUTCAR_VERSION.match(text)
-            if match:
-                marker_count += 1
-                token = match.group(1).rstrip(",;()[]{}")
-                if re.fullmatch(r"\d+(?:\.\d+)+", token, re.ASCII) and len(token) <= 64:
-                    versions.add(token)
-                else:
-                    unrecognized += 1
+            version_bytes = row[1]
+            if row[0] == 0 and version_bytes.startswith(b"\xef\xbb\xbf"):
+                version_bytes = version_bytes[3:]
+            line_versions, line_markers, line_unrecognized = _version_markers(version_bytes)
+            versions.update(line_versions)
+            marker_count += line_markers
+            unrecognized += line_unrecognized
             fermi_match = _OUTCAR_FERMI.search(text)
             if fermi_match:
                 fermi_token = fermi_match.group(1)
@@ -411,9 +444,10 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
             nmatch = re.search(r"\bNIONS\s*=\s*(\d+)", text, re.IGNORECASE)
             if nmatch:
                 nions = positive_integer(nmatch.group(1), MAX_IONS)
-            for mmatch in _OUTCAR_PARAMETER.finditer(text):
-                key_name = mmatch.group(1).upper()
-                parsed_value = _parse_scalar(mmatch.group(2).rstrip(",;"))
+            for key_name, raw_value in iter_outcar_parameter_fields(text, _OUTCAR_PARAMETER_NAMES):
+                parsed_value = _parse_parameter_scalar(
+                    key_name, raw_value if isinstance(raw_value, str) else " ".join(raw_value)
+                )
                 if key_name in _READER_EVIDENCE_KEYS:
                     if key_name in _READER_MODE_FLAGS:
                         state = _boolean_value(parsed_value)
@@ -421,9 +455,7 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
                             invalid_flags.add(key_name)
                         elif state:
                             unsupported_flags.add(key_name)
-                        comparable = state
-                    else:
-                        comparable = parsed_value
+                    comparable = _parameter_comparable(key_name, parsed_value)
                     if key_name in parameter_first and parameter_first[key_name] != comparable:
                         parameter_conflicts.add(key_name)
                     else:
@@ -434,6 +466,9 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
             mag_match = re.search(r"total magnetization\s*=\s*(\S+)", text, re.IGNORECASE)
             if mag_match:
                 magnetization = finite_number(mag_match.group(1))
+            number_match = _NUMBER_ELECTRON_RE.search(text)
+            if number_match and not text[number_match.end():].strip():
+                electron_count_magnetization = finite_number(number_match.group(2))
         source = reader.source_identity("OUTCAR", relative_path)
         stat = list(reader.before)
 
@@ -451,7 +486,7 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
         "electronic_converged": electronic_converged,
         "ionic_reached_accuracy": reached_accuracy,
         "completed": timing,
-        "magnetization_muB": magnetization,
+        "magnetization_muB": magnetization if magnetization is not None else electron_count_magnetization,
         "nions": nions,
     }, source, stat
 
@@ -1180,7 +1215,7 @@ class ElectronicService:
         versions = sorted(set(outcar.get("versions", [])) | set(xml.get("versions", [])))
         if len(versions) > 1:
             version_status = "conflicting"
-        elif outcar.get("version_unrecognized_count", 0):
+        elif outcar.get("version_unrecognized_count", 0) or xml.get("version_unrecognized_count", 0):
             version_status = "unresolved"
         elif not versions:
             version_status = "missing"
@@ -1246,7 +1281,13 @@ class ElectronicService:
         summary = {
             "workspace_id": workspace_id,
             "calculation_path": relative,
-            "version_evidence": {"status": version_status, "reported_versions": versions, "outcar_marker_count": outcar.get("version_marker_count", 0), "outcar_unrecognized_count": outcar.get("version_unrecognized_count", 0)},
+            "version_evidence": {
+                "status": version_status,
+                "reported_versions": versions,
+                "outcar_marker_count": outcar.get("version_marker_count", 0),
+                "outcar_unrecognized_count": outcar.get("version_unrecognized_count", 0),
+                "xml_unrecognized_count": xml.get("version_unrecognized_count", 0),
+            },
             "nions": nions,
             "parameters": {"requested": incar, "reported": actual_parameters, "evidence": parameter_evidence},
             "lattice": structure.get("lattice") if structure else None,
@@ -1279,10 +1320,17 @@ class ElectronicService:
 def _agreement(values: list[Any], parameter: str | None = None) -> str:
     if not values:
         return "unknown"
-    comparable = [
-        value.casefold() if parameter in {"GGA", "METAGGA"} and isinstance(value, str) else value
-        for value in values
-    ]
+    if parameter in _BOOLEAN_TAGS:
+        logical_values = [_boolean_value(value) for value in values]
+        valid_values = [value for value in logical_values if value is not None]
+        if len(set(valid_values)) > 1:
+            return "conflict"
+        if len(valid_values) != len(values):
+            return "unknown"
+        if len(values) == 1:
+            return "single_source"
+        return "agree"
+    comparable = [_parameter_comparable(parameter, value) for value in values]
     first = comparable[0]
     if all(value == first for value in comparable[1:]):
         return "agree" if len(values) > 1 else "single_source"
