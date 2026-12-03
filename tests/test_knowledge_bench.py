@@ -13,7 +13,7 @@ import pytest
 
 from dft_workbench.core.errors import ErrorCode, WorkbenchError
 from dft_workbench.core.models import ResultEnvelope, Status
-from dft_workbench.plugins.knowledge import services as knowledge_services
+from dft_workbench.plugins.knowledge import benchmark
 from dft_workbench.plugins.knowledge.bench import (
     QueryCase,
     build_synthetic,
@@ -22,6 +22,7 @@ from dft_workbench.plugins.knowledge.bench import (
     load_queries_bytes,
     measure_latency,
 )
+from dft_workbench.plugins.knowledge.benchmark import KnowledgeBenchmark
 from dft_workbench.plugins.knowledge.catalog import load_catalog
 from dft_workbench.plugins.knowledge.services import KnowledgeService
 from dft_workbench.plugins.knowledge.store import POINTER_SCHEMA_VERSION, DataRoot, create_schema, set_meta
@@ -451,7 +452,7 @@ withdrawn_reason = "synthetic catalog withdrawal"
 def _identity_for(harness: _BenchHarness) -> dict[str, Any]:
     query_bytes = harness.query_file.read_bytes()
     cases = load_queries_bytes(query_bytes)
-    return harness.service._bench_identity(
+    return KnowledgeBenchmark(harness.service)._bench_identity(
         queries_path="queries.toml",
         query_bytes=query_bytes,
         cases=cases,
@@ -489,6 +490,8 @@ def test_bench_reports_bind_inputs_and_write_unique_files_without_overwrite(tmp_
     for relative in (
         "src/dft_workbench/core/runtime.py",
         "src/dft_workbench/plugins/knowledge/bench.py",
+        "src/dft_workbench/plugins/knowledge/benchmark.py",
+        "src/dft_workbench/plugins/knowledge/benchmark_state.py",
         "src/dft_workbench/plugins/knowledge/services.py",
     ):
         assert source_hashes[relative] == hashlib.sha256((repo_root / relative).read_bytes()).hexdigest()
@@ -806,7 +809,8 @@ def test_bench_failure_observation_is_null_safe_when_recapture_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = _BenchHarness(tmp_path)
-    original_capture = harness.service._bench_runtime_state
+    runner = KnowledgeBenchmark(harness.service)
+    original_capture = runner._bench_runtime_state
     calls = 0
     canary = "STATE_RECAPTURE_EXCEPTION_CANARY /synthetic/private"
 
@@ -817,9 +821,9 @@ def test_bench_failure_observation_is_null_safe_when_recapture_raises(
             raise OSError(canary)
         return original_capture(service)
 
-    monkeypatch.setattr(harness.service, "_bench_runtime_state", fail_after_quality_search)
+    monkeypatch.setattr(runner, "_bench_runtime_state", fail_after_quality_search)
     with pytest.raises(OSError):
-        harness.service.bench(queries_path="queries.toml", repeats=1)
+        runner.run(queries_path="queries.toml", repeats=1)
 
     reports = list((harness.output / "knowledge" / "reports").glob("bench-*.json"))
     assert len(reports) == 1
@@ -868,9 +872,10 @@ def test_bench_initial_identity_exception_records_only_fixed_unavailable_observa
     def fail_identity(**_kwargs: Any) -> dict[str, Any]:
         raise OSError(canary)
 
-    monkeypatch.setattr(harness.service, "_bench_identity", fail_identity)
+    runner = KnowledgeBenchmark(harness.service)
+    monkeypatch.setattr(runner, "_bench_identity", fail_identity)
     with pytest.raises(OSError):
-        harness.service.bench(queries_path="queries.toml", repeats=1)
+        runner.run(queries_path="queries.toml", repeats=1)
 
     reports = list((harness.output / "knowledge" / "reports").glob("bench-*.json"))
     assert len(reports) == 1
@@ -934,7 +939,7 @@ def test_failure_observations_are_isolated_across_interleaved_bench_calls(tmp_pa
 
 def test_bench_fails_when_state_changes_after_last_search_before_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     harness = _BenchHarness(tmp_path)
-    original_utc_now = knowledge_services.utc_now
+    original_utc_now = benchmark.utc_now
     changed = False
 
     def switch_before_report_timestamp() -> str:
@@ -953,7 +958,7 @@ def test_bench_fails_when_state_changes_after_last_search_before_report(tmp_path
             changed = True
         return original_utc_now()
 
-    monkeypatch.setattr(knowledge_services, "utc_now", switch_before_report_timestamp)
+    monkeypatch.setattr(benchmark, "utc_now", switch_before_report_timestamp)
     with pytest.raises(WorkbenchError) as exc_info:
         harness.service.bench(queries_path="queries.toml", repeats=1)
     assert exc_info.value.code == ErrorCode.KNOWLEDGE_INDEX_BUSY
@@ -1107,10 +1112,10 @@ def test_invalid_search_response_identity_is_null_and_does_not_leak(tmp_path: Pa
         row.get("generation_id") is None and row.get("index_revision") is None
         for row in report["partial_quality"]["details"]
     )
-    assert KnowledgeService._safe_bench_response_index_observation(
+    assert KnowledgeBenchmark._safe_bench_response_index_observation(
         {"generation_id": ["generation-test"], "index_revision": 7}
     ) is None
-    assert KnowledgeService._safe_bench_response_index_observation(
+    assert KnowledgeBenchmark._safe_bench_response_index_observation(
         {"generation_id": "generation-test", "index_revision": True}
     ) is None
 
@@ -1221,7 +1226,7 @@ def test_unavailable_report_identity_fields_are_null_and_explained(tmp_path: Pat
     harness.service.data.active_path.unlink()
     query_bytes = harness.query_file.read_bytes()
     cases = load_queries_bytes(query_bytes)
-    identity = harness.service._bench_identity(
+    identity = KnowledgeBenchmark(harness.service)._bench_identity(
         queries_path="queries.toml",
         query_bytes=query_bytes,
         cases=cases,

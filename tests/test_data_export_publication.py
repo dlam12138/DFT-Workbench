@@ -22,6 +22,7 @@ from dft_workbench.core.models import OutputFile, Status
 from dft_workbench.core.provenance import build_manifest
 from dft_workbench.core.security import sha256_file
 from dft_workbench.core.workspace import WorkspaceRegistry
+from dft_workbench.plugins.data_export import manifest as export_manifest
 from dft_workbench.plugins.data_export import publication
 from dft_workbench.plugins.data_export.publication import (
     SERIES_COLUMNS,
@@ -364,6 +365,31 @@ def test_runtime_parser_keeps_free_energy_distinct_from_e0_and_force_oracle(conf
     )
 
 
+def test_v1_oversized_target_fails_before_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = tmp_path / "legacy.csv"
+    data.write_bytes(b"x" * (1024 * 1024 + 1))
+    manifest = build_manifest(
+        workbench_version="0.1.0", plugin_name="data_export", plugin_version="0.1.0", parser_name="vasp",
+        parser_version="0.1.0", dataset_kind="vasp.ionic_energy", status=Status.OK,
+        columns=SERIES_COLUMNS["ionic_energy"], source_files=[],
+        output_files=[OutputFile(relative_path=data.name, size_bytes=data.stat().st_size, sha256=sha256_file(data))],
+    )
+    manifest_path = tmp_path / "legacy.csv.manifest.json"
+    manifest_path.write_text(manifest.model_dump_json(), encoding="utf-8")
+    original_open = Path.open
+
+    def guarded_open(path: Path, *args, **kwargs):
+        assert path != data, "oversized legacy data was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    result = validate_manifest_file(tmp_path, manifest_path.name, max_file_size_bytes=1024 * 1024)
+    assert result.status == Status.PARTIAL
+    assert result.data["publication_state"] == "legacy_untracked"
+    assert result.data["verified"] is False
+    assert result.data["output_checks"] == [{"relative_path": data.name, "reason": "file_too_large", "ok": False}]
+
+
 def test_v1_missing_version_is_legacy_and_unknown_versions_are_rejected(tmp_path: Path) -> None:
     output_root = tmp_path / "legacy-output"
     output_root.mkdir()
@@ -449,7 +475,7 @@ def test_oversized_electronic_manifest_is_rejected_before_json_parse_and_legacy_
         raise AssertionError("oversized electronic manifest reached json.loads")
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(publication.json, "loads", fail_if_parsed)
+        scoped.setattr(export_manifest.json, "loads", fail_if_parsed)
         with pytest.raises(WorkbenchError) as caught:
             validate_manifest_file(
                 output_root, electronic_path.name, max_file_size_bytes=4 * 1024 * 1024,
@@ -515,9 +541,9 @@ def test_manifest_validation_uses_one_snapshot_when_path_is_replaced_during_scan
         separators=(",", ":"),
     ).encode("utf-8")
     assert len(electronic_bytes) > 192 * 1024
-    original_scan = publication._ManifestJSONScanner.manifest_kind
+    original_scan = export_manifest._ManifestJSONScanner.manifest_kind
 
-    def replace_path_after_scan(scanner: publication._ManifestJSONScanner) -> str | None:
+    def replace_path_after_scan(scanner: export_manifest._ManifestJSONScanner) -> str | None:
         dataset_kind = original_scan(scanner)
         manifest_path.write_bytes(electronic_bytes)
         return dataset_kind
@@ -531,7 +557,7 @@ def test_manifest_validation_uses_one_snapshot_when_path_is_replaced_during_scan
             read_open_count += 1
         return original_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(publication._ManifestJSONScanner, "manifest_kind", replace_path_after_scan)
+    monkeypatch.setattr(export_manifest._ManifestJSONScanner, "manifest_kind", replace_path_after_scan)
     monkeypatch.setattr(Path, "open", track_manifest_reads)
     with pytest.raises(WorkbenchError) as error:
         validate_manifest_file(output_root, outcome.manifest_relative_path, max_file_size_bytes=4 * 1024 * 1024)

@@ -8,7 +8,7 @@
 |---|---|
 | `services.py`、`worker.py` | 旧五图/XML/CSV 路径与 schema 1.0；按预检将复杂电子输入转向 typed 操作 |
 | `operation_services.py` | 六操作准入、显式/精确 companion、快照、预算、固定 worker 和 schema 2.0 manifest |
-| `operations_worker.py` | 安装 API 的固定映射、格式安全检查、科学后端调用、source/artist/analysis/k 点记录 |
+| `operations_worker.py`、`worker_*.py` | 固定操作调度。各操作模块负责后端 API 映射及科学记录，输入校验、绘图数据与产物回读使用共享模块 |
 | `artifact_validation.py` | 父进程可复用的独立产物重解析及双向覆盖 |
 | `plugin.py`、`tools.toml` | 九个公开工具的注册与唯一参数声明 |
 

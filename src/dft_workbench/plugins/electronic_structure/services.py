@@ -85,7 +85,8 @@ class ElectronicStructureService:
         return data
 
     def _all_pages(self, command: str, params: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        first = self._call(command, **params, offset=0, limit=256)
+        limit = 1024 if command == "vasp.read_doscar" else 256
+        first = self._call(command, **params, offset=0, limit=limit)
         rows = first.get("rows")
         total = first.get("total_rows")
         dataset_id = first.get("dataset_id")
@@ -97,7 +98,7 @@ class ElectronicStructureService:
             or re.fullmatch(r"[0-9a-f]{64}", dataset_id) is None
             or first.get("offset") != 0
             or first.get("returned_rows") != len(rows)
-            or len(rows) > 256
+            or len(rows) > limit
             or (total > 0 and not rows)
             or (total == 0 and rows)
             or first.get("next_offset") != (len(rows) if len(rows) < total else None)
@@ -109,14 +110,14 @@ class ElectronicStructureService:
         offset = len(rows)
         page_id = dataset_id
         while offset < total:
-            page = self._call(command, **params, offset=offset, limit=256, expected_id=page_id)
+            page = self._call(command, **params, offset=offset, limit=limit, expected_id=page_id)
             page_rows = page.get("rows")
             if (
                 page.get("dataset_id") != dataset_id
                 or page.get("total_rows") != total
                 or type(page_rows) is not list
                 or not page_rows
-                or len(page_rows) > 256
+                or len(page_rows) > limit
                 or page.get("offset") != offset
                 or page.get("returned_rows") != len(page_rows)
                 or page.get("next_offset") != (offset + len(page_rows) if offset + len(page_rows) < total else None)
@@ -873,7 +874,8 @@ class ElectronicStructureService:
         if expected is not None and expected != dataset_id or requested is not None and requested != dataset_id:
             _invalid("The electronic dataset changed between pages.", code=ErrorCode.CALCULATION_INVALID, reason="source_changed")
         offset, limit = params.get("offset", 0), params.get("limit", 64)
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 256 or offset > len(rows):
+        max_limit = 1024 if command == "dos" else 256
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= max_limit or offset > len(rows):
             _invalid("Electronic page bounds are invalid.")
         page_rows = rows[offset : offset + limit]
         data = {

@@ -106,6 +106,23 @@ def test_export_ionic_energy_csv_and_validate_manifest(config: Config, tmp_path:
     assert validated.data["output_checks"][0]["ok"] is True
 
 
+def test_series_export_guards_a_registered_archive_under_output_root(config: Config, tmp_path: Path) -> None:
+    archive = config.security.output_root / "archive"
+    calc = make_calc(archive)
+    original = {path.name: path.read_bytes() for path in calc.iterdir()}
+    workbench = make_workbench(config, archive)
+    args = {"workspace_id": "project", "calculation_path": "calc-001", "series_name": "ionic_energy", "format": "csv"}
+    blocked = workbench.call("data_export.export", output_path="archive/calc-001/new/energy.csv", **args)
+    assert blocked.status.value == "invalid"
+    assert blocked.errors[0].code == "PATH_OUTSIDE_WORKSPACE"
+    assert {path.name for path in calc.iterdir()} == original.keys()
+    assert all((calc / name).read_bytes() == payload for name, payload in original.items())
+
+    derived = workbench.call("data_export.export", output_path="derived/energy.csv", **args)
+    assert derived.data["verification"]["publication_state"] == "committed"
+    assert workbench.call("data_export.validate", manifest_path=derived.data["manifest_path"]).data["verified"]
+
+
 def test_export_scf_energy_csv(config: Config, tmp_path: Path) -> None:
     root = tmp_path / "data"
     root.mkdir()

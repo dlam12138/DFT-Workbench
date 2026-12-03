@@ -272,7 +272,8 @@ def test_legacy_spin_request_routes_through_typed_operation_and_keeps_validation
     ("elements", "Bi:s,"), ("elements", "Bi:s..p"), ("elements", "Bi:s:s"),
 ])
 def test_selectors_reject_unconsumed_empty_or_duplicate_fields(kind, entry):
-    from dft_workbench.plugins.sumo.operations_worker import OperationFailure, _split_selectors
+    from dft_workbench.plugins.sumo.worker_input_validation import OperationFailure
+    from dft_workbench.plugins.sumo.worker_parameters import _split_selectors
     with pytest.raises(OperationFailure):
         _split_selectors([entry], kind=kind)
 
@@ -280,7 +281,7 @@ def test_selectors_reject_unconsumed_empty_or_duplicate_fields(kind, entry):
 def test_selector_wildcard_expands_real_element_local_indices(monkeypatch):
     from types import SimpleNamespace
 
-    from dft_workbench.plugins.sumo import operations_worker as worker
+    from dft_workbench.plugins.sumo import worker_electronic_inputs as worker
     monkeypatch.setattr(worker, "_input_structure", lambda code, path: [SimpleNamespace(specie=x) for x in ["O", "Sn", "O"]])
     monkeypatch.setitem(sys.modules, "pymatgen.core", SimpleNamespace(get_el_sp=lambda x: x))
     assert worker._expanded_atoms({"atoms": ["O:*"]}, "fixture") == {"O": (0, 1)}
@@ -290,7 +291,8 @@ def test_selector_wildcard_expands_real_element_local_indices(monkeypatch):
 
 
 def test_duplicate_colour_selectors_are_rejected():
-    from dft_workbench.plugins.sumo.operations_worker import OperationFailure, _colours
+    from dft_workbench.plugins.sumo.worker_input_validation import OperationFailure
+    from dft_workbench.plugins.sumo.worker_parameters import _colours
     with pytest.raises(OperationFailure, match="colour_selector_duplicate"):
         _colours(["Sn:s=#FF0000", "Sn.s=#0000FF"], nested=True)
 
@@ -400,7 +402,7 @@ def test_optics_numeric_gap_alias_and_limits_have_boundaries(operation_runtime):
 def test_known_electronic_incompatibility_is_rejected_and_unknown_stays_unknown(monkeypatch, conflict):
     from types import SimpleNamespace
 
-    from dft_workbench.plugins.sumo import operations_worker as worker
+    from dft_workbench.plugins.sumo import worker_electronic_inputs as worker
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
     a = {"structure": None, "parameters": {"ENCUT": 400}, "spins": ["1"]}
     b = {"structure": None, "parameters": {"ENCUT": 400}, "spins": ["1"]}
@@ -519,7 +521,7 @@ def test_phonon_reference_label_cannot_replace_source_series(operation_runtime):
 def test_missing_or_unusable_nsw_is_not_inferred_static(tmp_path, monkeypatch, parameters, expected):
     from types import SimpleNamespace
 
-    from dft_workbench.plugins.sumo.operations_worker import _vasp_record
+    from dft_workbench.plugins.sumo.worker_electronic_inputs import _vasp_record
     source = tmp_path / "run.xml"
     source.write_text("<modeling><calculation><scstep /></calculation></modeling>")
     parsed = SimpleNamespace(parameters={"NELM": 60, **parameters}, final_structure=None, potcar_symbols=[], efermi=0)
@@ -540,7 +542,7 @@ def test_missing_or_unusable_nsw_is_not_inferred_static(tmp_path, monkeypatch, p
     ],
 )
 def test_sumo_vasp_version_uses_unambiguous_top_level_generator(tmp_path, versions, expected):
-    from dft_workbench.plugins.sumo.operations_worker import _vasp_xml_observations
+    from dft_workbench.plugins.sumo.worker_electronic_inputs import _vasp_xml_observations
 
     entries = "".join(f'<i name="version">{version}</i>' for version in versions)
     source = tmp_path / "vasprun.xml"
@@ -702,9 +704,9 @@ worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 original_load = worker._load_sibling
 
-def load_sibling(name, filename):
-    module = original_load(name, filename)
-    if filename == "operations_worker.py":
+def load_sibling(name):
+    module = original_load(name)
+    if name == "operations_worker":
         def bypass_backend(operation, parameters, inputs, output):
             if mode == "invalid-json":
                 (output / "plot_data.json").write_text("{", encoding="utf-8")
@@ -915,18 +917,16 @@ def test_capability_probe_sanitizes_untrusted_reason_fields(operation_runtime, m
 
 
 def test_readback_maps_only_fixed_reason_codes(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from dft_workbench.plugins.sumo import operations_worker
+    from dft_workbench.plugins.sumo import worker_artifacts
 
     output = tmp_path / "readback"
     output.mkdir()
     for message, expected in (("svg_container_invalid", "svg_container_invalid"), ("reason_secret_canary", "artifact_readback_failed")):
         def fail(*args, _message=message, **kwargs):
             raise ValueError(_message)
-        monkeypatch.setattr(operations_worker, "_artifact_validation_module", lambda: SimpleNamespace(validate_artifacts=fail))
-        with pytest.raises(operations_worker.OperationFailure) as caught:
-            operations_worker._readback("bandplot", output)
+        monkeypatch.setattr(worker_artifacts, "validate_artifacts", fail)
+        with pytest.raises(worker_artifacts.OperationFailure) as caught:
+            worker_artifacts._readback("bandplot", output)
         assert caught.value.code == "PLOT_VERIFICATION_FAILED"
         assert caught.value.reason_code == expected
 
@@ -936,11 +936,12 @@ def test_operation_failure_allowlist_covers_fixed_worker_failures():
 
     from dft_workbench.plugins.sumo import diagnostics
 
-    source = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/operations_worker.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
+    package = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo"
+    sources = [package / "operations_worker.py", *package.glob("worker_*.py")]
     expected = {
         (node.args[0].value, node.args[1].value)
-        for node in ast.walk(tree)
+        for source in sources
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "OperationFailure"
@@ -960,7 +961,7 @@ def test_operation_failure_allowlist_covers_fixed_worker_failures():
 def test_compatible_records_detects_conflict_after_unknown_first_record(monkeypatch):
     from types import SimpleNamespace
 
-    from dft_workbench.plugins.sumo import operations_worker as worker
+    from dft_workbench.plugins.sumo import worker_electronic_inputs as worker
 
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
     records = [
@@ -976,7 +977,7 @@ def test_compatible_records_detects_conflict_after_unknown_first_record(monkeypa
 def test_compatible_records_checks_nontransitive_numeric_tolerance_chain(monkeypatch):
     from types import SimpleNamespace
 
-    from dft_workbench.plugins.sumo import operations_worker as worker
+    from dft_workbench.plugins.sumo import worker_electronic_inputs as worker
 
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
     records = [

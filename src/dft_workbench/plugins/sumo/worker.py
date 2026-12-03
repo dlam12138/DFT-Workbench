@@ -44,12 +44,12 @@ def render(request):
     warnings = []
     vrs = {}
     vasp_versions = {}
-    operations = _load_sibling("dftw_sumo_operations_worker", "operations_worker.py")
+    electronic_inputs = _load_sibling("worker_electronic_inputs")
     for role in ("band", "dos", "scf"):
         source = root / role / "vasprun.xml"
         if not source.exists():
             continue
-        last_steps, version = operations._vasp_xml_observations(source)
+        last_steps, version = electronic_inputs._vasp_xml_observations(source)
         if role == "band":
             vr = BSVasprun(source, parse_projected_eigen=False, parse_potcar_file=False)
             if not last_steps or last_steps >= int(vr.parameters.get("NELM", 60)):
@@ -409,10 +409,17 @@ def render(request):
     }
 
 
-def _load_sibling(module_name: str, filename: str):
+def _load_sibling(name: str):
+    from importlib.machinery import ModuleSpec
     from importlib.util import module_from_spec, spec_from_file_location
 
-    spec = spec_from_file_location(module_name, Path(__file__).with_name(filename))
+    directory = Path(__file__).resolve().parent
+    package_name = "dftw_sumo_worker"
+    if package_name not in sys.modules:
+        package = ModuleSpec(package_name, loader=None, is_package=True)
+        package.submodule_search_locations = [str(directory)]
+        sys.modules[package_name] = module_from_spec(package)
+    spec = spec_from_file_location(f"{package_name}.{name}", directory / f"{name}.py")
     if spec is None or spec.loader is None:
         raise ImportError("Fixed worker module is unavailable.")
     module = module_from_spec(spec)
@@ -422,8 +429,8 @@ def _load_sibling(module_name: str, filename: str):
 
 def _probe():
     try:
-        diagnostics = _load_sibling("dftw_sumo_diagnostics", "diagnostics.py")
-        module = _load_sibling("dftw_sumo_operations_worker", "operations_worker.py")
+        diagnostics = _load_sibling("diagnostics")
+        module = _load_sibling("operations_worker")
         payload = diagnostics.sanitize_probe_payload(module.probe())
         if type(payload) is not dict:
             raise TypeError("Probe result is not an object.")
@@ -452,11 +459,11 @@ def main():
     try:
         request_path = Path(sys.argv[1])
         request = json.loads(request_path.read_text(encoding="utf-8"))
-        diagnostics = _load_sibling("dftw_sumo_diagnostics", "diagnostics.py")
+        diagnostics = _load_sibling("diagnostics")
         operation_module = None
         try:
             if request.get("kind") == "sumo.operation":
-                operation_module = _load_sibling("dftw_sumo_operations_worker", "operations_worker.py")
+                operation_module = _load_sibling("operations_worker")
                 result = operation_module.run(request)
             else:
                 result = render(request)

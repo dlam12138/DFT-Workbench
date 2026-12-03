@@ -1142,6 +1142,50 @@ def test_pagination_identity_response_budget_and_private_call_cache(
     assert vasp_stores[0] is not vasp_stores[1]
 
 
+def test_larger_dos_pages_keep_identity_budget_and_tail_validation(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dft_workbench.plugins.vasp import electronic
+
+    ions, nedos = 32, 1001
+    workspace, calc = write_calculation(tmp_path, ispin=2, nions=ions)
+    doscar = calc / "DOSCAR"
+    original = make_doscar(ispin=2, nions=ions, nedos=nedos, energies=[-1 + n / 500 for n in range(nedos)])
+    doscar.write_text(original, encoding="utf-8")
+    config.set_enabled_plugins(["vasp", "electronic_structure"])
+    workbench = make_workbench(config, workspace)
+    real_scan = electronic.scan_doscar
+    scans = 0
+
+    def count_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        return real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(electronic, "scan_doscar", count_scan)
+    for command, selector in (
+        ("vasp.read_doscar", {"view": "total"}),
+        ("electronic_structure.dos", {"energy_reference": "file"}),
+    ):
+        args = {"workspace_id": "synthetic", **selector}
+        before = scans
+        large = workbench.call(command, limit=1024, **args)
+        assert large.status.value == "ok", large.to_jsonable()
+        assert scans == before + 1
+        assert large.data["returned_rows"] == large.data["next_offset"] == 1024
+        assert large.data["total_rows"] == nedos * 2
+        assert len(json.dumps(large.to_jsonable(), ensure_ascii=False, separators=(",", ":")).encode()) <= 192 * 1024
+        narrow = workbench.call(command, limit=256, **args)
+        assert narrow.data["rows"] == large.data["rows"][:256]
+        assert narrow.data["dataset_id"] == large.data["dataset_id"]
+        assert workbench.call(command, limit=1025, **args).errors[0].code == "ARGUMENT_INVALID"
+        doscar.write_text(original + "unexpected tail\n", encoding="utf-8")
+        invalid = workbench.call(command, limit=1024, offset=1024, expected_id=large.data["dataset_id"], **args)
+        assert invalid.errors[0].details["reason"] == "shape_mismatch"
+        doscar.write_text(original, encoding="utf-8")
+    assert workbench.runtime._call_storage.get() is None
+
+
 def test_kpath_nested_pages_keep_metadata_and_count_it_toward_budget(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

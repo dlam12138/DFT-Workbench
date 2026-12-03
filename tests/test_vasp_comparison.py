@@ -1078,14 +1078,14 @@ def test_runtime_compare_zero_or_one_readable_inputs_keep_requested_coverage(
     assert all(item["error_code"] for item in result.data["failed_inputs"])
 
 
-def test_runtime_version_is_bound_to_outcar_and_energy_observations_keep_sources(
+def test_runtime_version_and_energy_observations_keep_source_identity(
     config: Config, tmp_path: Path
 ) -> None:
     root = tmp_path / "synthetic"
     root.mkdir()
     calc = write_calc(root, "calc-a", energy=-10.1)
     (calc / "vasprun.xml").write_text(
-        Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8"),
+        Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8").replace(">6.4.2<", ">6.5.0<"),
         encoding="utf-8",
     )
     wb = workbench(config, root)
@@ -1093,9 +1093,10 @@ def test_runtime_version_is_bound_to_outcar_and_energy_observations_keep_sources
     version = inspected["version_evidence"]
     assert version["status"] == "observed_supported"
     assert version["reported_versions"] == ["6.5.0"]
-    assert version["observations"][0]["role"] == "OUTCAR"
-    assert version["observations"][0]["source_file"] == "calc-a/OUTCAR"
-    assert version["observations"][0]["sha256"]
+    assert {item["role"] for item in version["observations"]} == {"OUTCAR", "vasprun.xml"}
+    for item in version["observations"]:
+        assert item["source_file"] == f"calc-a/{item['role']}"
+        assert item["sha256"]
 
     free = inspected["energy_evidence"]["free_energy_TOTEN_eV"]
     assert free["selected_source"] == "OUTCAR"
@@ -2066,8 +2067,12 @@ def test_runtime_version_uncertainty_never_activates_conditional_rules(
         calculation_paths=["calc-a", "calc-b"],
         purpose="encut_convergence",
     )
-    assert result.status.value == "unknown"
-    assert result.data["comparability"] == "unknown"
+    if expected_status == "conflicting":
+        assert result.status.value == "partial"
+        assert result.data["comparability"] == "not_comparable"
+    else:
+        assert result.status.value == "unknown"
+        assert result.data["comparability"] == "unknown"
     for item in result.data["calculations"]:
         evidence = item["version_evidence"]
         assert evidence["status"] == expected_status

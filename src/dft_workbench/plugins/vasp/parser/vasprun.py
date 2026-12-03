@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ....core.errors import ErrorCode, WorkbenchError
+from .outcar import is_safe_version_token
 from .util import jsonable
 
 
@@ -68,8 +69,12 @@ def parse_vasprun(path: Path) -> dict[str, Any]:
                 "energy_sigma_to_zero_eV": _float_or_none(step.get("e_0_energy")),
             }
         )
+    raw_version = getattr(run, "vasp_version", None)
+    version = raw_version if is_safe_version_token(raw_version) else None
     return {
         "status": "ok",
+        "vasp_version": version,
+        "vasp_version_unrecognized": raw_version is not None and version is None,
         "final_energy_eV": float(run.final_energy) if getattr(run, "final_energy", None) is not None else None,
         "converged_electronic": getattr(run, "converged_electronic", None),
         "converged_ionic": getattr(run, "converged_ionic", None),

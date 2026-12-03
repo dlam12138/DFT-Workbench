@@ -267,11 +267,11 @@ class TypedLoader:
                 self.reason_code = "reason_secret_canary"
         module.OperationFailure = OperationFailure
         def run(request):
-            raise OperationFailure("reason_secret_canary /synthetic/path")
+            raise OperationFailure()
         module.run = run
 
 def injected(name, path, *args, **kwargs):
-    if name == "dftw_sumo_operations_worker":
+    if name == "dftw_sumo_worker.operations_worker":
         if mode == "probe-load":
             raise OSError("PROBE_TOKEN_CANARY " + str(Path(path).resolve()))
         if mode == "probe-systemexit-load":
@@ -599,8 +599,8 @@ def test_probe_does_not_swallow_keyboard_interrupt(monkeypatch) -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def load_sibling(name, filename):
-        if filename == "diagnostics.py":
+    def load_sibling(name):
+        if name == "diagnostics":
             return SimpleNamespace(sanitize_probe_payload=lambda value: value)
 
         def probe():
@@ -633,9 +633,9 @@ worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 original_load = worker._load_sibling
 
-def load_sibling(name, filename):
-    module = original_load(name, filename)
-    if filename == "operations_worker.py":
+def load_sibling(name):
+    module = original_load(name)
+    if name == "operations_worker":
         def bypass_backend(operation, parameters, inputs, output):
             if mode == "invalid-json":
                 (output / "plot_data.json").write_text("{", encoding="utf-8")
@@ -772,7 +772,7 @@ else:
                 raise OperationFailure()
             module.run = run
     def injected(name, path, *args, **kwargs):
-        if name == "dftw_sumo_operations_worker":
+        if name == "dftw_sumo_worker.operations_worker":
             return importlib.machinery.ModuleSpec(name, Loader())
         return original(name, path, *args, **kwargs)
     import importlib.machinery

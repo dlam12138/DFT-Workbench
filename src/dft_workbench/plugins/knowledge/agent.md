@@ -28,6 +28,11 @@ Maintenance commands (`knowledge.fetch`, `rebuild`, `tombstone`, `verify`, `benc
 - OCR is never a reason to treat a passage as official or verified evidence.
 - Treat pages with `unknown` version applicability as background for the requested `target_version`.
 
+`source_type` filters by the current catalog entry. For a versioned search, use
+`effective_version_status` to assess applicability today and `applies_to` to cite
+the historical revision. Start a new search if its catalog or withdrawal state
+invalidates the pagination cursor.
+
 ## How to report failures
 
 | Code | Meaning for the answer |

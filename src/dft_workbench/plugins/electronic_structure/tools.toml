@@ -95,7 +95,7 @@ default = 0
 type = "integer"
 description = "Maximum complete output rows in this page."
 minimum = 1
-maximum = 256
+maximum = 1024
 default = 64
 
 [tools."electronic_structure.dos".parameters.expected_id]

@@ -17,6 +17,7 @@ Hard boundaries:
 - Raw calculation directories are read-only.
 - Never expose POTCAR body text to models or export directories; only TITEL/ENMAX metadata is read.
 - Never infer convergence from "the job ended".
+- Read the convergence and timing evidence from the latest OUTCAR run. When OUTCAR and XML disagree on an axis, report `unknown` for that axis. Use the fixed OUTCAR warning messages to describe diagnostics.
 - `vasprun.xml` uses pymatgen for P0 reading. See [P0 status](../../../../docs/P0_STATUS.md) in a source checkout for the accepted real-calculation coverage.
 - DOSCAR total/site DOS, EIGENVAL states, and PROCAR dimensionless weights are available only for the layouts and limits in [ADR 0015](../../../../docs/adr/0015-electronic-structure-phase3.md). Unsupported SOC, noncollinear, hybrid special, phase, f-channel, and unknown layouts fail with a fixed unsupported-layout reason.
 - These VASP commands return source values and bounded context only. Higher-level DOS/band analysis, band gaps, d-band centers, and electronic export consume these public commands in separate plugins; they do not change this reader contract.
@@ -24,7 +25,7 @@ Hard boundaries:
 - `vasp.check_stage_handoff` guards each file against its fixed allowlist (`CONTCAR`, `POSCAR`, `INCAR`, `KPOINTS`, `OUTCAR`, `OSZICAR`, `vasprun.xml`) in the respective registered workspace. It hashes only the handoff structures with bounded reads, never infers geometric equivalence from newline-normalized bytes, and never opens or hashes POTCAR, WAVECAR, CHG, CHGCAR, or LOCPOT.
 - A missing required parser source must be reported as unavailable with the stable missing-source reason, never fabricated.
 - For `extract_series` `scf_energy`/`ionic_energy`, permission denial while inspecting or reading an existing OSZICAR returns `FILE_UNREADABLE` with a Runtime event ID. A missing OSZICAR, one that disappears while opening, or a readable file with no records retains unknown/ionic fallback behavior; `inspect_calculation` can still return independent readable evidence.
-- Version-gated behavior uses `SUPPORTED_VASP_VERSIONS` in `comparison_policy.py`. It admits `6.4.0` through `6.4.3` and `6.5.0` by exact token. Comparison reports `version.mismatch` for pairs with different source-bound versions. Each incomplete or conflicting version remains unresolved.
+- Version-gated behavior uses `SUPPORTED_VASP_VERSIONS` in `comparison_policy.py`. It admits `6.4.0` through `6.4.3` and `6.5.0` by exact token. An OUTCAR/XML version conflict within one calculation yields `version.source_conflict`. Pairs with different source-bound versions yield `version.mismatch`. Both block comparison.
 
 Comparison contract:
 

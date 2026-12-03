@@ -61,7 +61,7 @@ dftw --json call vasp.check_stage_handoff --params '{"source_workspace_id":"cata
 
 `vasp.compare_calculations` 默认使用 `settings_audit`，也可请求 `encut_convergence`、`kmesh_convergence`、`lattice_scan` 或 `energy_ranking`。能量定义和扫描协议以 Schema 声明值为准。命令记录证据和限制，不执行能量排序；公开 R1 的 `energy_ranking` 在缺少 execution-bound potential identity 时保持 `unknown`。完整输出和容差见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
 
-比较适用性由行首 OUTCAR run header 中完整的版本号决定。支持精确的 `6.4.0`、`6.4.1`、`6.4.2`、`6.4.3` 和 `6.5.0`。存在无法识别的 header 时，适用性保持 `unknown`。已确认的版本不同会产生 `version.mismatch`，收敛扫描随即停在单点回读，跨点能量差与拟合保持空值。比较 active-U 数组还要求证明结构元素顺序与 TITEL 元数据行的对应关系，并逐个独立检查子数组。ENCUT 扫描点使用 XML 优先的比较值。能量来源只有在定义相同且末步可证明对齐时才比较。字段解释见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
+比较适用性要求行首 OUTCAR 运行头中的完整版本号，同时核对解析到的 XML 版本。支持精确的 `6.4.0`、`6.4.1`、`6.4.2`、`6.4.3` 和 `6.5.0`。存在无法识别的 header 时，适用性保持 `unknown`。同一目录内的版本冲突产生 `version.source_conflict`，两目录版本不同产生 `version.mismatch`。收敛扫描随即停在单点回读，跨点能量差与拟合保持空值。比较 active-U 数组还要求证明结构元素顺序与 TITEL 元数据行的对应关系，并逐个独立检查子数组。ENCUT 扫描点使用 XML 优先的比较值。能量来源只有在定义相同且末步可证明对齐时才比较。字段解释见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
 
 ## 跨目录收敛分析
 

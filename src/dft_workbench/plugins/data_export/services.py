@@ -13,15 +13,10 @@ from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope, Status
 from ...core.runtime import WORKBENCH_VERSION
 from ...core.security import canonical_path, is_within, sha256_file
+from .dataset_format import SERIES_COLUMNS, normalize_series
 from .electronic import ANALYSIS_COMMANDS, DATASET_INPUTS, ELECTRONIC_COLUMNS
-from .publication import (
-    SERIES_COLUMNS,
-    PublicationOutcome,
-    normalize_series,
-    publish_dataset,
-    validate_manifest_file,
-    validate_source_records,
-)
+from .manifest import validate_manifest_file, validate_source_records
+from .publication import PublicationOutcome, publish_dataset
 
 
 @dataclass
@@ -107,10 +102,12 @@ class DataExportService:
         relative_output = output_path if output_path is not None else _default_output_path(
             workspace_id, calculation_path, series_name, fmt
         )
+        self._reject_raw_calculation_target(workspace_id, calculation_path, None, relative_output)
         status = Status.PARTIAL if warnings or upstream_status == Status.PARTIAL else Status.OK
 
         def recheck_sources() -> None:
             self._recheck_sources(workspace_id, records)
+            self._reject_raw_calculation_target(workspace_id, calculation_path, None, relative_output)
 
         outcome: PublicationOutcome = publish_dataset(
             output_root=self.context.config.security.output_root,
@@ -294,7 +291,8 @@ class DataExportService:
         relative_output = output_path if output_path is not None else _default_output_path(
             workspace_id, calculation_path, dataset, fmt,
         )
-        self._reject_raw_calculation_target(workspace_id, calculation_path, analysis_params.get("scf_path"), relative_output)
+        scf_path = analysis_params.get("scf_path")
+        self._reject_raw_calculation_target(workspace_id, calculation_path, scf_path, relative_output)
         upstream_status = Status.PARTIAL if first.status == Status.PARTIAL or warnings else Status.OK
         if analysis.get("scientific_status") == "partial":
             upstream_status = Status.PARTIAL
@@ -303,6 +301,7 @@ class DataExportService:
 
         def recheck_sources() -> None:
             self._recheck_sources(workspace_id, records)
+            self._reject_raw_calculation_target(workspace_id, calculation_path, scf_path, relative_output)
 
         outcome: PublicationOutcome = publish_dataset(
             output_root=self.context.config.security.output_root,
@@ -363,11 +362,15 @@ class DataExportService:
         target = canonical_path(root / relative)
         if any(is_within(raw, target) for raw in protected_directories):
             raise WorkbenchError(ErrorCode.PATH_OUTSIDE_WORKSPACE,
-                                 "Electronic export targets cannot be inside a raw calculation directory.")
+                                 "Export targets cannot be inside a raw calculation directory.")
 
-        workspace_root = canonical_path(self.context.workspaces.get(workspace_id).root)
-        if not is_within(workspace_root, target):
+        containing_roots = [
+            root for workspace in self.context.workspaces.list(include_roots=True)
+            if workspace.root is not None and is_within(root := canonical_path(Path(workspace.root)), target)
+        ]
+        if not containing_roots:
             return
+        workspace_root = min(containing_roots, key=lambda root: len(root.parts))
 
         markers = (
             "INCAR", "POSCAR", "CONTCAR", "KPOINTS", "POTCAR", "OUTCAR", "OSZICAR",
@@ -384,11 +387,11 @@ class DataExportService:
                 except OSError:
                     raise WorkbenchError(
                         ErrorCode.PATH_OUTSIDE_WORKSPACE,
-                        "Could not verify that an electronic export target is outside raw calculation data.",
+                        "Could not verify that an export target is outside raw calculation data.",
                     ) from None
                 raise WorkbenchError(
                     ErrorCode.PATH_OUTSIDE_WORKSPACE,
-                    "Electronic export targets cannot be inside any raw VASP calculation directory.",
+                    "Export targets cannot be inside any raw VASP calculation directory.",
                 )
             if current == workspace_root:
                 break

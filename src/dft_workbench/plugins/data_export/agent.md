@@ -15,14 +15,15 @@ Implemented:
   publishing. It then publishes data and manifest with same-volume hard-link no-replace; manifest
   publication is the commit point. This is a recoverable two-file sequence, not a pair-atomic write.
 - `data_export.validate` accepts legacy V1 (including manifests without a version) as
-  `legacy_untracked`, and strictly rechecks V2 path/hash/size/column/row relationships.
+  `legacy_untracked`. It applies the configured size limit to each declared data file and
+  strictly rechecks V2 path/hash/size/column/row relationships.
 - Electronic V2 manifests use fixed dataset columns and strict analysis metadata. The validator
   independently checks row coverage, selector/group/segment mappings, energy-reference shifts and
   d-band moment ratios without rereading or recomputing raw VASP data.
 - Electronic output is bounded to 50,000 rows, 16 MiB per data file and 192 KiB per manifest,
   further limited by `security.max_file_size_bytes`.
-- Before creating parent directories or staging, electronic export resolves its target and checks
-  the ancestor chain for any raw VASP calculation in the workspace, including partial calculations
+- Before creating parent directories or staging, both export routes resolve their targets and check
+  the ancestor chain for any raw VASP calculation in a registered workspace, including partial calculations
   marked by OSZICAR alone and directory aliases.
   Derived sibling directories under `security.output_root` remain valid destinations.
 - `validate` opens a manifest once, checks the open file handle and global size limit, then reads

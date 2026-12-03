@@ -422,6 +422,40 @@ def test_convergence_and_comparison(config: Config, tmp_path: Path) -> None:
     assert "ENCUT differs." in comparison.data["differences"]
 
 
+@pytest.mark.parametrize("new_iteration", [" vasp.6.4.2\n Iteration 1( 1)\n", " Iteration 2( 1)\n"])
+def test_p0_convergence_uses_latest_run_and_ionic_step(config: Config, tmp_path: Path, new_iteration: str) -> None:
+    calc = make_calc(tmp_path, "calc")
+    path = calc / "OUTCAR"
+    first_run = OUTCAR.replace(
+        " NIONS = 2\n", " NIONS = 2\n Iteration 1( 1)\n aborting loop because EDIFF is reached\n",
+    )
+    path.write_text(first_run, encoding="utf-8")
+    workbench = make_workbench(config, tmp_path)
+    args = {"workspace_id": "project", "calculation_path": "calc"}
+    baseline = workbench.call("vasp.check_convergence", **args)
+    assert baseline.data["convergence"]["electronic"] == baseline.data["convergence"]["completed"] == "converged"
+    (calc / "vasprun.xml").write_bytes(Path(__file__).with_name("vasprun_min.xml").read_bytes())
+    path.write_text(first_run + new_iteration, encoding="utf-8")
+    continued = workbench.call("vasp.check_convergence", **args)
+    assert continued.data["convergence"]["electronic"] == continued.data["convergence"]["completed"] == "unknown"
+    assert continued.data["completion"]["general_timing_block"] is False
+
+
+def test_p0_convergence_reports_conflicting_xml_and_outcar(config: Config, tmp_path: Path) -> None:
+    calc = make_calc(tmp_path, "calc")
+    (calc / "OUTCAR").write_text(
+        OUTCAR.replace(" NIONS = 2\n", " NIONS = 2\n aborting loop because EDIFF is reached\n"), encoding="utf-8",
+    )
+    xml = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+    (calc / "vasprun.xml").write_text(xml.replace('>60</i>', '>1</i>'), encoding="utf-8")
+    result = make_workbench(config, tmp_path).call(
+        "vasp.check_convergence", workspace_id="project", calculation_path="calc",
+    )
+    assert result.data["convergence"]["electronic"] == "unknown"
+    assert result.data["convergence"]["evidence_conflicts"] == ["electronic"]
+    assert result.data["convergence"]["completed"] == "converged"
+
+
 def test_compare_different_composition_is_not_comparable(config: Config, tmp_path: Path) -> None:
     root = tmp_path / "data"
     root.mkdir()

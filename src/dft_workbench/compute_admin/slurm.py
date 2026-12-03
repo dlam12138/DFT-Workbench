@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from dft_workbench.core.errors import WorkbenchError
+from dft_workbench.core.errors import ErrorCode, WorkbenchError
 
 COMPUTE_SSH_FAILED = "COMPUTE_SSH_FAILED"
 COMPUTE_RESULT_INVALID = "COMPUTE_RESULT_INVALID"
@@ -193,7 +193,7 @@ marker=$3
 shift 3
 
 fail() {
-    printf 'DFTW-SLURM-%s\nstatus=failed\nreason=%s\n' "$marker" "$1"
+    printf 'DFTW-SLURM-%s-1\nstatus=failed\nreason=%s\n' "$marker" "$1"
     exit 0
 }
 
@@ -228,8 +228,13 @@ require_root() {
 
 require_receipt() {
     receipt_file="$rundir/submit.receipt"
+    if [ ! -e "$receipt_file" ] && [ ! -L "$receipt_file" ]; then
+        # A successful sbatch may leave a complete receipt here if rename fails.
+        receipt_file="$rundir/.submit.receipt.tmp"
+    fi
     if [ -L "$receipt_file" ]; then fail receipt_invalid; fi
-    if [ ! -f "$receipt_file" ]; then return 1; fi
+    if [ ! -e "$receipt_file" ]; then return 1; fi
+    if [ ! -f "$receipt_file" ]; then fail receipt_invalid; fi
     receipt_size=$(wc -c < "$receipt_file" 2>/dev/null | tr -d ' ')
     case "$receipt_size" in
         ''|*[!0-9]*) fail receipt_invalid ;;
@@ -239,7 +244,11 @@ require_receipt() {
     r_run=''
     r_job=''
     r_cluster=''
-    while IFS= read -r line || [ -n "$line" ]; do
+    while :; do
+        if ! IFS= read -r line; then
+            if [ -z "$line" ]; then break; fi
+            if [ "$receipt_file" = "$rundir/.submit.receipt.tmp" ]; then fail receipt_invalid; fi
+        fi
         receipt_lines=$((receipt_lines + 1))
         case "$receipt_lines" in
             1) if [ "$line" != "DFTW-SLURM-RECEIPT-1" ]; then fail receipt_invalid; fi ;;
@@ -762,6 +771,10 @@ class SlurmSSH:
         fields = _parse_fields(stdout, "STATUS", base_fields | _PENDING_FIELDS | {"reason"})
         if fields["status"] == "failed":
             _require_failed_shape(fields)
+            if fields["reason"] == "sacct_failed":
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_STATUS_UNAVAILABLE, "Slurm accounting is temporarily unavailable."
+                )
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         if fields["status"] != "ok":
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)

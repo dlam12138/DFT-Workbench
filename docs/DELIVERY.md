@@ -5,7 +5,7 @@
 | 项 | 内容 |
 |---|---|
 | 本机交付目标 | Windows x64 / CPython 3.13.3；MCP 验证固定为 `mcp==2.3.0` |
-| 产品/Runtime 版本 | `0.3.0`。标准 Windows x64 wheel 为 `dft_workbench-0.3.0-py3-none-win_amd64.whl` |
+| 产品/Runtime 版本 | `0.3.1`。标准 Windows x64 wheel 为 `dft_workbench-0.3.1-py3-none-win_amd64.whl` |
 | 交付流程 | 固定 wheelhouse 与两份干净源码快照 → 两份 sdist / 三份 wheel → hash 与库存审计 → 两路源码外安装 smoke |
 | 当前状态 | 产品实现与验收边界以 [P0_STATUS](P0_STATUS.md) 为准；历史制品身份只适用于其冻结输入 |
 
@@ -44,8 +44,8 @@ editable 安装保留给 Windows 开发，Hatchling 会将其标签重置为 `py
 
 ```powershell
 # 为本次构建选择新的空示例目录；不要把历史 stage3 目录作为输出。
-py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/release-v0.3.0/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
-py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.3.0/wheelhouse --output output/release-v0.3.0/release
+py -3.13 -m pip download --require-hashes --only-binary=:all: --dest output/release-v0.3.1/wheelhouse -r requirements-build.lock -r requirements-smoke.lock
+py -3.13 -I scripts/build_delivery.py --wheelhouse output/release-v0.3.1/wheelhouse --output output/release-v0.3.1/release
 ```
 
 构建脚本只读源码及 wheelhouse；输出必须是新/空目录，不复用非空结果。已有历史 wheelhouse 可继续作为离线 `--wheelhouse` 输入，但它不是构建输出；不要把新 wheel 写入旧 release 目录。它用系统临时目录的独立 build/smoke venv，锁定依赖且不借用项目 venv/system-site-packages，显式固定 epoch。脚本在创建输出前额外断言 CPython 3.13、`sys.platform == "win32"` 和 `sysconfig.get_platform() == "win-amd64"`；锁定离线依赖只覆盖 Windows x64。
@@ -88,7 +88,7 @@ $dftwInstallRoot = Join-Path $env:TEMP "dftw-install"
 $dftwStarterHome = Join-Path $env:TEMP "dftw-starter"
 $dftwPython = Join-Path $dftwInstallRoot "Scripts/python.exe"
 $dftwWheelhouse = "path/to/wheelhouse"
-$dftwWheel = "path/to/dft_workbench-0.3.0-py3-none-win_amd64.whl"
+$dftwWheel = "path/to/dft_workbench-0.3.1-py3-none-win_amd64.whl"
 $dftwSmokeLock = "path/to/requirements-smoke.lock"
 py -3.13 -m venv $dftwInstallRoot
 & $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r $dftwSmokeLock
@@ -123,7 +123,9 @@ MCP 可用 `dftw --home NEW mcp serve`，保持 stdout 仅协议；Python API �
 ### 公开发行复验
 
 - 以公开目标提交冻结源码、构建并核对库存与 SHA-256。README、文档、公开 Skill、演示资源、源码与测试均属于 sdist 输入。
+- 根 `.gitattributes` 将文本检出换行固定为 LF。从目标提交的新干净检出开始构建。
 - 发布前核对对应提交的 Windows CI、重复构建和两路源码外安装。分别保存每次构建的外置清单和安装报告。
+- Windows CI 完成构建和两路安装核对后，将已验证的直建 Windows wheel、第一份 sdist 和构建清单作为 `windows-verified-distributions` 保存。交付时从目标提交对应的成功运行取包，按清单复核 SHA-256。
 - Sumo、OCR、真实计算和 Agent UI 各有独立验收。取消、超时或断连后，已经发布的本机产物仍可能保留。
 
 ## 6. 开发指令与文档分发

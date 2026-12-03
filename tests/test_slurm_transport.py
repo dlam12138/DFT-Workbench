@@ -1151,6 +1151,35 @@ def test_local_lost_reply_is_recovered_without_resubmission(local_env: LocalEnv)
 
 
 @pytest_local
+def test_local_recover_accepts_only_a_complete_temporary_receipt(local_env: LocalEnv) -> None:
+    write_tool(local_env.bin_path, "mv", 'case "$2" in */submit.receipt) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n')
+    transport = LocalSSH(local_env.profile)
+    with pytest.raises(WorkbenchError) as error:
+        run_local_submit(local_env)
+    assert error.value.code == slurm.COMPUTE_RESULT_INVALID
+    run_dir = local_env.root_path / RUN_ID
+    temporary = run_dir / ".submit.receipt.tmp"
+    complete = temporary.read_bytes()
+    temporary.write_bytes(complete[:-1])
+    with pytest.raises(WorkbenchError) as error:
+        transport.recover(RUN_ID)
+    assert error.value.code == slurm.COMPUTE_RESULT_INVALID
+    assert not local_env.squeue_record.exists()
+    assert not local_env.sacct_record.exists()
+
+    temporary.write_bytes(complete)
+    receipt = transport.recover(RUN_ID)
+    assert receipt == {"job_id": "7001", "cluster": None}
+    configure_squeue(local_env.bin_path, queue_row("RUNNING"))
+    assert transport.status(RUN_ID, receipt)["state"] == "running"
+    with pytest.raises(WorkbenchError):
+        run_local_submit(local_env)
+    assert temporary.read_bytes() == complete
+    assert not (run_dir / "submit.receipt").exists()
+    assert local_env.counter.read_bytes() == b"x\n"
+
+
+@pytest_local
 def test_local_truncated_script_is_rejected_before_sbatch(local_env: LocalEnv) -> None:
     class TruncatingSSH(LocalSSH):
         def _execute_remote(self, remote_command: str, *, payload: bytes | None, stdout_limit: int) -> bytes:
@@ -1341,6 +1370,23 @@ def test_local_status_terminal_queue_without_accounting_is_unknown(local_env: Lo
     assert result == {"state": "unknown", "slurm_state": None, "exit_code": None}
     assert local_env.sacct_record.exists()
     assert not local_env.clusters_record.exists()
+
+
+@pytest_local
+def test_local_accounting_command_failure_has_a_retryable_status_code(local_env: LocalEnv) -> None:
+    receipt = run_local_submit(local_env)
+    configure_squeue(local_env.bin_path, "exit 0\n")
+    configure_sacct(local_env.bin_path, "exit 1\n")
+    transport = LocalSSH(local_env.profile)
+    with pytest.raises(WorkbenchError) as error:
+        transport.status(RUN_ID, receipt)
+    assert error.value.code == "COMPUTE_STATUS_UNAVAILABLE"
+    configure_sacct(
+        local_env.bin_path,
+        f'printf \'%s|COMPLETED|0:0|%s|dftw-%s\\n\' \'7001\' "$(id -un)" \'{RUN_ID}\'\n',
+    )
+    assert transport.status(RUN_ID, receipt)["state"] == "completed"
+    assert local_env.counter.read_bytes() == b"x\n"
 
 
 @pytest_local

@@ -48,6 +48,12 @@ def main() -> None:
     assert len(RESOURCE_PATHS) == 8
     console = Path(sys.prefix) / "Scripts/dftw.exe"
     assert console.is_file()
+    worker = module.parent / "plugins/sumo/worker.py"
+    probe = subprocess.run(
+        [sys.executable, "-I", str(worker), "--probe"], capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert probe.returncode == 0 and not probe.stderr
+    assert json.loads(probe.stdout)["reason_code"] == "sumo_distribution_missing"
 
     from dft_workbench.core.config import Config
     with tempfile.TemporaryDirectory(prefix="dftw-electronic-smoke-") as electronic_temp:
@@ -192,7 +198,8 @@ def main() -> None:
         "cli": ["console_entrypoint", "init", "doctor", "echo", "local_fetch", "search", "citation_readback", "unknown_version_partial"],
         "python_api": ["echo", "search", "citation_readback", "convergence_incomplete_coverage"],
         "mcp": ["initialize", "tools/list", "echo", "search", "citation_readback", "clean_exit"],
-        "scope": "Core + MCP + offline authored starter. Scientific parsers, Sumo and OCR environments not rebuilt.",
+        "sumo_worker": "isolated probe loaded the installed modules and reported sumo_distribution_missing",
+        "scope": "Core + MCP + offline authored starter + synthetic electronic analysis. Optional backends excluded.",
     }, indent=2) + "\n", encoding="utf-8")
 
 

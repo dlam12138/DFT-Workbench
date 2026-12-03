@@ -1253,15 +1253,19 @@ def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
     assert mcp_payload["data"]["scan_points"][1]["energy_eV"] == -10.1
 
 
-@pytest.mark.parametrize("mixed_version", [False, True])
+@pytest.mark.parametrize("version_conflict", [None, "between_calculations", "within_calculation"])
 def test_convergence_has_same_python_cli_and_actual_mcp_result(
-    dftw_home: Path, tmp_path: Path, mixed_version: bool
+    dftw_home: Path, tmp_path: Path, version_conflict: str | None
 ) -> None:
     root = tmp_path / "scan-inputs"
     root.mkdir()
     _comparison_fixture(root, "calc-400", encut=400, energy=-10.0, version="6.4.2")
     _comparison_fixture(root, "calc-480", encut=480, energy=-10.001, version="6.4.2")
-    _comparison_fixture(root, "calc-520", encut=520, energy=-10.002, version="6.4.3" if mixed_version else "6.4.2")
+    version = "6.4.3" if version_conflict == "between_calculations" else "6.4.2"
+    _comparison_fixture(root, "calc-520", encut=520, energy=-10.002, version=version)
+    if version_conflict == "within_calculation":
+        xml = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+        (root / "calc-520" / "vasprun.xml").write_text(xml.replace(">6.4.2<", ">6.4.3<"), encoding="utf-8")
     config = Config.load(home=dftw_home)
     config.set_enabled_plugins(["vasp", "convergence"])
     WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
@@ -1275,10 +1279,11 @@ def test_convergence_has_same_python_cli_and_actual_mcp_result(
     assert python_payload["status"] == "partial"
     data = python_payload["data"]
     assert [point["energy_eV"] for point in data["scan_points"]] == [-10.002, -10.0, -10.001]
-    if mixed_version:
+    if version_conflict:
         assert data["evidence_grade"] == "INVALID_FOR_STATED_PURPOSE"
         assert data["assessment"]["outcome"] == "not_comparable"
-        assert any(item["code"] == "version.mismatch" for item in data["conflicts"])
+        code = "version.source_conflict" if version_conflict == "within_calculation" else "version.mismatch"
+        assert any(item["code"] == code for item in data["conflicts"])
         assert all(point["delta_meV_per_atom"] is None for point in data["scan_points"])
     else:
         assert data["evidence_grade"] == "CONDITIONALLY_USABLE"
@@ -1290,6 +1295,22 @@ def test_convergence_has_same_python_cli_and_actual_mcp_result(
     assert completed.returncode == 0, completed.stderr
     mcp_payload = _mcp_tool_payload(dftw_home, "convergence_analyze", arguments)
     assert python_payload == json.loads(completed.stdout) == mcp_payload
+
+
+def test_outcar_warning_does_not_expose_source_text_through_mcp(dftw_home: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "warning-input"
+    workspace.mkdir()
+    _comparison_fixture(workspace, "calc", encut=400, energy=-10.0)
+    canary = r"C:\SYNTHETIC-WARNING-CANARY\job"
+    with (workspace / "calc" / "OUTCAR").open("a", encoding="utf-8") as stream:
+        stream.write(f"WARNING: diagnostic for {canary}\n")
+    config = Config.load(home=dftw_home)
+    WorkspaceRegistry(config).add(name="project", path=workspace, workspace_id="project")
+    arguments = {"workspace_id": "project", "calculation_path": "calc"}
+    payload = _mcp_tool_payload(dftw_home, "vasp_check_convergence", arguments)
+    assert payload == Workbench(config).call_dict("vasp.check_convergence", **arguments)
+    assert "OUTCAR reports a warning." in payload["warnings"]
+    assert "SYNTHETIC-WARNING-CANARY" not in json.dumps(payload)
 
 
 def test_compare_version_delimiters_match_python_cli_and_response_first_mcp(

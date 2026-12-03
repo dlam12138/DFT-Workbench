@@ -83,14 +83,13 @@ max_scan_results = 500
   后回读数值；通过同卷 hard-link no-replace 先发布数据、再发布 manifest。manifest 是
   commit 点，两个文件之间不具备原子性；最终文件失败后不自动删除，恢复线索只在
   recovery JSONL 中，不提供自动 resume/overwrite。
-- `data_export.export_electronic` 通过可选 analysis 插件取得已定型结果，只能写在
-  `security.output_root` 内，并在发布前检查规范化目标及祖先链，拒绝落入同一工作区任意
+- 两种 `data_export` 导出都只能写在 `security.output_root` 内，发布前检查规范目标及已登记工作区中的祖先链，拒绝落入
   原始 VASP 计算目录（包括仅有 OSZICAR 等不完整目录及链接/联接别名）；位于原始计算目录之外的派生兄弟目录仍可用。
-  检查在创建父目录/staging 前执行。分析插件不可用时也在 staging 前失败。电子数据使用相同
+  检查在创建父目录和 staging 前执行。电子导出从可选分析插件取数，分析插件不可用时在 staging 前失败。电子数据使用相同
   no-replace 发布协议和独立严格 V2 校验；validate 只打开 manifest 一次，在该句柄上 fstat
   文件类型和全局大小，并分块读入有界缓冲。超 192 KiB 时，对同一缓冲做有界流式 JSON 扫描，
   拒绝重复键并按顶层 dataset_kind 分类；json.loads 也解析同一缓冲。读取前后校验文件身份和
-  大小，增长超限立即拒绝。超限电子清单直接拒绝，合法的大型旧 P0/V1/V2 清单仍兼容。
+  大小，增长超限立即拒绝。旧 P0/V1/V2 清单继续受全局限额约束。V1 目标文件的哈希也按全局限额读取，超限目标会令验证失败。
 - 不允许插件写回原始计算目录。
 
 ### 冷启动 Setup 检查
@@ -101,6 +100,7 @@ max_scan_results = 500
 
 - POTCAR 只提取 `TITEL`、`ENMAX` 等元数据。
 - 不复制 POTCAR 正文，不把内容放入日志、模型上下文或 Git。
+- OUTCAR 警告和错误归入固定诊断文案。模型工具和导出清单只收到归类后的文案。
 - WAVECAR、CHGCAR、LOCPOT 等大文件默认不读取。
 - Phase 3 PR 1 的电子读取器也不读取或散列 WAVECAR、CHG、CHGCAR、LOCPOT；其固定 allowlist 还排除 POTCAR。原生解析失败不会转交 Sumo/Pymatgen 自动发现伴随文件。
 - Phase 3 的电子分析仅返回从受限读者得到的派生数值及引用身份；电子 CSV/JSON 不包含任意原始文件正文。禁止把页数据、谱值、路径或异常文本写入审计日志。

@@ -23,6 +23,10 @@ selectors are invalid. `spin=channels` preserves the source convention and
 `spin=sum` adds collinear channels without changing the sign of the down-spin
 DOS.
 
+`dos` accepts up to 1,024 rows per page, with a default of 64. The response
+budget may reduce the page length. Use the returned `next_offset` and pass
+`dataset_id` as `expected_id` when continuing.
+
 `bands` accepts reciprocal line-mode KPOINTS mapped in file order to EIGENVAL.
 It retains endpoint duplicates and labels. PROCAR is read only with
 `with_projections=true`, and then its state coordinates, energies, occupations,

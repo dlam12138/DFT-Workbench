@@ -104,7 +104,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 `data_export.export` 传播该读取错误，且不会发布数据文件或 manifest。`vasp.inspect_calculation` 保留逐来源读取状态，
 仍可返回 OUTCAR 等独立来源的数据。
 
-四个原生 reader 仅支持 ADR 0015 列出的布局与边界；共用 `view`、`offset`、`limit`、`expected_id` 参数定义以 VASP `tools.toml` 为准。数值行视图 DOSCAR `total/site`、EIGENVAL `states` 与 PROCAR `weights` 必须有 OUTCAR 或 vasprun.xml 实际报告 ISPIN=1/2；INCAR 中的 ISPIN 只作为请求值，不能授权读取。缺执行 ISPIN 时数值视图返回 `CALCULATION_INVALID/unsupported_layout`，summary 仍可用，并在 `spin_evidence` 中报告请求值、执行值及来源、文件头/布局观察；EIGENVAL 首行第 4 字段必须与执行 ISPIN 和行列布局一致。所有实际读取的证据文件计入 `source_files` 和 `dataset_id`；不支持模式或证据冲突也返回该稳定错误。分页按包含全部元数据的完整 UTF-8 响应 192 KiB 预算缩页；kpath 每页都含坐标制与每段点数。续页必须带上一页返回的 `dataset_id` 作为 `expected_id`。这些命令提供原始数据和上下文，不做高层分析；分析结果由独立 `electronic_structure` 插件经 `PluginContext.call` 读取，且不接触文件系统。电子上下文按 OUTCAR 最后一次 EDIFF/NELM 事件判定电子收敛；OUTCAR/XML 结论冲突时状态为 `unknown`，并列入 `convergence.evidence_conflicts`。
+四个原生 reader 仅支持 ADR 0015 列出的布局与边界；共用 `view`、`offset`、`limit`、`expected_id` 参数定义以 VASP `tools.toml` 为准。数值行视图 DOSCAR `total/site`、EIGENVAL `states` 与 PROCAR `weights` 必须有 OUTCAR 或 vasprun.xml 实际报告 ISPIN=1/2；INCAR 中的 ISPIN 只作为请求值，不能授权读取。缺执行 ISPIN 时数值视图返回 `CALCULATION_INVALID/unsupported_layout`，summary 仍可用，并在 `spin_evidence` 中报告请求值、执行值及来源、文件头/布局观察；EIGENVAL 首行第 4 字段必须与执行 ISPIN 和行列布局一致。所有实际读取的证据文件计入 `source_files` 和 `dataset_id`；不支持模式或证据冲突也返回该稳定错误。DOSCAR 和 `electronic_structure.dos` 可请求每页最多 1,024 行，默认 64 行。分页按包含全部元数据的完整 UTF-8 响应 192 KiB 预算缩页；kpath 每页都含坐标制与每段点数。续页必须带上一页返回的 `dataset_id` 作为 `expected_id`。这些命令提供原始数据和上下文，不做高层分析；分析结果由独立 `electronic_structure` 插件经 `PluginContext.call` 读取，且不接触文件系统。`vasp.check_convergence` 与电子上下文使用 OUTCAR 最新运行和末步的 EDIFF/NELM、离子精度和计时证据。更新的运行或步骤尚未完成时，旧伴随文件不能建立收敛。OUTCAR 与 XML 的电子或离子证据相反时，对应轴为 `unknown`，并列入 `convergence.evidence_conflicts`。
 
 `electronic_structure.dos` 的 `kind=pdos` 是对 DOSCAR 位点谱的选择/求和，不保证投影总和等于 TDOS。三个能量参考固定为 `file`、`calculation_fermi`、`scf_fermi`；SCF 零点要求执行来源报告 ICHARG 0/1/2，单有 INCAR 请求不足以证明实际执行方式。所有 ICHARG≥10、INCAR/执行证据冲突均拒绝，缺少执行证据保持 unknown。`bands` 只接受与 EIGENVAL 顺序可核验的 reciprocal line-mode KPOINTS；带隙只描述采样路径，不推断全布里渊区极值。带隙输出占据分类/热尾计数及 ISMEAR/SIGMA 证据，并要求每自旋占据带数、带序和本次费米分割一致；缺失/不一致时不返回可信带边或带隙。电子收敛为 `not_converged/unknown` 或 MD 预测本征值时，带隙与 d 带中心为 unknown；原始只读页仍可读取。d-band center 采用 `piecewise_linear_moments_v1`，缺谱/零权重/负谱不伪造中心。分析和导出的详细字段、容差及状态见 [DATA_SCHEMA](DATA_SCHEMA.md) 与 [ADR 0015](adr/0015-electronic-structure-phase3.md)。
 
@@ -119,7 +119,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 `data_export.export` keeps its existing arguments, the three VASP series, CSV/JSON data
 formats, final filenames, and JSON data body schema `1.0`. New manifests use the strict
 manifest schema `2.0`; a missing manifest version or exact `1.0` is read as legacy V1 and
-reported as `legacy_untracked`, while unknown versions are rejected. Export validates rows
+reported as `legacy_untracked`. Unknown versions are rejected. V1 validation applies the configured file limit to each output before reading it. Both export routes guard registered raw calculation directories under the output root. Export validates rows
 and source metadata before staging, reads staged numeric values back, then publishes the data
 file and finally the manifest using same-volume hard links with no replacement. Publishing
 the manifest commits the operation. An interruption between the two publications can leave
@@ -148,7 +148,7 @@ complete protection from hostile concurrent filesystem changes.
 提交值；声明中的非有限 default/enum 则以 `TOOL_DECLARATION_INVALID` 拒绝。运行时有限性
 约束不改变现有工具名称、参数签名或 MCP JSON Schema。
 
-Sumo 的结构化选择器、spin、共享能量参考、单位、上游排除项和产物读回见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.md)。capabilities 只是发现；legacy 五图与六操作的实际科学接受范围分开。知识库的分页、实时访问拒绝、不可变历史与双侧版本过滤见 [KNOWLEDGE](KNOWLEDGE.md)。
+Sumo 的结构化选择器、spin、共享能量参考、单位、上游排除项和产物读回见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.md)。capabilities 只是发现；legacy 五图与六操作的实际科学接受范围分开。`knowledge.search` 按当前目录分类筛选。指定版本时，`effective_version_status` 记录目录和引用修订共同支持的级别。知识库的分页、实时访问拒绝、不可变历史与双侧版本过滤见 [KNOWLEDGE](KNOWLEDGE.md)。
 
 ### VASP purpose-aware comparison
 
@@ -186,8 +186,10 @@ complete bounded numeric token immediately after a line-start OUTCAR run-header
 compatibility text are ignored. `6.5.0.1` remains that full unsupported token,
 while attached suffixes, overlong tokens and other malformed headers are
 represented only by a fixed unrecognized-marker count. A valid header and an
-unrecognized header in the same OUTCAR keep the version unresolved. Distinct
-source-bound versions in a pair yield `version.mismatch` and `not_comparable`.
+unrecognized header in the same OUTCAR keep the version unresolved. The parser
+records the parsed XML version with its source identity when available. Conflicting
+versions in one calculation yield `version.source_conflict` and `not_comparable`.
+Different verified versions across calculations yield `version.mismatch` and `not_comparable`.
 `convergence.analyze` retains the individual measurements and withholds cross-point
 deltas, thresholds and fits. Version support and real-data coverage are recorded
 in [P0_STATUS](P0_STATUS.md).

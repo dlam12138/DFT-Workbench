@@ -629,8 +629,8 @@ def _watch_options(args: argparse.Namespace) -> dict[str, Any]:
 
     def report_retry(run_id: str, stage: str) -> None:
         prefix = f"{run_id}: " if batch else ""
-        operation = "query" if stage == "query" else "result transfer"
-        print(f"{prefix}SSH {operation} failed. Retrying at the next scheduled interval.", file=sys.stderr, flush=True)
+        operation = "Slurm status query" if stage == "query" else "SSH result transfer"
+        print(f"{prefix}{operation} failed. Retrying at the next scheduled interval.", file=sys.stderr, flush=True)
 
     return {
         "interval_seconds": _WATCH_INTERVAL_SECONDS if args.interval_seconds is None else args.interval_seconds,

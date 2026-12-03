@@ -499,6 +499,8 @@ class ComputeService:
                 raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "This run is not awaiting scheduler recovery.")
             try:
                 recovered = adapter.recover(run_id)
+            except WorkbenchError:
+                raise
             except Exception:
                 raise WorkbenchError(
                     ErrorCode.COMPUTE_SSH_FAILED, "The SSH query failed; the recorded state is preserved."
@@ -632,8 +634,11 @@ class ComputeService:
                 # Keep the public failure without retaining the transfer traceback and its buffers.
                 run.error = WorkbenchError(exc.code, exc.message, details=exc.details)
                 run.failures += 1
+                retryable = exc.code == ErrorCode.COMPUTE_SSH_FAILED or (
+                    stage == "query" and exc.code == ErrorCode.COMPUTE_STATUS_UNAVAILABLE
+                )
                 run.finished = (
-                    exc.code != ErrorCode.COMPUTE_SSH_FAILED
+                    not retryable
                     or run.failures >= 3
                     or interval_seconds >= deadline - time.monotonic()
                 )
@@ -701,7 +706,7 @@ class ComputeService:
 
     def verify_published_result(self, run_id: str) -> dict[str, Any]:
         """Verify one already-published result using only local read access."""
-        artifact, _profile, _input_path = self._plan_context(run_id)
+        artifact = load_plan(self.config.security.output_root, run_id)
         ledger = ComputeLedger(self.config.home, read_only=True)
         job = ledger.get_job(run_id)
         if (

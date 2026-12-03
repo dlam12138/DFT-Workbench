@@ -1,0 +1,2 @@
+# Freeze checkout bytes for reproducible sdist and wheel builds.
+* text=auto eol=lf

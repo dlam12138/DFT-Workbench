@@ -38,7 +38,7 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
     mapping = targets["wheel"]["force-include"]
     sdist = targets["sdist"]
 
-    assert project["project"]["version"] == "0.3.0"
+    assert project["project"]["version"] == "0.3.1"
     assert WORKBENCH_VERSION == project["project"]["version"]
     assert project["project"]["license"] == "AGPL-3.0-only"
     assert len(BUILD.RUNTIME_FILES) == 22

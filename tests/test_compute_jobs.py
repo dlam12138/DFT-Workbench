@@ -1554,6 +1554,25 @@ def test_verify_published_result_missing_directory_is_read_only(tmp_path: Path) 
     assert not (output_root / COMPUTE_DIR / RESULTS_DIR).exists()
 
 
+def test_verify_published_result_uses_frozen_plan_after_site_settings_change(tmp_path: Path) -> None:
+    config, home, _output_root = _make_environment(tmp_path)
+    _artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
+    service.fetch(RUN_ID)
+    before = service.verify_published_result(RUN_ID)
+    profile = _profile(home)
+    profile["timeout_seconds"] = 45
+    _write_compute_config(home, profile)
+
+    def forbidden_adapter(_profile: Any) -> FakeAdapter:
+        raise AssertionError("published-result verification must not construct an SSH adapter")
+
+    verifier = ComputeService(Config.load(home=home), adapter_factory=forbidden_adapter)
+    assert verifier.verify_published_result(RUN_ID) == before
+    with pytest.raises(WorkbenchError) as error:
+        verifier.sync(RUN_ID)
+    assert error.value.code == ErrorCode.COMPUTE_PLAN_CHANGED
+
+
 def test_verify_published_result_rejects_tampered_file(tmp_path: Path) -> None:
     config, _home, output_root = _make_environment(tmp_path)
     _artifact, service = _terminal_run(config, FakeAdapter(files=_complete_files()))
@@ -2744,6 +2763,9 @@ def test_watch_rejects_fast_polls_and_unsubmitted_jobs(tmp_path: Path) -> None:
         (ErrorCode.COMPUTE_SSH_FAILED, True, 5, 2),
         (ErrorCode.COMPUTE_SSH_FAILED, False, 5, 2),
         (ErrorCode.COMPUTE_SSH_FAILED, False, 1, 0),
+        (ErrorCode.COMPUTE_STATUS_UNAVAILABLE, True, 5, 2),
+        (ErrorCode.COMPUTE_STATUS_UNAVAILABLE, False, 5, 2),
+        (ErrorCode.COMPUTE_STATUS_UNAVAILABLE, False, 1, 0),
         (ErrorCode.COMPUTE_RESULT_INVALID, False, 5, 0),
     ],
 )
@@ -2938,7 +2960,7 @@ def test_cli_watch_many_retries_one_job_while_another_is_fetched(
         assert run["outcome"] == "terminal" and run["error"] is None
         assert run["result"]["files"] == service.verify_published_result(run["run_id"])["files"]
     assert captured.err.splitlines() == [
-        f"{RUN_ID}: SSH query failed. Retrying at the next scheduled interval.",
+        f"{RUN_ID}: Slurm status query failed. Retrying at the next scheduled interval.",
         f"{RUN_ID}: SSH result transfer failed. Retrying at the next scheduled interval.",
     ]
     assert sleeps == [60, 60]
@@ -3845,7 +3867,7 @@ def test_verify_scan_report_inputs_preserves_underlying_error_and_run_id(
     assert error["details"]["run_id"] == RUN_ID
 
 
-@pytest.mark.parametrize("case", ["plan_integer", "plan_depth", "receipt_integer", "receipt_depth", "config_integer", "config_depth"])
+@pytest.mark.parametrize("case", ["plan_integer", "plan_depth", "receipt_integer", "receipt_depth"])
 def test_verify_scan_report_inputs_parser_failures_are_safe(
     saved_verify_inputs_scan: tuple[Path, Path, str], capsys: pytest.CaptureFixture[str], case: str,
 ) -> None:
@@ -3857,15 +3879,11 @@ def test_verify_scan_report_inputs_parser_failures_are_safe(
         path = output / COMPUTE_DIR / "plans" / second_id / "plan.json"
         path.write_text('{"bad":' + payload + '}', encoding="utf-8")
         code, run_id = ErrorCode.COMPUTE_PLAN_CHANGED, second_id
-    elif case.startswith("receipt_"):
+    else:
         payload = oversized if case == "receipt_integer" else deep
         with sqlite3.connect(home / LEDGER_FILENAME) as db:
             db.execute("UPDATE jobs SET receipt_json=? WHERE run_id=?", ('{"bad":' + payload + '}', second_id))
         code, run_id = ErrorCode.COMPUTE_RESULT_INVALID, second_id
-    else:
-        payload = oversized if case == "config_integer" else deep
-        (home / "compute.toml").write_text("bad = " + payload + "\n", encoding="utf-8")
-        code, run_id = ErrorCode.CONFIG_INVALID, RUN_ID
     assert cli.main(_verify_inputs_cli(home)) == 0
     assert json.loads(capsys.readouterr().out)["input_archives"] == "not_checked"
     assert cli.main(_verify_inputs_cli(home, "--verify-inputs")) == 2
@@ -3874,6 +3892,21 @@ def test_verify_scan_report_inputs_parser_failures_are_safe(
     assert error["code"] == code
     assert error["details"]["run_id"] == run_id
     assert captured.err == ""
+
+
+@pytest.mark.parametrize("payload", [None, "bad = " + "1" * 5000, "bad = " + "[" * 1100 + "0" + "]" * 1100])
+def test_verify_scan_report_inputs_needs_no_live_site_config(
+    saved_verify_inputs_scan: tuple[Path, Path, str], capsys: pytest.CaptureFixture[str], payload: str | None,
+) -> None:
+    home, _output, _second_id = saved_verify_inputs_scan
+    config = home / "compute.toml"
+    if payload is None:
+        config.unlink()
+    else:
+        config.write_text(payload + "\n", encoding="utf-8")
+
+    assert cli.main(_verify_inputs_cli(home, "--verify-inputs")) == 0
+    assert json.loads(capsys.readouterr().out)["input_archives"] == "verified"
 
 
 def _list_reports_cli(home: Path, *args: str, json_output: bool = True) -> list[str]:

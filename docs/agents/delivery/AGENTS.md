@@ -16,6 +16,7 @@
 - 当前七个内置插件各显式分发 `plugin.toml`、`tools.toml`、`agent.md`。连同 `core/tools.toml` 共 22 个非 Python runtime 资源。starter 仍从原八项资源启用 knowledge。
 - wheel 只含运行资源，sdist 含 docs/skills 等维护材料；未显式列入 sdist 的根文件不会自动分发。新文档的关键规则放已纳入的 docs；checkout-only `CLAUDE.md` 只是兼容指针。
 - 构建输入/锁/固定 epoch 与制品 identity 分开；文档是 sdist 输入。不能把旧候选 hash 或旧 wheel 验收用于含新文档/六操作的制品。
+- 根 `.gitattributes` 固定文本检出为 LF。比较不同 Git 换行配置时，用同一提交的独立干净检出和同一锁定 wheelhouse。发布选用完成烟测和库存核验的实际制品。
 - build/smoke 用独立 venv/cwd、无 system-site-packages/PYTHONPATH/用户凭证；输出必须新/空，禁止重用非空历史 release 目录。
 - 交付目标是 Windows x64：锁定离线 wheel 只覆盖该平台，标准 wheel 标签由当前构建解释器决定（`py3-none-win_amd64`），editable 会被 Hatchling 重置为 `py3-none-any`，不能把 editable 当发布制品。非 Windows 的源码入口和构建均提前失败，不宣称跨平台构建。
 - starter 不接受 --config/DFTW_CONFIG，不得先在目标 home 执行 doctor；NTFS 已验证的 hard-link 条件不能外推到其他文件系统。失败仅清理可证明属于本次调用的完整文件，残留先核查，不递归删除 home 重试。

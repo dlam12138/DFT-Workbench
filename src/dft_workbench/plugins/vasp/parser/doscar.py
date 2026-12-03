@@ -47,6 +47,8 @@ def _printed_resolution(token: str) -> float:
 
 
 def _printed_values_agree(left: float, left_token: str, right: float, right_token: str) -> bool:
+    if left == right:
+        return True
     tolerance = 0.5 * (_printed_resolution(left_token) + _printed_resolution(right_token))
     tolerance += max(abs(left), abs(right), 1.0) * 1e-12
     return math.isclose(left, right, rel_tol=0.0, abs_tol=tolerance)
@@ -125,10 +127,12 @@ def _parse_site_line(
     if len(tokens) < 2:
         raise invalid("shape_mismatch")
     values = [finite_number(token) for token in tokens]
-    ispin = _spin_count(len(values) - 1, ispin, total=False)
-    orbitals = _orbital_layout(len(values) - 1, ispin=ispin, lorbit=lorbit)
-    if expected_orbitals is not None and orbitals != expected_orbitals:
-        raise invalid("unsupported_layout", "DOSCAR site blocks mix orbital layouts.")
+    if expected_orbitals is None:
+        orbitals = _orbital_layout(len(values) - 1, ispin=ispin, lorbit=lorbit)
+    else:
+        if len(values) - 1 != len(expected_orbitals) * ispin:
+            raise invalid("unsupported_layout", "DOSCAR site blocks mix orbital layouts.")
+        orbitals = expected_orbitals
     return values[0], values[1:], orbitals
 
 
@@ -281,10 +285,10 @@ def scan_doscar(
             if view == "total":
                 chunk_digest.update(raw)
                 chunk_end = offset_bytes + len(raw)
-            row_values = _total_rows(row_index + 1, (energy, values), detected_ispin)
-            if view == "total":
+            if view == "total" and total_rows < offset + limit and total_rows + detected_ispin > offset:
+                row_values = _total_rows(row_index + 1, (energy, values), detected_ispin)
                 _collect_rows(row_values, total_rows, offset, offset + limit, page)
-            total_rows += len(row_values)
+            total_rows += detected_ispin
         if view == "total" and chunk_start is not None:
             _finish_chunk(blocks, first_record=first_record, last_record=total_rows, start_offset=chunk_start, end_offset=chunk_end, digest=chunk_digest)
         if len(energy_grid) != nedos:
@@ -339,7 +343,7 @@ def scan_doscar(
                         energy, text.split()[0], energy_grid[row_index], energy_tokens[row_index]
                     ):
                         raise invalid("shape_mismatch", "DOSCAR site energy grid differs from total DOS.")
-                    output_rows = _site_rows(row_index + 1, (energy, channels, orbitals), detected_ispin)
+                    records_per_energy = len(orbitals) * detected_ispin
                     if row_index % 64 == 0:
                         if site_chunk_start is not None:
                             _finish_chunk(site_blocks, first_record=site_total_rows, last_record=site_global_row, start_offset=site_chunk_start, end_offset=site_chunk_end, digest=site_chunk_digest)
@@ -348,9 +352,10 @@ def scan_doscar(
                         site_chunk_digest = hashlib.sha256()
                     site_chunk_digest.update(raw)
                     site_chunk_end = line_offset + len(raw)
-                    if ion == site_index:
+                    if ion == site_index and site_global_row < offset + limit and site_global_row + records_per_energy > offset:
+                        output_rows = _site_rows(row_index + 1, (energy, channels, orbitals), detected_ispin)
                         _collect_rows(output_rows, site_global_row, offset, offset + limit, page)
-                    site_global_row += len(output_rows)
+                    site_global_row += records_per_energy
                 if site_chunk_start is not None:
                     _finish_chunk(site_blocks, first_record=site_total_rows, last_record=site_global_row, start_offset=site_chunk_start, end_offset=site_chunk_end, digest=site_chunk_digest)
                 site_indexes[str(ion)] = {"total_rows": site_global_row, "blocks": site_blocks}

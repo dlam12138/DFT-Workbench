@@ -141,13 +141,13 @@ dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,
 | `collection_id` | 目录中声明的集合（`vasp-preparation`、`example`） |
 | `target_version` | 例如 `6.5`、`6.5.0`，受限字符集 |
 | `topic` | `relaxation/scf/convergence/dos/bands/troubleshooting` |
-| `source_type` | 官方手册/教程/论坛、软件文档、方法论文、本地培训/脚本、验证案例、知识卡 |
+| `source_type` | 当前目录声明的官方手册/教程/论坛、软件文档、方法论文、本地培训/脚本、验证案例、知识卡 |
 | `limit` | 1–20，默认 5 |
-| `cursor` | 不透明分页值，绑定 generation 与查询 |
+| `cursor` | 不透明分页值，绑定索引代次、查询和当前目录访问状态 |
 
 返回 `query_id`、`generation_id`、`index_revision`、规范化查询、词项、`match_mode`、
 `hits[]`（含 `chunk_id`、`document_id`、`revision_id`、`snippet`、`location`
-（char offset/页码/URL/本地路径）、`applies_to`、`score`、警告）、`next_cursor`、
+（char offset/页码/URL/本地路径）、`applies_to`、`effective_version_status`、`score`、警告）、`next_cursor`、
 `candidate_count`、`truncated`。摘要单条约 420 字符，整包上限 32 KiB。
 
 ### 5.2 `knowledge.read`
@@ -159,8 +159,7 @@ dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,
 
 ### 5.3 分页与索引切换
 
-cursor 记录 `generation_id`、查询哈希和检索游标版本 `v`（当前为 `2`）。版本缺失或不匹配、
-或重建后 generation 不同的旧 cursor 均返回 `KNOWLEDGE_QUERY_INVALID`，要求重新查询，避免升级或分页时漏项或重复。
+游标版本为 `3`，绑定 `generation_id`、搜索参数、实时目录摘要和当前撤回集合。索引、目录或撤回状态变化后，旧游标返回 `KNOWLEDGE_QUERY_INVALID`，需从首页重新查询。
 
 ## 6. 修订、当前选择、撤回与引用语义
 
@@ -177,7 +176,7 @@ cursor 记录 `generation_id`、查询哈希和检索游标版本 `v`（当前�
 - **恢复顺序。** 恢复必须先将 catalog 设为 active，在 deny 仍存在时构建并发布候选，成功后才解除 tombstone；发布或解除失败继续禁读。
 - **历史 citation。** URL/本地来源、首次 fetched_at、reviewed_at、适用版本与 provenance 来自**该修订 immutable manifest**。
 - **当前目录元数据。** 当前目录 source_id/source_type/reviewed_at/适用性单列 `catalog_metadata`，不能把新目录说明或新版本声明写进旧 citation。返回顶层 title 是当前目录的显示标题，不能据它改写历史引用的来源身份。
-- **版本过滤。** `target_version` 查询同时核对当前 catalog 和 immutable revision：任一明确不兼容就排除；任一 unknown 都不能被另一侧提升为 verified。返回历史修订本身的适用性；保留 unknown 的结果会有 partial/warning。
+- **版本过滤。** `target_version` 查询同时核对当前 catalog 和 immutable revision：任一明确不兼容就排除；任一 unknown 都不能被另一侧提升为 verified。`applies_to` 保留历史修订的适用性。指定目标版本时，`effective_version_status` 取两侧证据中较弱的级别，返回页含 `unknown` 时带 `partial` 和警告。
 - **适用性状态。** `verified` 仅表示明确范围内的本机观测，`declared` 是来源声明，`unknown` 是未声明；三者不互换。OCR 警告独立于来源适用性。
 
 ## 7. 中文与解析策略

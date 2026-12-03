@@ -4,6 +4,18 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.3.1]
+
+- Split the VASP inspection evidence, export formatting and manifest checks, knowledge benchmarks, Sumo worker adapters, and workspace layout into focused modules.
+- Block energy comparisons when OUTCAR and XML disagree about the VASP version. Base OUTCAR convergence on the latest run and final iteration, report conflicting convergence sources, and return fixed diagnostic messages.
+- Protect registered calculation directories on both export routes and apply the configured file-size limit when reading legacy export targets.
+- Verify Slurm archives against the frozen plan and local ledger. Recover complete temporary submit receipts and retry transient Slurm accounting failures during `compute watch`.
+- Apply current knowledge classifications at search time and reflect version uncertainty without altering historical citations. Restart paginated searches after catalog or withdrawal changes.
+- Allow up to 1,024 rows per DOS page within the existing byte budget, and avoid constructing unused PDOS rows during full input validation.
+- Fix LF checkout line endings for reproducible distribution builds.
+- Retain the Windows x64 wheel and source archive from the successful CI build that verifies both clean installation paths.
+- Verify the native text-file route for archived VASP `6.4.0` spin-polarized IrPS₄, including DOS, Ir d PDOS, d-band centers and CSV/JSON readback. Record the full XML element-budget limit in [P0_STATUS](docs/P0_STATUS.md#v031-真实归档验收).
+
 ## [0.3.0] - 2026-12-03
 
 - Support the exact VASP releases `6.4.0` through `6.4.3` in addition to `6.5.0`. Keep unresolved version evidence unknown, and block mixed-version energy comparisons, convergence scans and shared Fermi references. See [P0_STATUS](docs/P0_STATUS.md) for sample coverage.

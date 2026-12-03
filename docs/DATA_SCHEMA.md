@@ -61,7 +61,7 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 | `parameters` | 兼容字段：非空 INCAR 参数优先；INCAR 为空时回退到 vasprun.xml parameters |
 | `parameters_source` | `INCAR` 或 `vasprun.xml`，无参数时为 `null` |
 | `parameter_evidence` | 每个已解析字段的 INCAR 请求与 XML 报告值、单位、适用性、来源身份、比较选择及两来源一致性 |
-| `version_evidence` | Complete safe numeric tokens from line-start OUTCAR run headers, marker/unrecognized counts and guarded relative source path/role/SHA256; body `vasp.` references are ignored, malformed token text is not echoed, and no filename, package or default inference is used |
+| `version_evidence` | Safe numeric tokens from OUTCAR run headers and parsed XML, with source role, relative path and SHA-256. Marker counts retain evidence for unrecognized tokens. |
 | `energy_evidence` | Selected compatibility value/source plus source availability, all finite observations and final-step alignment for each selected energy definition |
 | `kpoints` | KPOINTS comment/style/kpts/shift |
 | `potcar_metadata` | 仅 TITEL/ENMAX，不含正文 |
@@ -69,11 +69,11 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 | `force_summary` | `max_force_eV_per_A`、`rms_force_eV_per_A`、原子数 |
 | `stress` | kBar 和 GPa |
 | `magnetization` | 电子数/总磁矩（可得时） |
-| `convergence` | electronic/ionic/completed 三分 + evidence |
+| `convergence` | `electronic`、`ionic`、`completed`、`evidence` 与 `evidence_conflicts`。冲突轴为 `unknown` |
 | `completion` | `reached_required_accuracy`、timing 块、elapsed time |
 | `source_files` | 相对路径、角色、大小、SHA256 |
 | `parser` | parser 名称和 pymatgen 版本 |
-| `warnings` | 缺失文件、解析限制 |
+| `warnings` | 缺失文件、解析限制、固定 OUTCAR 诊断文案 |
 
 ## 5.1 原生电子结构读取结果（Phase 3 PR 1）
 
@@ -92,11 +92,11 @@ DOSCAR、EIGENVAL、PROCAR 数值读取会在固定白名单内分别读取 INCA
 | `vasp.read_eigenval` / `states` | `k_index`, `band_index`, `spin`, `energy_eV`, `occupation_raw`, `kx_fractional`, `ky_fractional`, `kz_fractional`, `k_weight` | 顺序为 k、band、spin；占据值按文件原样保留，不推断归一化 |
 | `vasp.read_procar` / `weights` | `row_kind`, `site_index`, `spin`, `k_index`, `band_index`, `energy_eV`, `occupation_raw`, `orbital_weights`, `reported_total` | 轨道权重无量纲。`ion` 是单离子打印值；`block_total` 是独立的 PROCAR 汇总校验行，site_index 为 null，不得重复累加 |
 
-所有行视图含 `dataset_id`、`total_rows`、`offset`、`returned_rows`、`next_offset`、`rows`、`source_files`、`units` 和 `layout_version`。默认每页 64 行，limit 范围 1–256；续页须附上一页 `dataset_id` 为 `expected_id`。标识绑定本次选择和已读源文件内容，不含页偏移。响应按完整 UTF-8 信封 192 KiB 目标上限缩小到完整行；首扫仍验证文件尾部。布局、拒绝条件和解析预算以 [ADR 0015](adr/0015-electronic-structure-phase3.md) 为准。这些命令只读取/归一化原始记录；高层分析由独立的 `electronic_structure` 插件处理。
+所有行视图含 `dataset_id`、`total_rows`、`offset`、`returned_rows`、`next_offset`、`rows`、`source_files`、`units` 和 `layout_version`。默认每页 64 行，DOSCAR 的 `limit` 范围 1–1,024，其余为 1–256；续页须附上一页 `dataset_id` 为 `expected_id`。标识绑定本次选择和已读源文件内容，不含页偏移。响应按完整 UTF-8 信封 192 KiB 目标上限缩小到完整行；首扫仍验证文件尾部。布局、拒绝条件和解析预算以 [ADR 0015](adr/0015-electronic-structure-phase3.md) 为准。这些命令只读取/归一化原始记录；高层分析由独立的 `electronic_structure` 插件处理。
 
 ### R1 比较证据
 
-Comparison version evidence comes from OUTCAR and carries the source role, guarded relative path and SHA256. After optional ASCII space or tab, the physical line must begin with the `vasp.` run-header marker followed by a complete bounded numeric token. The reviewed set is `6.4.0`, `6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Extra numeric components remain part of the unsupported token. Distinct versions within one OUTCAR conflict. Attached suffixes and other malformed or overlong tokens are counted in `unrecognized_marker_count`. An unrecognized header keeps applicability unknown. `version_evidence` also retains the safe `reported_versions`, version observations and `marker_count`. The policy records a blocking `version.mismatch` with the relevant `input_indices` for each pair with different source-bound versions. Missing or unresolved versions retain `version.branch` unknown evidence. Conditional activity is assessed per calculation, including when another row has an unknown parent. Execution-bound potential identity is unavailable through the public tool.
+Comparison version evidence requires OUTCAR and also records an available parsed vasprun.xml version. Both observations carry the source role, guarded relative path and SHA-256. After optional ASCII space or tab, the physical line must begin with the `vasp.` run-header marker followed by a complete bounded numeric token. The reviewed set is `6.4.0`, `6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Extra numeric components remain part of the unsupported token. Distinct versions within one OUTCAR or between OUTCAR and XML yield `version.source_conflict`. Unrecognized XML version tokens are counted in `xml_unrecognized_count`. Attached suffixes and other malformed or overlong tokens are counted in `unrecognized_marker_count`. An unrecognized header keeps applicability unknown. `version_evidence` also retains the safe `reported_versions`, version observations and `marker_count`. The policy records a blocking `version.mismatch` with the relevant `input_indices` for each pair with different source-bound versions. Missing or unresolved versions retain `version.branch` unknown evidence. Conditional activity is assessed per calculation, including when another row has an unknown parent. Execution-bound potential identity is unavailable through the public tool.
 
 
 `vasp.compare_calculations` 保留 `calculations` 的兼容字段，并添加
@@ -127,7 +127,7 @@ OUTCAR 依迭代行、能量汇总标题及重新开始的能量标签顺序识�
 另含 `ionic_step_index`、`ionic_step_count` 和 `ionic_step_sequence_complete`。
 来源对齐检查同时保留各侧标签数和离子步数，物理步的末步序号及完整序列用于判定能量是否可对齐。
 
-当前比较策略为 `vasp-comparison-r1.7`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
+当前比较策略为 `vasp-comparison-r1.8`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
 网格保留从 `KPOINTS` 核验的偏移。偏移无法核验时，`kpts_shift` 为 null，固定采样签名为未知。
 
 ### 能量定义
@@ -271,7 +271,7 @@ V2 的 `output_files[].relative_path` 使用正斜杠，须与守卫解析出的
 调用 `validate` 时，`manifest_path` 可用正斜杠或 Windows 反斜杠。仅支持 V1 的旧读取器会拒绝 V2 manifest。
 
 `data_export.validate` 的 `verified=true` 表示对应版本的持久化检查通过。
-V1 检查文件存在、大小和 SHA256，V2 还检查上述数据关系。
+V1 检查文件存在、大小和 SHA-256，V2 同时检查上述数据关系。V1 单个目标超出 `security.max_file_size_bytes` 时，该项 `ok=false`、`reason=file_too_large`，整体验证为 `partial`、`verified=false`。
 原 manifest 的 `status=partial` 保留在结果数据中，可与 `verified=true` 共存。
 
 ## 8. 错误码
@@ -407,7 +407,7 @@ security.output_root/knowledge/
 `normalized_query`、`terms{ascii,cjk,parameters,expansion_used}`、`match_mode`、
 `hits[]`（`chunk_id`、`document_id`、`revision_id`、`title`、`snippet`、`location`
 （`char_start/char_end/page/url/local_path`）、`applies_to`、`score{bm25,parameter_hits}`、
-`extraction`、`warnings`）、`next_cursor`、`candidate_count`、`truncated`、`warnings`。
+`effective_version_status`、`extraction`、`warnings`）、`next_cursor`、`candidate_count`、`truncated`、`warnings`。
 
 `extraction.method` 为 `ocr`、`native+ocr` 或 `mixed` 时，search/read 都会附加“OCR 文本，
 公式/下标/符号/数字可能误读”的警告；该警告与来源版本状态相互独立。
@@ -418,7 +418,7 @@ security.output_root/knowledge/
 
 `citation`/来源/`applies_to` 从该修订 immutable manifest 读取；`catalog_metadata` 单列当前目录的 source_id/source_type/reviewed_at/适用性，不覆盖历史引用；顶层 title 是当前目录的显示标题。
 `state/current.json` schema 1.0 为 `{schema_version, documents:{document_id:{revision_id,observed_at}}}`，记录最近成功观测；首次 fetched_at 留在不可变 manifest。legacy 基线与失败 orphan 处理见 [KNOWLEDGE](KNOWLEDGE.md)。
-实时 catalog+tombstone deny 同样作用于历史 fallback，撤回先 deny 后重建，恢复先发布后解除 deny。target_version 过滤同时检查目录与 immutable manifest，任一明确不兼容即排除，unknown 不升级。
+实时 catalog+tombstone deny 同样作用于历史 fallback，撤回先 deny 后重建，恢复先发布后解除 deny。`source_type` 过滤使用当前目录。`target_version` 过滤检查目录和 immutable manifest，任一明确不兼容即排除。`effective_version_status` 取引用修订与当前目录中较弱的状态（`unknown`、`declared`、`verified`），未指定目标版本时为 null。返回页含 `unknown` 时结果为 `partial`。
 
 ### Knowledge benchmark report（metric v2.0）
 
@@ -544,6 +544,7 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 | `COMPUTE_APPROVAL_REQUIRED` | 作业缺少可用批准，或提交权已被认领 |
 | `COMPUTE_PLAN_CHANGED` | 配置、计划或脚本的绑定校验失败 |
 | `COMPUTE_SSH_FAILED` | SSH、调度查询或回执处理失败。提交阶段出现此错误后应刷新作业状态查看回执 |
+| `COMPUTE_STATUS_UNAVAILABLE` | Slurm 记账命令暂时查询失败。前台 `watch` 在剩余窗口内按既有次数限制重试 |
 | `COMPUTE_RESULT_INVALID` | SSH 响应、结果传输、本地结果清单或扫描报告未通过完整性校验 |
 
 ## 受信本机 Setup 检查（schema 1.0）

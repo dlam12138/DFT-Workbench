@@ -242,7 +242,7 @@ default = 0
 type = "integer"
 description = "Maximum whole rows requested for a page; the response budget may shorten it."
 minimum = 1
-maximum = 256
+  maximum = 1024
 default = 64
 
 [tools."vasp.read_doscar".parameters.expected_id]

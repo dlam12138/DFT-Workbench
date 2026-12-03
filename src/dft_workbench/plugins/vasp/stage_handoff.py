@@ -15,10 +15,10 @@ from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope, Status
 from ...core.security import safe_relative_path
+from .convergence_evidence import evaluate_handoff_convergence
 from .electronic import _BOOLEAN_TAGS, ElectronicService, _boolean_value
 from .parser.electronic_common import MAX_NUMBER_BYTES, BoundedLineReader, invalid, iter_outcar_parameter_fields
 from .parser.oszicar import _IONIC_RE
-from .services import _evaluate_handoff_convergence
 
 COMMAND = "vasp.check_stage_handoff"
 ALLOWED_BASENAMES = ("CONTCAR", "POSCAR", "INCAR", "KPOINTS", "OUTCAR", "OSZICAR", "vasprun.xml")
@@ -655,7 +655,7 @@ def check_stage_handoff(context: PluginContext, params: dict[str, Any]) -> Resul
     source_parameters = {
         name: _selected_value(source_calc, name)[0] for name in ALL_PARAMETERS if name != "KPOINTS"
     }
-    convergence = _evaluate_handoff_convergence(
+    convergence = evaluate_handoff_convergence(
         source_parameters,
         source_calc.outcar,
         source_calc.vasprun,

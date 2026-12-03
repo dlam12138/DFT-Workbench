@@ -54,7 +54,7 @@ flowchart LR
 | `core/plugin_manager.py` | 发现内置插件、校验 Manifest、依赖排序、加载/失败隔离 |
 | `core/config.py` | 配置读取、校验、原子保存、路径基准 |
 | `core/workspace.py` | Workspace 注册表和只读路径解析 |
-| `workspace_layout.py` | 受信本机三分区用户工作区的初始化、路径摘要与已发布结果收集 |
+| `workspace_layout/` | `configuration.py` 管理布局和注册，`collection.py` 核对与组织归档，`paths.py` 检查路径，`publication.py` 管理 Windows 句柄与无覆盖发布 |
 | `setup_admin.py` | 受信本机冷启动组件诊断与 Sumo 设置引导服务 |
 | `core/security.py` | 路径边界、symlink/junction、大小和输出保护 |
 | `core/tool_schema.py` | 工具参数 Schema 校验和 JSON Schema 生成 |
@@ -64,12 +64,13 @@ flowchart LR
 | `interfaces/mcp_server.py` | 官方 MCP SDK stdio 适配层 |
 | `interfaces/python_api.py` | `Workbench` Python API |
 | `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，以及有界 DOSCAR/EIGENVAL/PROCAR 原生读取和电子上下文 |
+| `plugins/vasp/*_evidence.py` | 版本与参数来源、能量定义与末步对齐、收敛与交接证据各自维护 |
 | `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
 | `plugins/convergence` | 可选分析插件，基于 VASP 公共比较结果整理多目录采样及能量阈值判定 |
-| `plugins/data_export` | P0 序列及电子分析结果导出：CSV/JSON + Manifest + 回读核验 |
-| `plugins/sumo` | 可选 Integration Plugin：固定 Worker 驱动 Sumo 绘图与校验 |
-| `plugins/knowledge` | 可选知识插件：目录/修订/规范化文本、SQLite/FTS5、search/read、本地维护 |
+| `plugins/data_export` | `services.py` 编排，`dataset_format.py` 处理 CSV/JSON，`manifest.py` 核验已发布清单，`output_paths.py` 和 `publication.py` 管理目标与发布 |
+| `plugins/sumo` | 隔离 worker 由 `operations_worker.py` 调度固定操作，`worker_*.py` 分管各类操作、输入校验、绘图与产物回读 |
+| `plugins/knowledge` | 目录、不可变修订和 FTS5 检索，`benchmark.py` 编排评测，`benchmark_state.py` 固定评测输入和运行前后状态 |
 | `plugins/compute_jobs` | 可选作业插件：服务器别名、离线 Slurm 脚本和本地作业状态 |
 | `compute_admin/` | 本机服务器配置、作业账本、授权核对与固定 Slurm over SSH 操作 |
 | `interfaces/compute_settings.py` | 本机服务器设置窗口，复用站点配置模型及只读预检 |

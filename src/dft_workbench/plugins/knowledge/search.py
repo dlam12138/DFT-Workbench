@@ -25,7 +25,7 @@ MAX_QUERY_TERMS = 64
 MAX_CANDIDATES = 400
 DEFAULT_LIMIT = 5
 MAX_PER_DOCUMENT = 2
-SEARCH_CURSOR_VERSION = 2
+SEARCH_CURSOR_VERSION = 3
 SEARCH_RESPONSE_BYTES = 32 * 1024
 READ_RESPONSE_BYTES = 64 * 1024
 MAX_PAGE_CHARS = 16000
@@ -206,8 +206,13 @@ class SearchService:
         if topic is not None and topic not in TOPICS:
             raise WorkbenchError(ErrorCode.KNOWLEDGE_QUERY_INVALID, "The topic filter is not supported.")
         source_type = params.get("source_type")
-        if source_type is not None and source_type not in {item for item in self._source_types()}:
+        if source_type is not None and source_type not in SOURCE_TYPES:
             raise WorkbenchError(ErrorCode.KNOWLEDGE_QUERY_INVALID, "The source-type filter is not supported.")
+        source_documents = None if source_type is None else [
+            entry.document_id for entry in self.catalog.documents_for(collection_id)
+            if entry.kind == source_type
+            and entry.ingest == "fetch" and entry.document_id not in denied_documents
+        ]
         target_version = params.get("target_version")
         limit = int(params.get("limit", DEFAULT_LIMIT))
         if not 1 <= limit <= 20:
@@ -222,7 +227,12 @@ class SearchService:
             "target_version": target_version,
             "limit": limit,
         }
-        query_hash = sha256_text(json.dumps({"q": normalized, "f": filters}, sort_keys=True))[:16]
+        query_hash = sha256_text(json.dumps({
+            "q": normalized,
+            "f": filters,
+            "catalog": self.catalog.fingerprint,
+            "denied": sorted(denied_documents),
+        }, sort_keys=True))[:16]
         if cursor_value:
             cursor = _decode_cursor(cursor_value)
             cursor_version = cursor.get("v")
@@ -257,7 +267,7 @@ class SearchService:
                 cjk_terms,
                 parameters,
                 collection_id=collection_id,
-                source_type=source_type,
+                source_documents=source_documents,
             )
             warnings: list[str] = []
             match_mode = "all_terms"
@@ -276,7 +286,7 @@ class SearchService:
                     cjk_terms,
                     parameters,
                     collection_id=collection_id,
-                    source_type=source_type,
+                    source_documents=source_documents,
                     mode="or",
                 )
                 if relaxed:
@@ -298,7 +308,7 @@ class SearchService:
                         extra_cjk,
                         parameters,
                         collection_id=collection_id,
-                        source_type=source_type,
+                        source_documents=source_documents,
                         mode="or",
                     )
                     known = {row["chunk_id"] for row in primary}
@@ -349,14 +359,14 @@ class SearchService:
         unknown_versions = 0
         for row in page:
             hit = self._hit(row, query, ascii_terms + cjk_terms, target_version)
-            if hit["applies_to"]["status"] == "unknown" and target_version:
-                unknown_versions += 1
             encoded = len(json.dumps(hit, ensure_ascii=False).encode("utf-8"))
             if used + encoded > budget:
                 truncated = True
                 break
             used += encoded
             hits.append(hit)
+            if hit["effective_version_status"] == "unknown":
+                unknown_versions += 1
         if truncated and hits:
             next_cursor = _encode_cursor(
                 {"v": SEARCH_CURSOR_VERSION, "g": index.generation_id, "q": query_hash, "o": offset + len(hits)}
@@ -397,9 +407,6 @@ class SearchService:
             data=response,
             warnings=warnings,
         )
-
-    def _source_types(self) -> list[str]:
-        return list(SOURCE_TYPES)
 
     def _revision_metadata(self, row: sqlite3.Row | _RowView) -> _RowView:
         """Recover the immutable citation independently of mutable catalog fields.
@@ -471,7 +478,7 @@ class SearchService:
         parameters: list[str],
         *,
         collection_id: str | None,
-        source_type: str | None,
+        source_documents: list[str] | None,
         mode: str = "and",
     ) -> list[sqlite3.Row]:
         expression = match_expression(ascii_terms, cjk_terms, mode=mode)
@@ -492,9 +499,9 @@ class SearchService:
         if collection_id:
             clauses.append("c.collection_id = ?")
             values.append(collection_id)
-        if source_type:
-            clauses.append("r.source_type = ?")
-            values.append(source_type)
+        if source_documents is not None:
+            clauses.append("c.document_id IN (SELECT value FROM json_each(?))")
+            values.append(json.dumps(source_documents))
         values.append(MAX_CANDIDATES)
         sql = f"""
             SELECT c.chunk_id, c.revision_id, c.document_id, c.collection_id, c.ordinal, c.heading,
@@ -587,6 +594,13 @@ class SearchService:
     def _hit(self, row: sqlite3.Row, query: str, terms: list[str], target_version: str | None) -> dict[str, Any]:
         revision = self._revision_metadata(row)
         applies = applicability(revision, target_version)
+        catalog_applies = applicability(row, target_version)
+        effective_version_status = None
+        if target_version:
+            statuses = {applies["status"], catalog_applies["status"]}
+            effective_version_status = next(
+                status for status in ("incompatible", "unknown", "declared", "verified") if status in statuses
+            )
         try:
             topics = json.loads(row["topics"] or "[]")
         except (ValueError, TypeError):
@@ -595,6 +609,8 @@ class SearchService:
         warnings: list[str] = []
         if applies["status"] == "unknown":
             warnings.append("This source does not state a VASP version; applicability is unknown.")
+        if target_version and catalog_applies["status"] == "unknown":
+            warnings.append("The current catalog leaves applicability to the requested VASP version unknown.")
         if row["access"] != "public":
             warnings.append("Local private material; do not redistribute the text.")
         if extraction.get("method") in {"ocr", "native+ocr", "mixed"}:
@@ -622,11 +638,12 @@ class SearchService:
                 "local_path": revision["local_path"],
             },
             "applies_to": applies,
+            "effective_version_status": effective_version_status,
             "catalog_metadata": {
                 "source_id": row["source_id"],
                 "source_type": row["source_type"],
                 "reviewed_at": row["reviewed_at"],
-                "applies_to": applicability(row, target_version),
+                "applies_to": catalog_applies,
             },
             "topics": topics,
             "fetched_at": revision["fetched_at"],

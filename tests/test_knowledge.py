@@ -502,7 +502,7 @@ def test_search_returns_two_distinct_chunks_per_document_and_paginates_consisten
             options={},
         )
         matched = service._run_match(
-            connection, ["sharedanchor"], [], [], collection_id=None, source_type=None
+            connection, ["sharedanchor"], [], [], collection_id=None, source_documents=None
         )
     finally:
         connection.close()
@@ -736,7 +736,7 @@ def test_truncated_response_cursor_contains_search_version(
     monkeypatch.setattr(search_module, "SEARCH_RESPONSE_BYTES", 50)
 
     def small_hit(self, row, query, terms, target_version):
-        return {"applies_to": {"status": "unknown"}}
+        return {"effective_version_status": None}
 
     monkeypatch.setattr(SearchService, "_hit", small_hit)
     data = _data(workbench.call("knowledge.search", query="smearing method", limit=20))
@@ -2393,6 +2393,46 @@ def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(know
     assert revision["version_evidence"] == "Reviewed against VASP 6.5.0."
     assert json.loads(revision["topics"]) == ["troubleshooting"]
     assert revision["reviewed_at"] == "2026-11-12"
+
+
+def test_live_catalog_classification_and_unknown_applicability_preserve_old_citation(knowledge_env: KnowledgeEnv) -> None:
+    path = knowledge_env.write_doc("review.md", "# Fixture\n\nAUDITKEYWORD in a source passage.\n")
+    other = knowledge_env.write_doc("another.md", "# Fixture\n\nAUDITKEYWORD in another passage.\n")
+    other_document = _document("doc-other", "Control", other)
+    knowledge_env.configure(
+        _document("doc-review", "Reviewed note", path, version_status="verified", versions=("6.5.0",)) + other_document
+    )
+    workbench = Workbench.from_config(home=knowledge_env.home)
+    assert workbench.call("knowledge.fetch").status.value == "ok"
+    query = "AUDITKEYWORD"
+    original = _data(workbench.call("knowledge.search", query=query, source_type="official_manual"))
+    hit = next(item for item in original["hits"] if item["document_id"] == "doc-review")
+    cursor = _data(workbench.call("knowledge.search", query=query, limit=1))["next_cursor"]
+    assert cursor
+    read_args = {"chunk_id": hit["chunk_id"], "collection_id": hit["collection_id"]}
+    read_before = _data(workbench.call("knowledge.read", **read_args))
+
+    changed_document = _document("doc-review", "Reclassified note", path, extra='kind = "verified_case"')
+    knowledge_env.configure(changed_document + other_document)
+    result = workbench.call("knowledge.search", query=query, source_type="verified_case", target_version="6.5.0")
+    assert result.status.value == "partial"
+    assert result.warnings
+    (updated,) = result.data["hits"]
+    assert updated["chunk_id"] == hit["chunk_id"]
+    assert updated["source_type"] == "official_manual"
+    assert updated["catalog_metadata"]["source_type"] == "verified_case"
+    assert updated["applies_to"]["status"] == "verified"
+    assert updated["catalog_metadata"]["applies_to"]["status"] == updated["effective_version_status"] == "unknown"
+    old_filter = _data(workbench.call("knowledge.search", query=query, source_type="official_manual"))
+    assert {item["document_id"] for item in old_filter["hits"]} == {"doc-other"}
+    assert workbench.call("knowledge.search", query=query, limit=1, cursor=cursor).errors[0].code == "KNOWLEDGE_QUERY_INVALID"
+    assert _data(workbench.call("knowledge.read", **read_args))["citation"] == read_before["citation"]
+
+    knowledge_env.configure(changed_document + 'withdrawn = true\nwithdrawn_reason = "pending review"\n' + other_document)
+    assert _data(workbench.call("knowledge.search", query=query, source_type="verified_case"))["hits"] == []
+    denied = workbench.call("knowledge.read", **read_args)
+    assert denied.errors[0].code == "KNOWLEDGE_REVISION_UNAVAILABLE"
+    assert denied.errors[0].details["status"] == "tombstoned"
 
 
 def test_catalog_withdrawal_denies_live_search_and_historical_read(knowledge_env: KnowledgeEnv) -> None:

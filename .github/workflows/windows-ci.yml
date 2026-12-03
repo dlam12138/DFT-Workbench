@@ -133,3 +133,14 @@ jobs:
             ${{ runner.temp }}/r/inventory.json
             ${{ runner.temp }}/r/smoke-a.json
             ${{ runner.temp }}/r/smoke-b.json
+
+      - name: Upload verified distributions
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-verified-distributions
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/r/manifest.json
+            ${{ runner.temp }}/r/sdist-a/*.tar.gz
+            ${{ runner.temp }}/r/wheel-source/*.whl

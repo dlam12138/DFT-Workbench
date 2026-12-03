@@ -6,6 +6,7 @@ fetched. A model cannot add a URL, a document or a collection at query time.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -133,7 +134,8 @@ def _string_list(value: object, name: str) -> tuple[str, ...]:
 
 def load_catalog(path: Path) -> Catalog:
     try:
-        payload = tomllib.loads(path.read_text(encoding="utf-8"))
+        snapshot = path.read_bytes()
+        payload = tomllib.loads(snapshot.decode("utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         raise WorkbenchError(ErrorCode.KNOWLEDGE_CATALOG_INVALID, "The knowledge catalog is unreadable.") from None
     if payload.get("schema_version") != "1.0":
@@ -250,17 +252,8 @@ def load_catalog(path: Path) -> Catalog:
         )
     if not catalog.documents:
         raise _fail("at least one document is required")
-    catalog.fingerprint = _fingerprint(path)
+    catalog.fingerprint = hashlib.sha256(snapshot).hexdigest()
     return catalog
-
-
-def _fingerprint(path: Path) -> str:
-    import hashlib
-
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
 
 
 def load_vocabulary_file(path: Path) -> Vocabulary:

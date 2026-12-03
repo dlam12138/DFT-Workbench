@@ -11,7 +11,7 @@ from typing import Any
 
 from .parser.outcar import is_safe_version_token
 
-POLICY_VERSION = "vasp-comparison-r1.7"
+POLICY_VERSION = "vasp-comparison-r1.8"
 SCAN_PURPOSES = ("encut_convergence", "lattice_scan", "kmesh_convergence")
 PURPOSES = ("settings_audit", *SCAN_PURPOSES, "energy_ranking")
 ENERGY_QUANTITIES = (
@@ -580,6 +580,11 @@ def evaluate_comparison(
             add_check("version.branch", "supported", (all_indices[index],), version=version, source="OUTCAR")
         else:
             add_unknown("version.branch", (all_indices[index],), f"version_{state}")
+        if state == "conflicting":
+            add_conflict(
+                "version.source_conflict", (all_indices[index],),
+                "VASP version observations disagree within one calculation directory.",
+            )
     for left, right in pairs:
         left_version = version_states[left][1]
         right_version = version_states[right][1]

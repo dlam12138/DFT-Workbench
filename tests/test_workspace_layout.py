@@ -18,7 +18,6 @@ from test_compute_jobs import (
 )
 from test_electronic_structure import _write_calculation
 
-import dft_workbench.workspace_layout as workspace_layout_module
 from dft_workbench import Workbench
 from dft_workbench.compute_admin.ledger import LEDGER_FILENAME
 from dft_workbench.compute_admin.paths import COMPUTE_DIR, PLANS_DIR, RESULTS_DIR
@@ -33,6 +32,8 @@ from dft_workbench.workspace_layout import (
     get_user_workspace_paths,
     init_user_workspace,
 )
+from dft_workbench.workspace_layout import collection as workspace_collection
+from dft_workbench.workspace_layout import publication as workspace_publication
 
 WORKSPACE_ID = "research"
 
@@ -421,7 +422,7 @@ def test_collect_rejects_parent_replaced_by_junction_before_publication(
     target = Path(paths["deliverables_path"]) / "junction-race"
     outside = tmp_path / "outside"
     outside.mkdir()
-    original_ensure = workspace_layout_module._ensure_directory
+    original_ensure = workspace_collection._ensure_directory
     replaced = False
 
     def replace_parent(path: Path, *, allowed_root: Path | None = None) -> None:
@@ -439,7 +440,7 @@ def test_collect_rejects_parent_replaced_by_junction_before_publication(
                 pytest.skip("junction creation is unavailable on this host")
             replaced = True
 
-    monkeypatch.setattr(workspace_layout_module, "_ensure_directory", replace_parent)
+    monkeypatch.setattr(workspace_collection, "_ensure_directory", replace_parent)
 
     with pytest.raises(WorkbenchError) as caught:
         collect_sumo_deliverable(
@@ -467,9 +468,9 @@ def test_hard_link_publication_keeps_parent_pinned_until_link(
     temporary = output_root / "temporary.bin"
     temporary.write_bytes(b"publication payload")
     with temporary.open("rb") as handle:
-        temporary_windows_identity = workspace_layout_module._temporary_file_windows_identity(handle.fileno())
+        temporary_windows_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
     destination = target_parent / "published.bin"
-    original_link = workspace_layout_module.os.link
+    original_link = workspace_publication.os.link
     replacement_blocked = False
 
     def attempt_parent_replacement(source: Path, dest: Path) -> None:
@@ -482,8 +483,8 @@ def test_hard_link_publication_keeps_parent_pinned_until_link(
             pytest.fail("A pinned collection directory was renamed during publication.")
         original_link(source, dest)
 
-    monkeypatch.setattr(workspace_layout_module.os, "link", attempt_parent_replacement)
-    workspace_layout_module._link_temp_no_replace(
+    monkeypatch.setattr(workspace_publication.os, "link", attempt_parent_replacement)
+    workspace_publication._link_temp_no_replace(
         temporary,
         destination,
         temporary.stat().st_size,
@@ -506,7 +507,7 @@ def test_pin_directory_chain_blocks_rename_of_every_pinned_directory(tmp_path: P
     target.mkdir(parents=True)
     pinned = (root, root / "one", target)
 
-    with workspace_layout_module._pin_directory_chain(root, target):
+    with workspace_publication._pin_directory_chain(root, target):
         for directory in pinned:
             renamed = directory.with_name(f"{directory.name}-renamed")
             with pytest.raises(OSError):
@@ -535,9 +536,9 @@ def test_temporary_cleanup_preserves_replacement_with_a_different_identity(
         replaced_temp.append(source)
         raise OSError("injected replacement before link")
 
-    monkeypatch.setattr(workspace_layout_module.os, "link", replace_temporary)
+    monkeypatch.setattr(workspace_publication.os, "link", replace_temporary)
     with pytest.raises(WorkbenchError) as caught:
-        workspace_layout_module._publish_bytes_no_replace(destination, b"owned payload\n", allowed_root=output_root)
+        workspace_publication._publish_bytes_no_replace(destination, b"owned payload\n", allowed_root=output_root)
 
     assert caught.value.code == ErrorCode.CONFIG_WRITE_FAILED
     assert len(replaced_temp) == 1
@@ -556,9 +557,9 @@ def test_temporary_cleanup_preserves_path_replacement_after_identity_check(
     displaced_owned_file = tmp_path / "displaced-owned.bin"
     owned_file.write_bytes(owned_bytes)
     with owned_file.open("rb") as handle:
-        expected_identity = workspace_layout_module._temporary_file_windows_identity(handle.fileno())
+        expected_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
 
-    original_mark = workspace_layout_module._mark_file_for_deletion
+    original_mark = workspace_publication._mark_file_for_deletion
     replaced_after_check = False
 
     def replace_path_before_mark(kernel32, handle) -> None:
@@ -568,8 +569,8 @@ def test_temporary_cleanup_preserves_path_replacement_after_identity_check(
         replaced_after_check = True
         original_mark(kernel32, handle)
 
-    monkeypatch.setattr(workspace_layout_module, "_mark_file_for_deletion", replace_path_before_mark)
-    workspace_layout_module._remove_owned_temp_file(owned_file, expected_identity)
+    monkeypatch.setattr(workspace_publication, "_mark_file_for_deletion", replace_path_before_mark)
+    workspace_publication._remove_owned_temp_file(owned_file, expected_identity)
 
     assert replaced_after_check
     assert owned_file.is_file()
@@ -587,9 +588,9 @@ def test_published_file_cleanup_preserves_path_replacement_after_identity_check(
     displaced_published_file = tmp_path / "displaced-published.bin"
     published_file.write_bytes(published_bytes)
     with published_file.open("rb") as handle:
-        expected_identity = workspace_layout_module._temporary_file_windows_identity(handle.fileno())
+        expected_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
 
-    original_mark = workspace_layout_module._mark_file_for_deletion
+    original_mark = workspace_publication._mark_file_for_deletion
     replaced_after_check = False
 
     def replace_path_before_mark(kernel32, handle) -> None:
@@ -599,8 +600,8 @@ def test_published_file_cleanup_preserves_path_replacement_after_identity_check(
         replaced_after_check = True
         original_mark(kernel32, handle)
 
-    monkeypatch.setattr(workspace_layout_module, "_mark_file_for_deletion", replace_path_before_mark)
-    workspace_layout_module._unlink_published_file_if_same(published_file, expected_identity)
+    monkeypatch.setattr(workspace_publication, "_mark_file_for_deletion", replace_path_before_mark)
+    workspace_publication._unlink_published_file_if_same(published_file, expected_identity)
 
     assert replaced_after_check
     assert published_file.is_file()
@@ -619,7 +620,7 @@ def test_collect_rechecks_matching_destination_after_preflight_replacement(
     target.mkdir()
     destination = target / "plot.png"
     destination.write_bytes(b"synthetic plot bytes\n")
-    original_read = workspace_layout_module._read_verified_file
+    original_read = workspace_publication._read_verified_file
     replaced = False
     reads = 0
 
@@ -635,7 +636,7 @@ def test_collect_rechecks_matching_destination_after_preflight_replacement(
             replaced = True
         return result
 
-    monkeypatch.setattr(workspace_layout_module, "_read_verified_file", replace_after_read)
+    monkeypatch.setattr(workspace_publication, "_read_verified_file", replace_after_read)
 
     with pytest.raises(WorkbenchError) as caught:
         collect_sumo_deliverable(
@@ -661,7 +662,7 @@ def test_collect_rejects_foreign_file_created_before_hard_link_publication(
     manifest_relative, _source_run, _ = _prepare_sumo_fixture(config.security.output_root)
     target = Path(paths["deliverables_path"]) / "link-existing-race"
     destination = target / "plot.png"
-    original_link = workspace_layout_module.os.link
+    original_link = workspace_publication.os.link
     raced = False
 
     def create_foreign_destination(source: Path, dest: Path) -> None:
@@ -672,7 +673,7 @@ def test_collect_rejects_foreign_file_created_before_hard_link_publication(
             raise FileExistsError("destination appeared during publication")
         original_link(source, dest)
 
-    monkeypatch.setattr(workspace_layout_module.os, "link", create_foreign_destination)
+    monkeypatch.setattr(workspace_publication.os, "link", create_foreign_destination)
 
     with pytest.raises(WorkbenchError) as caught:
         collect_sumo_deliverable(
@@ -706,7 +707,7 @@ def test_collect_rechecks_existing_manifest_before_reuse(
         runtime=runtime,
     )
     collection_path = target / "collection_manifest.json"
-    original_publish = workspace_layout_module._publish_copy_no_replace
+    original_publish = workspace_collection._publish_copy_no_replace
     replaced = False
 
     def replace_manifest_after_file(path: Path, *args, **kwargs) -> None:
@@ -716,7 +717,7 @@ def test_collect_rechecks_existing_manifest_before_reuse(
             collection_path.write_bytes(b"{}\n")
             replaced = True
 
-    monkeypatch.setattr(workspace_layout_module, "_publish_copy_no_replace", replace_manifest_after_file)
+    monkeypatch.setattr(workspace_collection, "_publish_copy_no_replace", replace_manifest_after_file)
 
     with pytest.raises(WorkbenchError) as caught:
         collect_sumo_deliverable(
@@ -741,7 +742,7 @@ def test_collect_stops_copy_when_source_grows_past_verified_size(
     manifest_relative, source_run, _ = _prepare_sumo_fixture(config.security.output_root)
     source = source_run / "plot.png"
     target = Path(paths["deliverables_path"]) / "growing-source"
-    original_collection_source = workspace_layout_module._collection_source
+    original_collection_source = workspace_collection._collection_source
     original_named_temporary_file = tempfile.NamedTemporaryFile
     write_sizes: list[int] = []
     grown = False
@@ -776,8 +777,8 @@ def test_collect_stops_copy_when_source_grows_past_verified_size(
     def track_temporary_file(*args, **kwargs):
         return TrackedFile(original_named_temporary_file(*args, **kwargs))
 
-    monkeypatch.setattr(workspace_layout_module, "_collection_source", grow_after_preflight)
-    monkeypatch.setattr(workspace_layout_module.tempfile, "NamedTemporaryFile", track_temporary_file)
+    monkeypatch.setattr(workspace_collection, "_collection_source", grow_after_preflight)
+    monkeypatch.setattr(workspace_publication.tempfile, "NamedTemporaryFile", track_temporary_file)
 
     with pytest.raises(WorkbenchError) as caught:
         collect_sumo_deliverable(

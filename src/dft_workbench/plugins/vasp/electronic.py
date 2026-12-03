@@ -17,6 +17,7 @@ from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ConvergenceStatus, ResultEnvelope
 from ...core.security import safe_relative_path
 from .comparison_policy import SUPPORTED_VASP_VERSIONS
+from .convergence_evidence import allow_companion_convergence, convergence_from_flags
 from .parser.doscar import _printed_resolution, read_doscar_page, scan_doscar
 from .parser.eigenval import read_eigenval_page, scan_eigenval
 from .parser.electronic_common import (
@@ -37,15 +38,13 @@ from .parser.electronic_common import (
     verify_cached_file,
 )
 from .parser.inputs import parse_incar_text, parse_kpoints_text, parse_structure_text
-from .parser.outcar import _NUMBER_ELECTRON_RE, _version_markers, is_safe_version_token
+from .parser.outcar import _NUMBER_ELECTRON_RE, OutcarConvergence, _version_markers, is_safe_version_token
 from .parser.procar import read_procar_page, scan_procar
 
 LAYOUT_VERSION = "vasp-electronic-native-v1"
 PAGE_BYTES = 192 * 1024
 _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?", re.ASCII)
 _OUTCAR_FERMI = re.compile(r"E-fermi\s*:\s*(\S+)", re.IGNORECASE)
-_OUTCAR_ELECTRONIC_SUCCESS = re.compile(r"\bEDIFF\s+is\s+reached\b", re.IGNORECASE)
-_OUTCAR_ELECTRONIC_FAILURE = re.compile(r"\baborting\s+loop\s+because\s+NELM\s+was\s+reached\b", re.IGNORECASE)
 _OUTCAR_PARAMETER_NAMES = frozenset((
     "ISPIN", "LORBIT", "ICHARG", "ISMEAR", "NSW", "IBRION", "LSORBIT", "LNONCOLLINEAR", "LHFCALC",
     "GGA", "METAGGA", "LDAU", "LDAUTYPE", "NUPDOWN",
@@ -405,9 +404,7 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
     parameter_conflicts: set[str] = set()
     unsupported_flags: set[str] = set()
     invalid_flags: set[str] = set()
-    electronic_converged: bool | None = None
-    reached_accuracy = False
-    timing = False
+    convergence = OutcarConvergence()
     magnetization: float | None = None
     electron_count_magnetization: float | None = None
     nions: int | None = None
@@ -422,25 +419,14 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
             versions.update(line_versions)
             marker_count += line_markers
             unrecognized += line_unrecognized
+            if line_markers:
+                convergence = OutcarConvergence()
+            convergence.observe(text)
             fermi_match = _OUTCAR_FERMI.search(text)
             if fermi_match:
                 fermi_token = fermi_match.group(1)
                 fermi.append(finite_number(fermi_token))
                 fermi_resolution_eV = _printed_resolution(fermi_token)
-            events = [
-                (match.start(), True)
-                for match in _OUTCAR_ELECTRONIC_SUCCESS.finditer(text)
-            ]
-            events.extend(
-                (match.start(), False)
-                for match in _OUTCAR_ELECTRONIC_FAILURE.finditer(text)
-            )
-            for _, state in sorted(events):
-                electronic_converged = state
-            if "reached required accuracy" in text.lower():
-                reached_accuracy = True
-            if "general timing and accounting informations" in text.lower():
-                timing = True
             nmatch = re.search(r"\bNIONS\s*=\s*(\d+)", text, re.IGNORECASE)
             if nmatch:
                 nions = positive_integer(nmatch.group(1), MAX_IONS)
@@ -483,9 +469,10 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
         "parameter_conflicts": sorted(parameter_conflicts),
         "unsupported_flags": sorted(unsupported_flags),
         "invalid_flags": sorted(invalid_flags),
-        "electronic_converged": electronic_converged,
-        "ionic_reached_accuracy": reached_accuracy,
-        "completed": timing,
+        "electronic_converged": convergence.electronic,
+        "ionic_reached_accuracy": convergence.ionic_accuracy,
+        "completed": convergence.timing,
+        "unfinished_iteration": convergence.unfinished_iteration,
         "magnetization_muB": magnetization if magnetization is not None else electron_count_magnetization,
         "nions": nions,
     }, source, stat
@@ -863,8 +850,8 @@ class ElectronicService:
         return index, rows, dataset_id
 
     @staticmethod
-    def _validate_page(offset: int, limit: int, expected_id: str | None) -> None:
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 256:
+    def _validate_page(offset: int, limit: int, expected_id: str | None, *, max_limit: int = 256) -> None:
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= max_limit:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Electronic page bounds are invalid.")
         if expected_id is not None and re.fullmatch(r"[0-9a-f]{64}", expected_id) is None:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "expected_id must be a 64-character lowercase SHA-256.")
@@ -929,7 +916,7 @@ class ElectronicService:
         if view == "site" and (type(site_index) is not int or site_index < 1):
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "site_index must be a positive one-based integer.")
         offset, limit, expected_id = params.get("offset", 0), params.get("limit", 64), params.get("expected_id")
-        self._validate_page(offset, limit, expected_id)
+        self._validate_page(offset, limit, expected_id, max_limit=1024)
         workspace_id = params["workspace_id"]
         base, relative = self._base(workspace_id, params.get("calculation_path", "."))
         request_ispin, ispin, lorbit, evidence_sources, execution_ispin_sources = self._reader_evidence(
@@ -1239,23 +1226,22 @@ class ElectronicService:
         actual_parameters = {**outcar.get("parameters", {}), **xml.get("parameters", {})}
         effective = {**incar, **actual_parameters}
         nions = outcar.get("nions") or (structure.get("atom_count") if structure else None)
-        outcar_electronic = outcar.get("electronic_converged")
-        xml_electronic = xml.get("converged_electronic")
-        electronic_conflict = (
-            type(outcar_electronic) is bool
-            and type(xml_electronic) is bool
-            and outcar_electronic != xml_electronic
+        timing = outcar.get("completed") is True
+        allow_fallback = allow_companion_convergence(outcar, timing)
+        electronic, electronic_conflict = convergence_from_flags(
+            outcar.get("electronic_converged"), xml.get("converged_electronic"), allow_xml_fallback=allow_fallback,
         )
-        electronic = _convergence_flag(outcar_electronic, xml_electronic)
-        nsw = effective.get("NSW")
-        ibrion = effective.get("IBRION")
-        if nsw == 0 or ibrion == -1:
+        conflicts = ["electronic"] if electronic_conflict else []
+        if effective.get("NSW") == 0 or effective.get("IBRION") == -1:
             ionic = ConvergenceStatus.NOT_APPLICABLE
-        elif outcar.get("ionic_reached_accuracy"):
-            ionic = ConvergenceStatus.CONVERGED
         else:
-            ionic = _convergence_flag(None, xml.get("converged_ionic"))
-        completed = ConvergenceStatus.CONVERGED if outcar.get("completed") else ConvergenceStatus.UNKNOWN
+            ionic, ionic_conflict = convergence_from_flags(
+                True if outcar.get("ionic_reached_accuracy") else None, xml.get("converged_ionic"),
+                allow_xml_fallback=allow_fallback,
+            )
+            if ionic_conflict:
+                conflicts.append("ionic")
+        completed = ConvergenceStatus.CONVERGED if timing else ConvergenceStatus.UNKNOWN
         fermi_observations = []
         if outcar.get("fermi_energy_eV") is not None:
             fermi_observations.append({
@@ -1297,7 +1283,7 @@ class ElectronicService:
                 "electronic": electronic.value,
                 "ionic": ionic.value,
                 "completed": completed.value,
-                "evidence_conflicts": ["electronic"] if electronic_conflict else [],
+                "evidence_conflicts": conflicts,
             },
             "execution_parameter_conflicts": sorted(execution_parameter_conflicts),
             "total_magnetization_muB_per_cell": outcar.get("magnetization_muB"),
@@ -1349,19 +1335,6 @@ def _unsupported_electronic_flags(*parameter_sets: dict[str, Any]) -> bool:
         if ispin is not None and (type(ispin) is not int or ispin not in {1, 2}):
             return True
     return False
-
-
-def _convergence_flag(outcar: Any, xml: Any) -> ConvergenceStatus:
-    if type(outcar) is bool and type(xml) is bool:
-        if outcar != xml:
-            return ConvergenceStatus.UNKNOWN
-        return ConvergenceStatus.CONVERGED if outcar else ConvergenceStatus.NOT_CONVERGED
-    if type(outcar) is bool:
-        return ConvergenceStatus.CONVERGED if outcar else ConvergenceStatus.NOT_CONVERGED
-    if type(xml) is bool:
-        return ConvergenceStatus.CONVERGED if xml else ConvergenceStatus.NOT_CONVERGED
-    return ConvergenceStatus.UNKNOWN
-
 
 def _preflight_poscar(text: str) -> None:
     lines = text.splitlines()

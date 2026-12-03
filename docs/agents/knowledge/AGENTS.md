@@ -8,12 +8,15 @@
 
 SQLite/FTS5 是可重建索引，不是唯一内容副本。API、源目录 schema、规范化文件、active 指针与 DB 各有版本，不能用单个 schema_version 代替全部。维护命令虽经 Runtime 注册，但没有模型 tool 声明；Python 本地管理也不等于 MCP 授权。
 
+`benchmark.py` 编排本地评测并复用 `bench.py` 的指标，`benchmark_state.py` 检查评测状态与报告边界。
+
 ## 独有开发要求与历史风险
 
 - 改 parser/chunker/tokenizer/PDF/OCR 限额或模型身份，核对完整 pipeline fingerprint 和最终正文身份；同 bytes/options 的失败后成功也须保留旧修订。force 不允许覆盖已发布规范化文件。
 - 当前选择的 A→B→A、首次 fetched_at、observed_at、legacy 活动索引基线和失败 orphan 分别处理；不能按目录扫描或最新首次抓取时间“修复” current state。
 - 撤回先持久 deny 后重建，恢复在 deny 中发布候选后解除；发布、状态写入或解除失败均保持禁读。实时 catalog+tombstone 覆盖旧 generation 和历史 fallback，不能只过滤当前 FTS 命中。
 - 历史 citation/来源/适用性来自 immutable manifest，catalog_metadata 单列当前管理信息；双侧版本过滤任一明确冲突即排除。不要让 UI 标题更新漂移引用身份。
+- 当前来源分类直接参与检索候选过滤。分页游标绑定索引代次、查询、当前目录字节摘要和撤回集合。版本指定后以当前目录与引用修订中较弱的适用性作为搜索状态。
 - writer_lock 仅同一持锁线程可重入；第二线程/进程应 busy，不能因年龄自动抢锁。unlock 要有原因/年龄及确认无活跃维护，不自动执行。
 - active.json 只在代次完成完整性/FTS/计数验证后原子切换；发布前 checkpoint/rollback journal。失败不能改旧 active，不能改打开的已发布 DB。
 - OCR 准入核验实际 engine/runtime/config/model hash，两层校验和硬页/像素/字符/时间边界必须一致；原生页保留与混合页 OCR 可信度不同。模型查询不启动抓取/OCR。

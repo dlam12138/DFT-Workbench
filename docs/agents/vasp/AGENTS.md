@@ -4,7 +4,7 @@
 
 ## 职责、入口与依赖
 
-`plugin.py` 注册旧 P0 命令和四个电子结构读取命令（另含 `plugin_info`），`tools.toml` 是参数唯一声明；`services.py` 负责 P0 逐文件守卫、组合证据、序列与比较。`electronic.py` 编排受限上下文和分页；`parser/{doscar,eigenval,procar,electronic_common}.py` 各自负责原生格式及有界读取，`parser/inputs.py`、`outcar.py`、`oszicar.py`、`vasprun.py` 处理对应既有格式。结构/输入/XML 的既有可选 pymatgen 解码不作为 raw electronic reader 后备。
+`plugin.py` 注册 P0 命令和四个电子结构读取命令（另含 `plugin_info`），`tools.toml` 声明参数。`services.py` 负责 P0 逐文件守卫、序列与比较。版本、参数和势文件元数据由 `inspection_evidence.py` 组合，能量对齐由 `energy_evidence.py` 计算，收敛和交接复用 `convergence_evidence.py`。`electronic.py` 编排受限上下文和分页。`parser/` 按源文件处理原生格式与有界读取。结构、输入和 XML 继续使用各自声明的解析器。
 
 本插件不依赖其他插件内部模块。下游 `data_export` 调用 `vasp.extract_series`，接口/知识卡/科学技能依赖输出含义；修改列名、来源、能量定义或状态时一并检查它们。
 
@@ -16,6 +16,7 @@
 - Core 临时存储仅用于一次顶层 Runtime 调用；VASP owner 可存有界稀疏索引/摘要，不得跨请求保存游标、整份数值数组或计算结果。
 - TOTEN、without entropy、sigma→0 与 pymatgen final_energy 是不同定义。force RMS 是原子向量范数的 RMS，不能变成逐分量 RMS。
 - 保留电子、离子、完成三个证据轴；P0 的 `NSW=0` 或 `IBRION=-1` 静态语义与 Sumo worker 的局部判定分别测试，不能随意相互复制。
+- 比较要求绑定 OUTCAR 的精确版本。解析成功的 XML 版本观察也绑定来源哈希，任一目录内的已知版本冲突阻断比较。OUTCAR 终态证据限最新运行及末步，警告使用固定文案。
 - OUTCAR 的 `stress and forces are not correct` 导致相关力/应力不可用；保持 null，不用最后一块数值或零填充。没有 OUTCAR 时按已实现的 XML fallback 报告来源和局限。
 - 比较要保留 composition、atom_count、Hamiltonian/阈值、KPOINTS mesh/shift、体积、ISIF/IBRION/ICHARG 与收敛差异；band 路径不同不能直接视为总能量趋势。
 - 实际版本/材料接受只认 P0_STATUS；新增 synthetic fixture 不自动扩大 VASP 兼容矩阵。

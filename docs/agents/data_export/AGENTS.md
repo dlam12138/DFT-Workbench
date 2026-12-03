@@ -6,6 +6,8 @@
 
 `plugin.toml` 显式依赖 `vasp`。`plugin.py` 注册 export/validate；`services.py` 对 P0 序列通过 `PluginContext.call("vasp.extract_series", ...)` 取值。`export_electronic` 只在该命令按需调用 `electronic_structure.*`，不得把分析插件加为 data_export 的硬依赖，也不能新增另一个 VASP parser 或分析算法。
 
+`dataset_format.py` 按列定义写入和回读数据，`manifest.py` 处理版本识别与已发布对的独立回读，`output_paths.py` 守卫目标，`publication.py` 管理暂存、发布和恢复记录。
+
 `data_export.export` 支持 `ionic_energy`、`scf_energy`、`force_summary`；`data_export.export_electronic` 支持 dos、pdos、bands 和 d-band-center summary。两者均为 csv/json。调用者的 output_path 与 manifest_path 都相对 output_root；不增加自由绝对路径或模型覆盖开关。
 
 ## 独有约束与风险
@@ -14,6 +16,7 @@
 - 列的名称、单位、物理定义、source_type 与实际 rows 同步维护。力范数列是 computed，SCF 迭代和离子步不能混为一列。
 - 导出成功前逐行逐列数值回读；发布实现的 rel/abs 容差为 `1e-12`。比较不得用宽松 `zip`、bool/int 互换、隐式转型或把非法值替换成 null/0。
 - `validate` 检查 manifest 结构与文件大小/hash，不重新计算科学内容。manifest 的 partial/warnings 与 verified 独立；不能抹去上游警告。
+- 两种导出在暂存前复用计算目录只读守卫。V1 回读先检查每个目标的大小，用有界读取计算摘要，超限记录 `file_too_large`。
 - 电子 V2 kind 使用 `electronic.py` 的固定列与严格 analysis 元数据。维持来源角色白名单、selection/group/segment 与期望行键覆盖；只验证能够由已发布数据独立重建的语义关系，不声称重算原始科学结果。
 - 电子数据最多 50,000 行；单个数据文件 ≤min(16 MiB, `security.max_file_size_bytes`)，manifest ≤min(192 KiB, 同一文件上限)。在接收和扩展页、缓冲、序列化数据前累计预算；独立 validate 对相邻文件先 stat/限额再读取与散列。
 - `data_export.export_electronic` 必须拒绝 dataset 不相关的选择字段。分析插件不可用时，在创建 staging 前返回 `PLUGIN_DEPENDENCY_MISSING`，已有 P0 导出不受影响。

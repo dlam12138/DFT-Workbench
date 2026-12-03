@@ -105,7 +105,7 @@ dftw --json compute sync RUN_ID
 dftw --json call compute_jobs.status --params '{"run_id":"RUN_ID"}'
 ```
 
-Agent 在宿主允许执行受信本机命令时，可用相同的 `submit`、`sync` 和 `watch` 入口管理已批准的作业。批准绑定当前计划、脚本与站点配置。`status` 读取最近保存的本地观测。`sync` 按提交回执中的集群查询，回执省略集群时查询登录节点所在集群。回执丢失或提交进程中断时先运行 `sync` 对账，结果仍待核实时可用本地作业号对应的 `dftw-<run_id>` 作业名在集群侧核对。[Slurm 队列查询](https://slurm.schedmd.com/squeue.html) · [Slurm 记账查询](https://slurm.schedmd.com/sacct.html)
+Agent 在宿主允许执行受信本机命令时，可用相同的 `submit`、`sync` 和 `watch` 入口管理已批准的作业。批准绑定当前计划、脚本与站点配置。`status` 读取最近保存的本地观测。`sync` 按提交回执中的集群查询，回执省略集群时查询登录节点所在集群。回执丢失或提交进程中断时先运行 `sync` 对账。正式回执缺失时可从完整的临时回执恢复，查询过程保持只读，提交次数仍为一次。结果待核实时可用本地作业号对应的 `dftw-<run_id>` 作业名在集群侧核对。[Slurm 队列查询](https://slurm.schedmd.com/squeue.html) · [Slurm 记账查询](https://slurm.schedmd.com/sacct.html)
 
 ### 长时间排队
 
@@ -118,7 +118,7 @@ dftw compute watch RUN_ID --fetch
 dftw compute watch RUN_ID_A RUN_ID_B --fetch
 ```
 
-默认立即开始第一轮，此后每轮结束等候 300 秒，跟踪窗口为 24 小时。用 `--interval-seconds` 调整间隔（至少 60 秒），用 `--timeout-minutes` 调整跟踪窗口（1–10080 分钟）。各作业共享跟踪窗口，在每轮内按参数顺序处理。遇到 `COMPUTE_SSH_FAILED` 的查询按剩余时间最多重试两次，其余作业可在当前轮继续。
+默认立即开始第一轮，此后每轮结束等候 300 秒，跟踪窗口为 24 小时。用 `--interval-seconds` 调整间隔（至少 60 秒），用 `--timeout-minutes` 调整跟踪窗口（1–10080 分钟）。各作业共享跟踪窗口，在每轮内按参数顺序处理。查询遇到 `COMPUTE_SSH_FAILED` 或 `COMPUTE_STATUS_UNAVAILABLE` 时按剩余时间最多重试两次，其余作业可在当前轮继续。
 
 确认某个作业的终态后，`--fetch` 随即为该作业取回。取回遇到 `COMPUTE_SSH_FAILED` 时，可在剩余窗口内独立重试两次。每次重试复核账本终态和批准，校验并复用已发布结果，或在新的暂存目录重新下载。遇到 `COMPUTE_RESULT_INVALID` 等校验错误时记录该作业的失败并继续跟踪其余作业。跟踪窗口限制新查询和重试的发起时间，进行中的 SSH 查询和结果传输沿用各自的站点超时。尚未轮到查询的作业在窗口结束时返回 `timeout`，其 `observation` 为 `null`。
 
@@ -156,7 +156,7 @@ dftw --json call data_export.export_electronic --params '{"workspace_id":"slurm-
 dftw --json call data_export.validate --params '{"manifest_path":"slurm-export/dos.csv.manifest.json"}'
 ```
 
-结果需要归档到用户工作区时，`workspace collect --run-id` 会先对本地已发布的作业结果做只读核验，再复制计划、脚本、结果 manifest 与通过校验的结果文件到 `runs/<task>/<run_id>/`。归档不连接 SSH；manifest/文件用 no-replace 方式发布。
+结果需要归档到用户工作区时，`workspace collect --run-id` 会先对本地已发布的作业结果做只读核验，再复制计划、脚本、结果 manifest 与通过校验的结果文件到 `runs/<task>/<run_id>/`。归档核对冻结计划、已消费批准、终态账本及结果清单。更新当前站点的 SSH 超时等设置后仍可离线核验历史归档。文件与清单采用无覆盖发布。
 
 ```powershell
 dftw workspace init --id catalyst --name "Catalyst project" --inbox-root "D:\DFT\inbox"
@@ -226,4 +226,4 @@ dftw --json compute verify-scan-report gaas-encut --verify-inputs
 
 命令核对报告文件的大小、SHA-256 及 CSV、分析 JSON 和清单之间的对应关系。校验通过时退出 0，并显示保存时的原分析状态。
 
-加 `--verify-inputs` 后，报告通过校验才开始读取本机作业归档。此模式使用当前 home 的作业配置和账本，以及输出根下的批准计划和已发布结果。命令核对成功终态、报告记录的作业与计划身份，以及基础文件的大小和摘要。全部通过后 JSON 返回 `input_archives="verified"`。作业归档不可用或与报告不符时，命令退出 2 并显示失败的作业号。需要重新执行科学分析时，可用原作业号运行 `compute analyze-scan`。[校验字段与错误](DATA_SCHEMA.md#扫描报告schema-10)
+加 `--verify-inputs` 后，报告通过校验才开始读取本机作业归档。此模式使用当前 home 的账本以及输出根下的冻结计划和已发布结果，即使 `compute.toml` 已更改或移除也可校验。命令核对已消费批准、成功终态、报告记录的作业与计划身份，以及基础文件的大小和摘要。全部通过后 JSON 返回 `input_archives="verified"`。作业归档不可用或与报告不符时，命令退出 2 并显示失败的作业号。需要重新执行科学分析时，可用原作业号运行 `compute analyze-scan`。[校验字段与错误](DATA_SCHEMA.md#扫描报告schema-10)

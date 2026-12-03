@@ -54,7 +54,7 @@ $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid()
 .\.venv\Scripts\ruff.exe check --no-cache src tests
 ```
 
-原有 `scripts/dev.ps1` 可执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 在面向任意分支的 pull request 和推送到 `main` 时运行。GitHub 托管的 Windows x64 runner 使用 CPython 3.13.3，执行 Ruff、公开测试、使用 Git for Windows `sh` 的合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项。测试和交付报告随运行保留。
+原有 `scripts/dev.ps1` 可执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 在面向任意分支的 pull request 和推送到 `main` 时运行。GitHub 托管的 Windows x64 runner 使用 CPython 3.13.3，执行 Ruff、公开测试、使用 Git for Windows `sh` 的合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项。测试和交付报告随运行保留。成功的运行同时保存已验证的 wheel 和 sdist，取用流程见 [DELIVERY](DELIVERY.md#公开发行复验)。
 
 ### 可选与真实环境
 
