@@ -1,6 +1,6 @@
 # 当前实现与验证矩阵
 
-更新于 2026-12-03。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
+更新于 2026-12-06。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
 
 ## 当前范围
 
@@ -21,9 +21,9 @@
 
 ### v0.3.1 真实归档验收
 
-新增 24 原子的 IrPS₄ 静态归档，OUTCAR 与 XML 生成器独立确认 VASP `6.4.0`。七个原生文本文件的 Workbench 回放读到 `ISPIN=2`、`LORBIT=11`，电子与完成轴为 `converged`，离子轴为 `not_applicable`。总磁矩按 OUTCAR 打印值为 0 μB/胞。以 DOSCAR 文件能量核对总 DOS、Ir d PDOS 各 602 行，CSV 和 JSON 四份导出逐值吻合且通过独立校验。以 DOSCAR 费米读数为积分上端的 [−8, 0] eV 相对区间，Ir d 带中心为 −3.001036 / −3.001018 eV（上 / 下）。[NOMAD 算例](https://nomad-lab.eu/prod/v1/gui/entry/id/Jf0UpqPkOmsHbrb4EbjgOsyesVfJ)
+24 原子的静态共线双自旋样本（`ISPIN=2`、`LORBIT=11`）已用原始 85,546,877 字节的 `vasprun.xml` 复验。Python、CLI 和实际 MCP 的电子上下文与 P0 收敛检查一致，电子、离子和完成分别为 `converged`、`not_applicable`、`converged`。OUTCAR 与 XML 均报告 `6.4.0`，8 个归档文件的 SHA-256 前后一致。[NOMAD 算例](https://nomad-lab.eu/prod/v1/gui/entry/id/Jf0UpqPkOmsHbrb4EbjgOsyesVfJ)
 
-Python、CLI 和 MCP 的三轴收敛状态一致。完整归档的 85,546,877 字节 XML 触发电子上下文的元素预算限制 `record_limit`。上述分析使用同一归档独立取回的文本子集，八个完整归档文件与七个子集文件的 SHA-256 复验一致。这个样本的验收覆盖原生读取、收敛、分析与导出回读，Sumo 或其他 XML 布局仍需独立验收。
+三入口的总 DOS 和 Ir d PDOS 各 602 行与独立 DOSCAR 读取相符。四份 DOS/PDOS CSV/JSON 均逐值回读并通过独立 CLI 校验，来源绑定完整 XML。按 DOSCAR 费米能的相对区间 [−8, 0] eV 独立积分，Ir d 带中心为 −3.001036 / −3.001018 eV（上 / 下）。OUTCAR 与 XML 的费米读数超出打印容差，默认零点为 `unknown`。该样本的线模能带、Sumo 图形与跨目录比较需要各自的验收证据。
 
 ### v0.3.0 收口验收
 

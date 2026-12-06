@@ -108,6 +108,8 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 `electronic_structure.dos` 的 `kind=pdos` 是对 DOSCAR 位点谱的选择/求和，不保证投影总和等于 TDOS。三个能量参考固定为 `file`、`calculation_fermi`、`scf_fermi`；SCF 零点要求执行来源报告 ICHARG 0/1/2，单有 INCAR 请求不足以证明实际执行方式。所有 ICHARG≥10、INCAR/执行证据冲突均拒绝，缺少执行证据保持 unknown。`bands` 只接受与 EIGENVAL 顺序可核验的 reciprocal line-mode KPOINTS；带隙只描述采样路径，不推断全布里渊区极值。带隙输出占据分类/热尾计数及 ISMEAR/SIGMA 证据，并要求每自旋占据带数、带序和本次费米分割一致；缺失/不一致时不返回可信带边或带隙。电子收敛为 `not_converged/unknown` 或 MD 预测本征值时，带隙与 d 带中心为 unknown；原始只读页仍可读取。d-band center 采用 `piecewise_linear_moments_v1`，缺谱/零权重/负谱不伪造中心。分析和导出的详细字段、容差及状态见 [DATA_SCHEMA](DATA_SCHEMA.md) 与 [ADR 0015](adr/0015-electronic-structure-phase3.md)。
 
+电子上下文和三个原生数值读取器完整扫描已读取的 `vasprun.xml`。已知电子数组行单独计数，读取器继续处理文件末尾的执行证据和语法检查。任一 XML 记录预算耗尽时返回 `CALCULATION_INVALID/record_limit`。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
+
 电子上下文从 OUTCAR 读取末次报告的标量 `total magnetization`，也可使用 `number of electron … magnetization` 行末的标量。共线双自旋 PROCAR 可在两个完整序列之间重复相同维度头。线路径 KPOINTS 接受点数行的注释，端点标签可以紧跟坐标，或使用 `!`、`#` 分隔。
 
 `data_export.export_electronic` 在 data_export 已启用时可发现；它按需调用 `electronic_structure`，因此不把该插件设为 data_export 的硬依赖。禁用或未能加载分析插件时，导出在 staging 前返回 `PLUGIN_DEPENDENCY_MISSING`。四类电子 kind 的列、预算、V2 `analysis` 元数据和独立校验语义见 [DATA_SCHEMA](DATA_SCHEMA.md)。

@@ -19,6 +19,7 @@ Hard boundaries:
 - Never infer convergence from "the job ended".
 - Read the convergence and timing evidence from the latest OUTCAR run. When OUTCAR and XML disagree on an axis, report `unknown` for that axis. Use the fixed OUTCAR warning messages to describe diagnostics.
 - `vasprun.xml` uses pymatgen for P0 reading. See [P0 status](../../../../docs/P0_STATUS.md) in a source checkout for the accepted real-calculation coverage.
+- Native electronic readers stream and hash the full `vasprun.xml` for execution evidence. Recognized electronic array rows count toward a separate limit. [XML array limits](../../../../docs/adr/0015-electronic-structure-phase3.md#电子数组限额)
 - DOSCAR total/site DOS, EIGENVAL states, and PROCAR dimensionless weights are available only for the layouts and limits in [ADR 0015](../../../../docs/adr/0015-electronic-structure-phase3.md). Unsupported SOC, noncollinear, hybrid special, phase, f-channel, and unknown layouts fail with a fixed unsupported-layout reason.
 - These VASP commands return source values and bounded context only. Higher-level DOS/band analysis, band gaps, d-band centers, and electronic export consume these public commands in separate plugins; they do not change this reader contract.
 - Never access or hash POTCAR, WAVECAR, CHG, CHGCAR, or LOCPOT from the native electronic commands. Do not route through `inspect_calculation`, which has a distinct P0 file set and POTCAR metadata path.

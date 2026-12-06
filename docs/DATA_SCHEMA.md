@@ -81,6 +81,8 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 
 电子上下文的 `version_evidence.reported_versions` 记录 OUTCAR run header 与 XML 顶层 `modeling/generator` 中完整的数字版本号。不同版本返回 `conflicting`。出现无法识别的值且没有已知版本冲突时返回 `unresolved`。`outcar_unrecognized_count` 与 `xml_unrecognized_count` 记录无法识别的值的个数。`observed_supported` 表示得到 `6.4.0` 至 `6.4.3` 或 `6.5.0` 之一，真实数据验收范围由 [P0_STATUS](P0_STATUS.md) 记录。
 
+电子上下文的 XML 来源摘要绑定完整 `vasprun.xml` 的字节数和 SHA-256，包含执行证据之外的电子数组。读取器校验这些数组的 XML 语法。DOS、能带和投影的数值记录分别来自 DOSCAR、EIGENVAL 和 PROCAR。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
+
 `total_magnetization_muB_per_cell` 优先使用 OUTCAR 末次显式总磁矩，其次使用末次 `number of electron … magnetization` 的行末标量。缺标量证据时为 null。`kpath` 保留坐标后的端点标签，支持直接标签和 `!`、`#` 分隔形式。共线双自旋 PROCAR 可以在第二个完整序列前重复相同维度头，序列完整性和位点、k 点与能带索引检查仍适用。
 
 DOSCAR、EIGENVAL、PROCAR 数值读取会在固定白名单内分别读取 INCAR 请求和存在的 OUTCAR/vasprun.xml 执行证据；INCAR 的 ISPIN 请求值不能替代执行报告。所有 `total/site/states/weights` 数值行视图均要求 OUTCAR 或 vasprun.xml 实际报告 ISPIN=1/2；数据布局须与执行 ISPIN 一致，单通道对应 ISPIN=1，双通道对应 ISPIN=2。缺少执行 ISPIN（包括仅有 INCAR、执行文件没有 ISPIN、或仅有 EIGENVAL 文件头）时数值视图返回 `CALCULATION_INVALID/unsupported_layout`，不得返回 `spin=sum`。summary 仍可用，并以 `spin_evidence` 分开报告 `incar_requested_ispin`、`execution_ispin`、`execution_ispin_sources`、`file_ispin_observed` 和 `file_evidence`；缺少执行值为 null，来源为空列表。EIGENVAL 首行第 4 字段 ISPIN 必须与执行值和能带列一致。SOC、非共线或 hybrid 标志只要在 INCAR/OUTCAR/XML 任一来源出现即拒绝；请求与执行 ISPIN 冲突、执行来源相互冲突或执行值与文件布局冲突时也拒绝。每个实际读取的证据文件均列入 `source_files` 并绑定 `dataset_id`。

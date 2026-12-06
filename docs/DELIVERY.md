@@ -125,7 +125,7 @@ MCP 可用 `dftw --home NEW mcp serve`，保持 stdout 仅协议；Python API �
 - 以公开目标提交冻结源码、构建并核对库存与 SHA-256。README、文档、公开 Skill、演示资源、源码与测试均属于 sdist 输入。
 - 根 `.gitattributes` 将文本检出换行固定为 LF。从目标提交的新干净检出开始构建。
 - 发布前核对对应提交的 Windows CI、重复构建和两路源码外安装。分别保存每次构建的外置清单和安装报告。
-- Windows CI 完成构建和两路安装核对后，将已验证的直建 Windows wheel、第一份 sdist 和构建清单作为 `windows-verified-distributions` 保存。交付时从目标提交对应的成功运行取包，按清单复核 SHA-256。
+- Windows CI 在重复构建、wheel 标签、包清单与两路洁净安装核验成功后，通过 `windows-verified-distributions-<attempt>` 保存直建 wheel、第一份 sdist 和 `manifest.json`。取用时核对目标提交、运行编号与尝试次数，再按清单核对两个包的相对路径、大小和 SHA-256。
 - Sumo、OCR、真实计算和 Agent UI 各有独立验收。取消、超时或断连后，已经发布的本机产物仍可能保留。
 
 ## 6. 开发指令与文档分发

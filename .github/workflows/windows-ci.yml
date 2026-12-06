@@ -91,6 +91,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           @'
+          import hashlib
           import json
           import sys
           from email.parser import BytesParser
@@ -112,6 +113,17 @@ jobs:
                   headers = BytesParser().parsebytes(archive.read(metadata))
                   assert headers.get_all("Tag") == [str(expected)], (wheel, headers.get_all("Tag"))
               print(f"{label}: {wheel.name} (Tag: {expected})")
+
+          manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
+          for label, pattern in (("sdist-a", "*.tar.gz"), ("wheel-source", "*.whl")):
+              candidates = list((release / label).glob(pattern))
+              assert len(candidates) == 1, (label, candidates)
+              candidate = candidates[0]
+              entry = manifest["artifacts"][label]
+              assert Path(entry["path"]) == candidate.relative_to(release), label
+              assert entry["bytes"] == candidate.stat().st_size, label
+              assert entry["sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest(), label
+              print(f"{label}: manifest path, size and SHA-256 verified")
 
           for name in ("smoke-a.json", "smoke-b.json"):
               report = json.loads((release / name).read_text(encoding="utf-8"))
@@ -138,7 +150,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-verified-distributions
+          name: windows-verified-distributions-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/r/manifest.json

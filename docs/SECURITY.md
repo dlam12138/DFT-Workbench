@@ -68,6 +68,7 @@ max_scan_results = 500
 - `max_scan_results` 防止一次扫描返回过多目录。
 - `max_file_size_mb` 在读取前检查；旧 P0 读取器的实际流式边界按其各自契约记录。Phase 3 PR 1 DOSCAR/EIGENVAL/PROCAR 使用二进制 `readline(16384+1)`、单行 16 KiB、每文件 2,000,000 行、最多 2,000,000 个规范记录/视图和每顶层调用 32,000,000 个数值；唯一输入总计最多 512 MiB。ions/NEDOS/k/bands 在分配前分别限制为 4096/200,000/50,000/8192，临时稀疏索引不超过 32 MiB。
 - 原生电子读取器仅以固定 basename 逐个调用 WorkspaceRegistry 守卫；上下文窄读 POSCAR、INCAR、KPOINTS、OUTCAR 与必要的 vasprun.xml 元数据，DOSCAR/EIGENVAL/PROCAR reader 还会读取允许的 INCAR 请求及存在的 OUTCAR/vasprun.xml 执行参数。数值视图要求 OUTCAR 或 XML 实际报告 ISPIN；不能用当前 INCAR 请求或 EIGENVAL 文件头替代，缺失时仅允许 summary 返回独立的请求/执行/文件观察。所有实际读取的证据文件均加入 `source_files` 和 `dataset_id`。该入口不枚举计算目录，不打开、读取、散列或搜索 POTCAR、WAVECAR、CHG、CHGCAR、LOCPOT，也不调用可能检查 POTCAR 的 `VaspService.inspect`。
+- 原生电子读取器流式检查完整 `vasprun.xml` 的语法和文件身份，拒绝 DTD、实体声明和外部引用。每个 XML 最多 64 层、200 万个已知电子数组行元素和 100 万个其他元素。选取的证据文本每项最多 4,096 个字符，XML 计入单文件和顶层调用的字节预算。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
 - `electronic_structure` 只消费上述 VASP 公共只读页及其受限上下文；不自行访问文件或网络，不静态 import VASP 私有模块。跨计算参考与分析页继续继承 reader 的 workspace guard、源身份和调用期缓存边界。电子收敛为 `not_converged/unknown` 或 MD 预测本征值会阻断可信带隙/d-band-center 结论；raw pages 保持只读可用。
 - 电子分析/导出预算独立限制输出：最多 50,000 行、数据文件 ≤`min(16 MiB, max_file_size_bytes)`、manifest ≤`min(192 KiB, max_file_size_bytes)`；`band_gap` 最终标量响应也 ≤192 KiB。输入续页、输出行、manifest 元数据和磁盘 validate 均在扩展/读取前检查限额。
 - `vasp.check_stage_handoff` 仅按固定 basename allowlist 读取 CONTCAR、POSCAR、INCAR、KPOINTS、OUTCAR、OSZICAR 与 vasprun.xml，每个文件继续受 WorkspaceRegistry 的单文件大小限制；不会读取 POTCAR、WAVECAR、CHG、CHGCAR 或其他大文件。字节相同只证明文件内容相同，不证明结构等价。

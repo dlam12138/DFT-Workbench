@@ -34,7 +34,7 @@ Phase 3 分两个 PR：PR 1 增加只读原生读取器、受限上下文和安�
 - DOSCAR 将总 DOS 与按位点 DOSCAR 投影分开表示；EIGENVAL 保留 `occupation_raw`；PROCAR 权重无量纲，并用 `row_kind=ion/block_total` 区分离子行与块汇总行。打印的汇总行仅用于核对，不能再次加到离子或轨道和中。
 - 支持有执行证据的 ISPIN=1 spin-summed 与 ISPIN=2 共线 up/down；INCAR 的 ISPIN 只是请求值，不能单独授权数值行视图。所有 DOSCAR total/site、EIGENVAL states 和 PROCAR weights 数值行视图都要求 OUTCAR 或 vasprun.xml 报告 ISPIN=1/2；单通道必须与执行 ISPIN=1 对应，双通道必须与执行 ISPIN=2 对应。EIGENVAL 首行第 4 字段仍必须与执行 ISPIN 及能带行列一致。缺少执行 ISPIN 时数值视图拒绝；summary 允许解析文件，并在 `spin_evidence` 返回 `incar_requested_ispin`、`execution_ispin`、`execution_ispin_sources`、`file_ispin_observed` 和 `file_evidence`，未知执行证据为 null/空列表。请求 ISPIN 与执行 ISPIN 冲突、多个执行来源冲突、执行 ISPIN 与文件布局冲突，以及任一 INCAR/OUTCAR/XML 指示的不支持模式，均拒绝为 `CALCULATION_INVALID/unsupported_layout`。支持 LORBIT=10 的 s/p/d、LORBIT=11 的 lm 顺序和实际列能证明的 s、sp 子集。PROCAR 规范已知别名（包括 `x2-y2`），同时保留打印标签映射。f、相位、四分量磁化/SOC、非共线、hybrid 特殊路径及未知布局拒绝。
 - 原生文件使用二进制有界 `readline(16384+1)`。每行最多 16 KiB、每文件最多 2,000,000 行；最多 4096 ions、200,000 NEDOS、50,000 k 点、8192 bands、每视图 2,000,000 个规范记录、每次顶层调用 32,000,000 个输入数值、单文件受 `security.max_file_size_mb` 限制且唯一输入总量不超过 512 MiB。维度在分配前校验；检查列、块头、索引顺序、有限性、能网和文件尾。
-- `vasprun.xml` 只窄取版本、指定参数、费米能和收敛标志，按流处理，拒绝 DTD/实体和外部引用，深度不超过 64、元素不超过 1,000,000、单个选取文本不超过 4 KiB。OUTCAR 只流式提取有限的版本、参数、费米能和收敛证据。
+- `vasprun.xml` 只窄取版本、指定参数、费米能和收敛标志，按流处理，拒绝 DTD/实体和外部引用，深度不超过 64，单个选取文本不超过 4,096 个字符。PR 1 的总元素上限为 1,000,000，现行预算见[电子数组限额](#电子数组限额)。OUTCAR 只流式提取有限的版本、参数、费米能和收敛证据。
 - `vasp.read_electronic_context` 的 summary/sites/kpath 视图分别给出来源约束的上下文、POSCAR 位点页和 KPOINTS line-mode 端点/标签。每个 kpath 页面都返回 `coordinate_system` 与 `points_per_segment`，且这两个字段计入 192 KiB 响应预算。OUTCAR 与 XML 的费米能观察独立返回，附原始 token 的 `resolution_eV`；DOSCAR 费米能仅在其自身摘要出现。请求值与执行报告分开，保留冲突与未知；跨来源费米核对按两端各半个打印单位之和执行。OUTCAR 与 XML 报告的执行参数合并后保留来源冲突；XC 名称比较忽略大小写。OUTCAR 电子收敛按 EDIFF/NELM 事件在文件中的最后顺序判定；XML 与 OUTCAR 的电子收敛证据冲突时返回 `unknown` 并在 `convergence.evidence_conflicts` 中列出 `electronic`。
 
 ### PR 2 分析与电子导出
@@ -76,3 +76,17 @@ Phase 3 分两个 PR：PR 1 增加只读原生读取器、受限上下文和安�
 `vasp.read_doscar` 和 `electronic_structure.dos` 的页上限增至 1,024 行，默认 64 行。页在 192 KiB 内按完整行截取，首次扫描仍验证全文件和坏尾。位点谱的首扫验证数值，但只在取页时为选中行构建轨道字段。
 
 电子上下文和 P0 收敛检查使用 OUTCAR 最新运行的末步证据。OUTCAR 与 XML 的电子或离子证据相反时，相应轴为 `unknown`。两种导出在创建派生路径前核对计算目录，旧 V1 目标文件受同一全局读取上限约束。[数据契约](../DATA_SCHEMA.md)
+
+## 电子数组限额
+
+原生电子读取器按文件分别计数。下表路径中，`array` 后恰好有指定层数的 `set`，其下无属性的 `r` 共用 2,000,000 行上限。其他元素共用 1,000,000 个上限。
+
+| 路径 | `set` 层数 |
+|---|---:|
+| `modeling/calculation/eigenvalues/array` | 3 |
+| `modeling/calculation/projected/eigenvalues/array` | 3 |
+| `modeling/calculation/projected/array` | 4 |
+| `modeling/calculation/dos/total/array` | 2 |
+| `modeling/calculation/dos/partial/array` | 3 |
+
+扫描持续到文件末尾，逐字节计算 SHA-256，并在读取后复核文件身份。解析器对所有节点检查 XML 语法和深度，继续提取数组之后的版本、执行参数、费米能和收敛标志。数组行的数值文本只供 XML 解析器读取。DOSCAR、EIGENVAL 和 PROCAR 各自校验实际返回的数值记录。

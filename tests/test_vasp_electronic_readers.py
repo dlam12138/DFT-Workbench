@@ -13,6 +13,7 @@ import pytest
 from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.core.errors import WorkbenchError
+from dft_workbench.plugins.vasp import electronic
 from dft_workbench.plugins.vasp.parser import electronic_common
 
 ORBITALS = {
@@ -1302,6 +1303,72 @@ def test_mcp_stdio_lists_and_calls_native_readers_within_frame_limit(config: Con
         proc.wait(timeout=30)
         if proc.stderr is not None:
             proc.stderr.close()
+
+
+def test_xml_array_rows_preserve_late_execution_evidence(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(electronic, "_XML_ELEMENT_LIMIT", 14)
+    monkeypatch.setattr(electronic, "_XML_ARRAY_ROW_LIMIT", 16)
+    workspace, calc = write_calculation(tmp_path)
+    xml = (
+        b"<modeling><calculation><projected><array><set><set><set><set>"
+        + b"<r>0.1 0.2</r>" * 16
+        + b"</set></set></set></set></array></projected></calculation>"
+        b'<generator><i name="version">6.4.0</i></generator>'
+        b'<parameters><i name="ISPIN">2</i></parameters>'
+        b'<i name="converged_electronic">false</i><i name="efermi">0.123</i></modeling>'
+    )
+    (calc / "vasprun.xml").write_bytes(xml)
+
+    with make_workbench(config, workspace) as bench:
+        summary = bench.call("vasp.read_electronic_context", workspace_id="synthetic")
+        dos = bench.call("vasp.read_doscar", workspace_id="synthetic", view="total")
+
+    assert summary.status.value == "ok"
+    assert summary.data["version_evidence"]["status"] == "conflicting"
+    assert summary.data["version_evidence"]["reported_versions"] == ["6.4.0", "6.5.0"]
+    assert summary.data["execution_parameter_conflicts"] == ["ISPIN"]
+    assert summary.data["convergence"]["electronic"] == "unknown"
+    assert summary.data["convergence"]["evidence_conflicts"] == ["electronic"]
+    assert summary.data["electronic_fermi_observations"][-1] == {
+        "source": "vasprun.xml", "energy_eV": 0.123, "resolution_eV": 0.001, "observation_count": 1,
+    }
+    source = next(item for item in summary.data["source_files"] if item["role"] == "vasprun.xml")
+    assert source["size_bytes"] == len(xml)
+    assert source["sha256"] == hashlib.sha256(xml).hexdigest()
+    assert dos.status.value == "invalid"
+    assert dos.errors[0].details["reason"] == "unsupported_layout"
+
+
+@pytest.mark.parametrize(
+    ("block", "rows", "tail", "reason"),
+    [
+        pytest.param("projected", "<r>0</r>" * 9, "</modeling>", "record_limit", id="array-row-limit"),
+        pytest.param("other", "<r>0</r>", "</modeling>", "record_limit", id="unexpected-array-path"),
+        pytest.param("projected", '<r name="other">0</r>', "</modeling>", "record_limit", id="row-with-attribute"),
+        pytest.param("projected", "<r><other/></r>", "</modeling>", "record_limit", id="non-array-child"),
+        pytest.param("projected", "<r>0</r>" * 8, "</broken>", "shape_mismatch", id="malformed-tail"),
+    ],
+)
+def test_xml_array_rows_remain_bounded_and_validate_the_tail(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    block: str, rows: str, tail: str, reason: str,
+) -> None:
+    monkeypatch.setattr(electronic, "_XML_ELEMENT_LIMIT", 8)
+    monkeypatch.setattr(electronic, "_XML_ARRAY_ROW_LIMIT", 8)
+    workspace, calc = write_calculation(tmp_path)
+    (calc / "vasprun.xml").write_text(
+        f"<modeling><calculation><{block}><array><set><set><set><set>"
+        f"{rows}</set></set></set></set></array></{block}></calculation>{tail}",
+        encoding="utf-8",
+    )
+
+    with make_workbench(config, workspace) as bench:
+        result = bench.call("vasp.read_electronic_context", workspace_id="synthetic")
+
+    assert result.status.value == "invalid"
+    assert result.errors[0].details["reason"] == reason
 
 
 def test_xml_rejects_dtd_and_depth_overflow(config: Config, tmp_path: Path) -> None:

@@ -13,8 +13,8 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 - Apply current knowledge classifications at search time and reflect version uncertainty without altering historical citations. Restart paginated searches after catalog or withdrawal changes.
 - Allow up to 1,024 rows per DOS page within the existing byte budget, and avoid constructing unused PDOS rows during full input validation.
 - Fix LF checkout line endings for reproducible distribution builds.
-- Retain the Windows x64 wheel and source archive from the successful CI build that verifies both clean installation paths.
-- Verify the native text-file route for archived VASP `6.4.0` spin-polarized IrPS₄, including DOS, Ir d PDOS, d-band centers and CSV/JSON readback. Record the full XML element-budget limit in [P0_STATUS](docs/P0_STATUS.md#v031-真实归档验收).
+- Retain the Windows x64 wheel and source archive by CI run attempt after verifying their manifest paths, sizes and hashes and completing both clean installation paths.
+- Read electronic context from larger `vasprun.xml` files with separate limits for recognized electronic array rows and other elements. Verify the full VASP `6.4.0` IrPS₄ archive, including convergence, DOS, Ir d PDOS, d-band centers and CSV/JSON readback. [Sample coverage](docs/P0_STATUS.md#v031-真实归档验收)
 
 ## [0.3.0] - 2026-12-03
 

@@ -61,6 +61,15 @@ _READER_MODE_FLAGS = {"LSORBIT", "LNONCOLLINEAR", "LHFCALC"}
 _READER_EVIDENCE_KEYS = _READER_MODE_FLAGS | {
     "ISPIN", "LORBIT", "GGA", "METAGGA", "LDAU", "LDAUTYPE", "LDAUL", "LDAUU", "LDAUJ", "NUPDOWN",
 }
+_XML_ELEMENT_LIMIT = 1_000_000
+_XML_ARRAY_ROW_LIMIT = 2_000_000
+_XML_ARRAY_ROW_PATHS = frozenset({
+    ("modeling", "calculation", "eigenvalues", "array", "set", "set", "set", "r"),
+    ("modeling", "calculation", "projected", "eigenvalues", "array", "set", "set", "set", "r"),
+    ("modeling", "calculation", "projected", "array", "set", "set", "set", "set", "r"),
+    ("modeling", "calculation", "dos", "total", "array", "set", "set", "r"),
+    ("modeling", "calculation", "dos", "partial", "array", "set", "set", "set", "r"),
+})
 
 
 def _boolean_value(value: Any) -> bool | None:
@@ -154,6 +163,7 @@ class _LimitedXmlHandler(ContentHandler):
         self.path: list[str] = []
         self.depth = 0
         self.elements = 0
+        self.array_rows = 0
         self.active: tuple[str, str] | None = None
         self.content: list[str] = []
         self.selected: dict[str, list[str]] = {}
@@ -168,11 +178,19 @@ class _LimitedXmlHandler(ContentHandler):
 
     def startElement(self, name: str, attrs: Any) -> None:
         self.depth += 1
-        self.elements += 1
-        if self.depth > 64 or self.elements > 1_000_000:
-            raise invalid("record_limit", "vasprun.xml exceeds its XML depth or element budget.")
+        if self.depth > 64:
+            raise invalid("record_limit", "vasprun.xml exceeds its XML depth budget.")
         self.path.append(name.rsplit("}", 1)[-1])
         tag = self.path[-1]
+        # Charge standard array rows separately while visiting every node for XML and evidence checks.
+        if tag == "r" and not attrs and tuple(self.path) in _XML_ARRAY_ROW_PATHS:
+            self.array_rows += 1
+            if self.array_rows > _XML_ARRAY_ROW_LIMIT:
+                raise invalid("record_limit", "vasprun.xml exceeds its electronic array row budget.")
+        else:
+            self.elements += 1
+            if self.elements > _XML_ELEMENT_LIMIT:
+                raise invalid("record_limit", "vasprun.xml exceeds its XML element budget.")
         attr_name = str(attrs.get("name", ""))
         if self.active == ("version", "version"):
             self.version_unrecognized_count += 1
