@@ -2,7 +2,7 @@ schema_version = "1.0"
 
 [tools."vasp.plugin_info"]
 title = "VASP plugin status"
-description = "Return VASP plugin metadata and the P0 file readers currently implemented."
+description = "Return VASP plugin metadata, supported files and registered capabilities."
 read_only = true
 required = []
 
@@ -10,7 +10,7 @@ required = []
 
 [tools."vasp.scan_workspace"]
 title = "Scan workspace for VASP calculations"
-description = "Scan a registered workspace for directories containing VASP P0 files. This reads names and sizes only, never file bodies."
+description = "Find VASP calculation directories. Defaults to names and sizes only. Opt in to bounded P0 hashes for possible duplicate archives. Matching files do not prove scientific equivalence."
 read_only = true
 required = ["workspace_id"]
 
@@ -32,10 +32,16 @@ default = "."
 
 [tools."vasp.scan_workspace".parameters.max_depth]
 type = "integer"
-description = "Optional scan depth override."
+description = "Maximum depth below the selected directory. The local security limit still applies."
 minimum = 0
 maximum = 32
 nullable = true
+
+[tools."vasp.scan_workspace".parameters.fingerprint]
+type = "string"
+description = "none reads only metadata. p0_sha256 compares present P0 files with run output, up to 512 MiB total. Never includes POTCAR."
+enum = ["none", "p0_sha256"]
+default = "none"
 
 [tools."vasp.inspect_calculation"]
 title = "Inspect one VASP calculation"
@@ -148,9 +154,56 @@ description = "Fixed lattice scan protocol; no relaxation or input modification 
 enum = ["uniform_fixed_fractional"]
 default = "uniform_fixed_fractional"
 
+[tools."vasp.read_structure"]
+title = "Read VASP geometry and constraints"
+description = "Return lattice, paginated positions and selective dynamics flags for one POSCAR or CONTCAR. Requires explicit element labels."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_structure".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_structure".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_structure".parameters.source]
+type = "string"
+description = "Read the selected structure file only, with no fallback to a different geometry."
+enum = ["POSCAR", "CONTCAR"]
+default = "POSCAR"
+
+[tools."vasp.read_structure".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_structure".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_structure".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
 [tools."vasp.read_electronic_context"]
 title = "Read VASP electronic calculation context"
-description = "Read bounded VASP parameters, structure sites, k-path endpoints, convergence evidence, and XML/OUTCAR Fermi observations. Never reads or hashes POTCAR."
+description = "Read bounded VASP parameters, structure sites, k-path endpoints, convergence, Fermi observations, site spin moments, and XML spinor orbital projections. Never reads or hashes POTCAR."
 read_only = true
 required = ["workspace_id"]
 
@@ -172,13 +225,13 @@ default = "."
 
 [tools."vasp.read_electronic_context".parameters.view]
 type = "string"
-description = "summary returns scalar evidence; sites and kpath return bounded pages."
-enum = ["summary", "sites", "kpath"]
+description = "summary returns calculation context. sites and kpath page structure and path records. site_magnetization pages the latest OUTCAR site moments. spinor_projections pages XML orbital weights and signed x/y/z projections in the reported VASP spinor basis."
+enum = ["summary", "sites", "kpath", "site_magnetization", "spinor_projections"]
 default = "summary"
 
 [tools."vasp.read_electronic_context".parameters.offset]
 type = "integer"
-description = "Zero-based row offset for sites or kpath."
+description = "Zero-based row offset for a paginated view."
 minimum = 0
 maximum = 2000000
 default = 0
@@ -395,3 +448,191 @@ type = "string"
 description = "Supported stage transition."
 enum = ["relax_to_static"]
 default = "relax_to_static"
+
+[tools."vasp.audit_static_terms"]
+title = "Audit neutral static energy terms"
+description = "Check matching PBE settings, reported sampling, neutral valences and converged single-point energies before chemical balance checks. Does not rank energies."
+read_only = true
+required = ["workspace_id", "calculation_paths", "roles"]
+
+[tools."vasp.audit_static_terms".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.audit_static_terms".parameters.calculation_paths]
+type = "array"
+description = "Two to eight distinct calculation directories relative to the registered workspace."
+min_items = 2
+max_items = 8
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."vasp.audit_static_terms".parameters.roles]
+type = "array"
+description = "One role per path. Use periodic for matching slabs or cells and isolated for isolated Gamma-only references."
+min_items = 2
+max_items = 8
+items = { type = "string", enum = ["periodic", "isolated"] }
+
+[tools."vasp.audit_static_terms".parameters.energy_quantity]
+type = "string"
+description = "Use one reported energy definition for every term, in eV per cell."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."vasp.read_vibrations"]
+title = "Read OUTCAR vibration modes"
+description = "Read a bounded dynamical-matrix frequency table with imaginary labels, unit checks and optional mass-weighted rigid-motion projections."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_vibrations".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_vibrations".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_vibrations".parameters.assume_default_masses]
+type = "boolean"
+description = "If the run mass summary is absent, explicitly assume the ordered OUTCAR potential masses were not overridden. Verify this independently. Defaults to false."
+default = false
+
+[tools."vasp.read_vibrations".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_vibrations".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_vibrations".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."vasp.read_xdatcar"]
+title = "Read saved XDATCAR configurations"
+description = "Read direct coordinates, per-frame cells and configuration numbers from one complete XDATCAR. Each row holds up to 128 sites of one frame."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_xdatcar".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_xdatcar".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_xdatcar".parameters.start_frame]
+type = "integer"
+description = "First saved frame in file order, one-based. The printed configuration number can differ."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."vasp.read_xdatcar".parameters.end_frame]
+type = "integer"
+description = "Last saved frame in file order, inclusive. Defaults to the last complete frame."
+minimum = 1
+maximum = 16384
+
+[tools."vasp.read_xdatcar".parameters.stride]
+type = "integer"
+description = "Return every nth saved frame, starting at start_frame."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."vasp.read_xdatcar".parameters.site_indices]
+type = "array"
+description = "Optional distinct one-based site indices in output order. Defaults to all sites."
+min_items = 1
+max_items = 128
+items = { type = "integer", minimum = 1, maximum = 4096 }
+
+[tools."vasp.read_xdatcar".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_xdatcar".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_xdatcar".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."vasp.read_bader"]
+title = "Read a Bader ACF.dat summary"
+description = "Read only an existing seven-column ACF.dat. Check printed atomic and vacuum integrals against the reported total without inferring a net charge."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_bader".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_bader".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_bader".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_bader".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_bader".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

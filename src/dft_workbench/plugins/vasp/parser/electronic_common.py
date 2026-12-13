@@ -165,7 +165,7 @@ def iter_outcar_parameter_fields(
 
 
 def finite_number(token: str) -> float:
-    if len(token.encode("ascii", errors="ignore")) > MAX_NUMBER_BYTES:
+    if len(token) > MAX_NUMBER_BYTES and len(token.encode("ascii", errors="ignore")) > MAX_NUMBER_BYTES:
         raise invalid("record_limit")
     try:
         value = float(token)
@@ -276,7 +276,7 @@ class BoundedLineReader:
 
     def readline(self) -> tuple[int, bytes, str] | None:
         assert self.handle is not None
-        offset = self.handle.tell()
+        offset = self.byte_count
         raw = self.handle.readline(MAX_LINE_BYTES + 1)
         if not raw:
             return None
@@ -336,29 +336,41 @@ def verify_cached_file(path: Path, identity: dict[str, Any]) -> None:
         raise invalid("source_changed", "An electronic input changed between pages.")
 
 
-def verify_block(path: Path, block: dict[str, Any]) -> bytes:
-    start = block.get("start_offset")
-    end = block.get("end_offset")
-    if type(start) is not int or type(end) is not int or start < 0 or end < start:
-        raise invalid("source_changed")
-    digest = hashlib.sha256()
-    chunks: list[bytes] = []
+def verify_blocks(path: Path, blocks: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[bytes]:
+    if not blocks:
+        return []
+    bounds: list[tuple[int, int, Any]] = []
+    for block in blocks:
+        start = block.get("start_offset")
+        end = block.get("end_offset")
+        if type(start) is not int or type(end) is not int or start < 0 or end < start:
+            raise invalid("source_changed")
+        bounds.append((start, end, block.get("sha256")))
+    results: list[bytes] = []
     try:
         with path.open("rb") as handle:
-            handle.seek(start)
-            remaining = end - start
-            while remaining:
-                raw = handle.read(min(64 * 1024, remaining))
-                if not raw:
-                    raise invalid("source_changed")
-                digest.update(raw)
-                chunks.append(raw)
-                remaining -= len(raw)
+            for start, end, expected_sha256 in bounds:
+                digest = hashlib.sha256()
+                chunks: list[bytes] = []
+                handle.seek(start)
+                remaining = end - start
+                while remaining:
+                    raw = handle.read(min(64 * 1024, remaining))
+                    if not raw:
+                        raise invalid("source_changed")
+                    digest.update(raw)
+                    chunks.append(raw)
+                    remaining -= len(raw)
+                if digest.hexdigest() != expected_sha256:
+                    raise invalid("source_changed", "An electronic data block changed between pages.")
+                results.append(b"".join(chunks))
     except OSError:
         raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "Could not read an electronic data block.") from None
-    if digest.hexdigest() != block.get("sha256"):
-        raise invalid("source_changed", "An electronic data block changed between pages.")
-    return b"".join(chunks)
+    return results
+
+
+def verify_block(path: Path, block: dict[str, Any]) -> bytes:
+    return verify_blocks(path, [block])[0]
 
 
 def cache_size(value: Any) -> int:

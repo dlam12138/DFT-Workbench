@@ -364,6 +364,7 @@ class _FakeWorkspaces:
 class _FakeConfig:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.security = SimpleNamespace(max_file_size_bytes=512 * 1024 * 1024)
 
     def plugin_options(self, plugin: str) -> dict[str, Any]:
         assert plugin == "knowledge"
@@ -375,7 +376,7 @@ class _FakeConfig:
 
 
 class _BenchHarness:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, generation_id: str = "generation-test") -> None:
         self.workspace = root / "workspace"
         self.workspace.mkdir(parents=True)
         (self.workspace / "catalog").mkdir()
@@ -418,7 +419,7 @@ withdrawn_reason = "synthetic catalog withdrawal"
             output_root=self.output,
         )
         self.service = KnowledgeService(self.context)
-        self.search = _FakeSearch({"answer": ["doc-a"], "no-answer": []}, generation_id="generation-test", revision=7)
+        self.search = _FakeSearch({"answer": ["doc-a"], "no-answer": []}, generation_id=generation_id, revision=7)
         self.search.catalog = load_catalog(self.workspace / "catalog" / "sources.toml")
         self.service.search_service = lambda: self.search
         self.query_file = self.workspace / "queries.toml"
@@ -427,13 +428,18 @@ withdrawn_reason = "synthetic catalog withdrawal"
             b'[[queries]]\nid="n"\nquery="no-answer"\nno_answer=true\nlanguage="zh"\ntopic="bands"\n'
         )
         data = self.service.data
-        generation = data.generations_dir / "generation-test"
+        generation = data.generations_dir / generation_id
         generation.mkdir(parents=True)
         self.index_file = generation / "knowledge.sqlite"
         connection = sqlite3.connect(self.index_file)
         try:
             create_schema(connection)
-            set_meta(connection, {"schema_version": "1.2", "generation_id": "generation-test"})
+            set_meta(connection, {
+                "schema_version": "1.2",
+                "generation_id": generation_id,
+                "index_revision": 7,
+                "catalog_fingerprint": self.search.catalog.fingerprint,
+            })
             connection.commit()
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             connection.execute("PRAGMA journal_mode = DELETE")
@@ -441,10 +447,10 @@ withdrawn_reason = "synthetic catalog withdrawal"
             connection.close()
         data.publish({
             "schema_version": POINTER_SCHEMA_VERSION,
-            "generation_id": "generation-test",
+            "generation_id": generation_id,
             "index_revision": 7,
-            "db_relative_path": "knowledge/generations/generation-test/knowledge.sqlite",
-            "counts": {"chunks": 0},
+            "db_relative_path": f"knowledge/generations/{generation_id}/knowledge.sqlite",
+            "counts": {"chunks": 0, "documents": 0, "revisions": 0},
             "catalog_fingerprint": self.search.catalog.fingerprint,
         })
 
@@ -546,10 +552,12 @@ def test_report_writer_maps_directory_and_serialization_failures_to_fixed_error(
 def test_direct_report_callers_map_write_failure_to_fixed_error(
     operation: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    harness = _BenchHarness(tmp_path)
+    harness = _BenchHarness(tmp_path, generation_id="gen_20261212T000000_010abc")
     canary = "DIRECT_REPORT_WRITE_CANARY synthetic/private"
+    attempts = []
 
     def fail_write(self: DataRoot, relative: str, payload: bytes) -> Path:
+        attempts.append((relative, json.loads(payload).get("run_status")))
         raise OSError(canary)
 
     monkeypatch.setattr(DataRoot, "write_new_file", fail_write)
@@ -560,6 +568,10 @@ def test_direct_report_callers_map_write_failure_to_fixed_error(
         else:
             harness.service.verify()
 
+    # Bench also attempts to persist the failed run under the same report id.
+    assert [status for _, status in attempts] == (["completed", "failed"] if operation == "bench" else [None])
+    assert len({path for path, _ in attempts}) == 1
+    assert attempts[0][0].startswith(f"knowledge/reports/{operation}-")
     assert exc_info.value.code == ErrorCode.KNOWLEDGE_SCHEMA_INVALID
     assert canary not in exc_info.value.message
     assert "synthetic/private" not in exc_info.value.message

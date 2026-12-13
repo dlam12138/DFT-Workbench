@@ -17,6 +17,8 @@ catalog; the plugin never crawls the web in response to a model query.
 Maintenance commands (`knowledge.fetch`, `rebuild`, `tombstone`, `verify`, `bench`,
 `status`, `sources`) are not exposed as model tools.
 
+Local maintainers can run `dftw --json knowledge verify`. A completed report with `data.ok=false` exits 1. Keep the report and check the affected revisions before relying on citations. The command does not repair files, restore withdrawn content or establish scientific validity.
+
 ## What this plugin cannot do
 
 - It cannot fetch a URL given by a model, run SQL/shell/Python, or accept a path.
@@ -48,6 +50,8 @@ invalidates the pagination cursor.
 
 `status=partial` with a version warning is a valid answer that says “the version
 question is open”. `ok` with `hits=[]` is a valid “the corpus does not cover this”.
+
+If `match_mode` is `term_coverage`, the passage may omit conditions from the question. Review the cited text and confirm important identifiers and qualifiers before using it. Start a new search if a cursor from an older ranking policy is rejected.
 
 ## Citation discipline
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .errors import ErrorCode, WorkbenchError
-from .tool_schema import json_schema, validate_command_name, validate_declaration
+from .tool_schema import json_schema, normalize_arguments, validate_command_name, validate_declaration
 
 Handler = Callable[[Any, dict[str, Any]], Any]
 
@@ -28,6 +28,7 @@ class ToolSpec:
     owner: str
     mcp_name: str
     declaration: dict[str, Any] = field(default_factory=dict)
+    _cached_schema: dict[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def description(self) -> str:
@@ -38,7 +39,9 @@ class ToolSpec:
         return bool(self.declaration.get("read_only", True))
 
     def input_schema(self) -> dict[str, Any]:
-        return json_schema(self.declaration)
+        if self._cached_schema is None:
+            self._cached_schema = json_schema(self.declaration)
+        return self._cached_schema
 
 
 class CommandRegistry:
@@ -108,7 +111,7 @@ class CommandRegistry:
                 ErrorCode.TOOL_OWNERSHIP_VIOLATION,
                 "A plugin may expose only commands it owns.",
             )
-        if command_name in {tool.command_name for tool in self._tools.values()}:
+        if command_name in self._tools:
             raise WorkbenchError(ErrorCode.TOOL_DUPLICATE, "Command already has a tool declaration.")
         mcp_name = command_name.replace(".", "_")
         if mcp_name in self._mcp_to_command:
@@ -128,6 +131,9 @@ class CommandRegistry:
         for name in [name for name, tool in self._tools.items() if tool.owner == owner]:
             tool = self._tools.pop(name)
             self._mcp_to_command.pop(tool.mcp_name, None)
+
+    def has_command(self, name: str) -> bool:
+        return name in self._commands
 
     def get_command(self, name: str) -> CommandSpec:
         command = self._commands.get(name)
@@ -154,6 +160,4 @@ class CommandRegistry:
         tool = self.get_tool_for_command(command_name)
         if tool is None:
             return dict(arguments or {})
-        from .tool_schema import normalize_arguments
-
         return normalize_arguments(tool.declaration, arguments)

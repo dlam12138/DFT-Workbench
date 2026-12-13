@@ -43,6 +43,7 @@ knowledge/
   topics/*.md               六张人工编写知识卡（来源、前置条件、参数、失败分支、验收）
   topics/supplemental/*.md  自旋、泛函、色散、表面、声子与分子动力学补充卡
   versions/*.md             带官方版本证据的 VASP 版本参考卡
+  workflow_cards/           独立源码示例，含 12 张工作流卡、目录、词表、66 题和离线复验入口
 ```
 
 ### 方法与版本证据
@@ -52,7 +53,7 @@ knowledge/
 运行数据（在 `security.output_root/knowledge`，默认被 Git 忽略）：
 
 ```text
-raw/<document_id>/<revision_id>/content.<ext>          原始快照
+raw/<document_id>/<content_sha256 前 16 位>/content.<ext>   原始快照，旧布局按 revision_id 保存
 normalized/<document_id>/<revision_id>/
   manifest.json                                        哈希、解析/分段/分词版本、适用性、警告
   document.txt                                         规范化正文与字符定位基准
@@ -125,11 +126,19 @@ dftw --json knowledge fetch --document vasp-wiki-encut --force
 dftw --json knowledge rebuild --incremental  # 复用未变化修订
 dftw --json knowledge tombstone --document X --reason "withdrawn"
 dftw --json knowledge tombstone --document X --reason "restore" --restore
-dftw --json knowledge verify                 # 完整性、快照哈希、chunk 定位抽样
+dftw --json knowledge verify                 # 活动代次、原件、修订和全部片段
 dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,100000"
 ```
 
 抓取只读取目录中已登记的 URL/本地路径；不存在“给一个 URL 就下载”的参数。
+
+### 检查存档完整性
+
+`knowledge verify` 通过只读连接备份活动数据库，在 `knowledge/staging` 的临时副本上做 SQLite 和 FTS5 校验，需预留数据库副本的空间。随后逐个核对索引引用的原件和规范化修订。命令不抓取、不重建、不恢复已撤回资料。运行完查看 [完整性报告](DATA_SCHEMA.md#知识库完整性报告)。
+
+- 若本地只复制了检索索引和清单，可查询的段落仍可能缺少对应快照或正文。此时 CLI 返回 1，`data.ok` 为 false。缺少修订文件时，成功检查的片段数会低于索引总数。
+- 先按修订编号查看受影响的归档，核对独立保存的来源哈希和备份，确认输入来自同一代次。不要静默替换引用。检查期间索引发生切换会返回 `KNOWLEDGE_INDEX_BUSY`，待发布完成后复查。
+- 结果只涉及选定索引和对应文件的一致性。不会审计未被索引的孤立目录、重新校对页面、判定科学结论或验证外部签名。历史检索权限仍按实时目录和撤回状态执行。
 
 ## 5. 模型工具
 
@@ -159,7 +168,7 @@ dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,
 
 ### 5.3 分页与索引切换
 
-游标版本为 `3`，绑定 `generation_id`、搜索参数、实时目录摘要和当前撤回集合。索引、目录或撤回状态变化后，旧游标返回 `KNOWLEDGE_QUERY_INVALID`，需从首页重新查询。
+游标版本为 `4`，绑定 `generation_id`、搜索参数、英文问题中需保留的缩写或限定词、实时目录摘要和当前撤回集合。索引、目录或撤回状态变化后，旧游标返回 `KNOWLEDGE_QUERY_INVALID`，需从首页重新查询。
 
 ## 6. 修订、当前选择、撤回与引用语义
 
@@ -183,8 +192,8 @@ dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,
 
 - **中文分词。** 分词策略 `cjk-seg-v1`：先按术语表做最长匹配，再对剩余汉字取二元组；建索引和查询共用
   同一函数与版本号。
-- **匹配与扩展。** ASCII/参数名用 AND，CJK 二元组用 OR；另有基于术语表的跨语言扩展，排序略低于同等
-  主匹配，避免“中文提问只能命中中文材料”。
+- **匹配与扩展。** 主查询对 ASCII 词取交集，对 CJK 词取并集。无 ASCII 词或参数的中文长问句达到 6 个不同的多字词时，候选须命中至少两个多字词或一个受控多字术语，受控命中优先。短查询仍可用一个词匹配。跨语言扩展在 FTS 取候选前按别名分组，每个别名内部的有效词都要匹配，词序不限。扩展预算为 64 个词，放不下的别名整体跳过。
+- **英文问句。** 既有匹配与扩展均无候选时，对含英语停用词、无数字、无已识别参数、4–12 个不同有效词的纯 ASCII 问句再检索一次。每个候选须在同一片段命中至少三个词且超过半数。保留全大写缩写、复合标识及 no、not、never、without。点分命令的前缀可以由同一修订候选中的其他片段支持。命中会提示 `term_coverage` 并附警告。阅读引用后再判断遗漏的词是否改变含义。关键词列表不使用这条回退路径，原有参数和技术词的 `relaxed_or` 独立保留。
 - **参数匹配。** 参数精确匹配独立加权重（`chunk_parameters`），例如 `ENCUT` 查询优先返回 ENCUT 页面。
 - **格式与 PDF 后端。** HTML（MediaWiki/教程/论坛）、Markdown、纯文本、DOCX、文本 PDF。`pdf_backend="native"`
   时 PDF 通过隔离 worker 调用本机配置的解释器（当前为 PyMuPDF），原生文本优先，缺失页
@@ -308,6 +317,12 @@ dftw --json knowledge bench --queries "path/to/queries.toml" --synthetic "10000,
 - 此来源不会伪装成完整运行时状态，`run_state` 为 null，`runtime_state_observation` 为 `not_observed`。
 - 质量阶段发现差异时保留 `partial_quality` 并停止，不继续延迟测量；延迟阶段差异则保留已完成的质量与延迟 partial。
 - 无效或不安全的响应身份字段以 null 和固定原因表示，不序列化原值。
+
+### 只用仓库源码复验检索
+
+从仓库根运行 `python -B knowledge/workflow_cards/evaluate.py`。先核对固定的 15 份输入，复制到 `output/workflow-cards/<随机编号>/inputs`，仅将这份副本登记到独立工作区。程序使用内存配置，经 Workbench 执行本地 fetch、verify、逐段 read、bench 和逐题 search。可加 `--query "NELM" --target-version 6.5.0` 试查引用。现场目录与实际运行的题目、修订和索引身份一起保留。它不切换当前用户的资料库。
+
+[示例指南](../knowledge/workflow_cards/README.md)提供卡片索引和报告回读方法。题集含可回答、无答案与未标注三组，按语言报告 Hit@5 和 MRR@5。所有卡片的版本适用性保留为 unknown。与早期 121 题的语料和标签不同，分数不能合并。容量测试用可选的 `--synthetic` 独立运行。当前结果见 [P0_STATUS](P0_STATUS.md#工作流卡离线复验)。
 
 ## 9. 不联网的入门资料
 

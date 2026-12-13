@@ -12,8 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import tomli_w
-
 from .errors import ErrorCode, WorkbenchError
 
 PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -246,6 +244,8 @@ class Config:
         self.save()
 
     def save(self) -> None:
+        import tomli_w
+
         self.ensure_home()
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -261,6 +261,8 @@ class Config:
             temp_path = Path(handle.name)
             with handle:
                 handle.write(tomli_w.dumps(self.raw))
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(temp_path, self.config_path)
         except (OSError, TypeError, ValueError):
             try:

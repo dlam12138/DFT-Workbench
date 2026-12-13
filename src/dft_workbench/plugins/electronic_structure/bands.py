@@ -22,7 +22,7 @@ def _fractional(row: dict[str, Any]) -> list[float]:
     return [row["kx_fractional"], row["ky_fractional"], row["kz_fractional"]]
 
 
-def _reciprocal_distance(delta: list[float], lattice: list[list[float]]) -> float:
+def _reciprocal_matrix(lattice: list[list[float]]) -> list[list[float]]:
     # Lattice vectors are rows. B = 2π A⁻ᵀ; a reciprocal fractional row
     # vector is transformed as delta @ B.
     matrix = [[float(lattice[row][column]) for column in range(3)] for row in range(3)]
@@ -41,13 +41,24 @@ def _reciprocal_distance(delta: list[float], lattice: list[list[float]]) -> floa
         ]
         for row in range(3)
     ]
-    reciprocal = [2.0 * math.pi * inverse[column][row] for row in range(3) for column in range(3)]
-    b = [reciprocal[index : index + 3] for index in range(0, 9, 3)]
-    cartesian = [math.fsum(delta[index] * b[index][axis] for index in range(3)) for axis in range(3)]
-    value = math.sqrt(math.fsum(component * component for component in cartesian))
+    scale = 2.0 * math.pi
+    return [[scale * inverse[column][row] for column in range(3)] for row in range(3)]
+
+
+def _reciprocal_distance_matrix(delta: list[float], b: list[list[float]]) -> float:
+    b0, b1, b2 = b
+    d0, d1, d2 = delta
+    cx = d0 * b0[0] + d1 * b1[0] + d2 * b2[0]
+    cy = d0 * b0[1] + d1 * b1[1] + d2 * b2[1]
+    cz = d0 * b0[2] + d1 * b1[2] + d2 * b2[2]
+    value = math.sqrt(cx * cx + cy * cy + cz * cz)
     if not math.isfinite(value):
         raise ValueError("non-finite reciprocal distance")
     return value
+
+
+def _reciprocal_distance(delta: list[float], lattice: list[list[float]]) -> float:
+    return _reciprocal_distance_matrix(delta, _reciprocal_matrix(lattice))
 
 
 def line_path_rows(
@@ -59,17 +70,23 @@ def line_path_rows(
     """Validate line-mode KPOINTS against EIGENVAL and attach path distances."""
     if not segments or not 1 <= len(segments) <= 256 or type(points_per_segment) is not int or points_per_segment < 2:
         raise ValueError("unsupported line-mode KPOINTS")
-    unique: dict[int, dict[str, Any]] = {}
+    b_matrix = _reciprocal_matrix(lattice)
+    unique: dict[int, tuple[int, float, float, float, float]] = {}
     for row in states:
         k_index = row.get("k_index")
         if type(k_index) is not int or k_index < 1:
             raise ValueError("invalid k index")
-        unique.setdefault(k_index, {key: row[key] for key in (
-            "k_index", "kx_fractional", "ky_fractional", "kz_fractional", "k_weight"
-        )})
-        if unique[k_index] != {key: row[key] for key in (
-            "k_index", "kx_fractional", "ky_fractional", "kz_fractional", "k_weight"
-        )}:
+        sig = (
+            k_index,
+            row["kx_fractional"],
+            row["ky_fractional"],
+            row["kz_fractional"],
+            row["k_weight"],
+        )
+        existing = unique.get(k_index)
+        if existing is None:
+            unique[k_index] = sig
+        elif existing != sig:
             raise ValueError("inconsistent EIGENVAL k-point")
     expected_count = len(segments) * points_per_segment
     if len(unique) != expected_count or sorted(unique) != list(range(1, expected_count + 1)):
@@ -94,13 +111,15 @@ def line_path_rows(
             k_index = (segment_index - 1) * points_per_segment + local_index + 1
             fraction = local_index / (points_per_segment - 1)
             expected = [start[axis] + fraction * (end[axis] - start[axis]) for axis in range(3)]
-            actual = _fractional(unique[k_index])
+            u_cur = unique[k_index]
+            actual = [u_cur[1], u_cur[2], u_cur[3]]
             if not _close_fractional(expected, actual):
                 raise ValueError("KPOINTS line does not match EIGENVAL order")
             if local_index:
-                previous = _fractional(unique[k_index - 1])
-                cumulative += _reciprocal_distance(
-                    [actual[axis] - previous[axis] for axis in range(3)], lattice
+                u_prev = unique[k_index - 1]
+                cumulative += _reciprocal_distance_matrix(
+                    [actual[0] - u_prev[1], actual[1] - u_prev[2], actual[2] - u_prev[3]],
+                    b_matrix,
                 )
             point = {
                 "segment_index": segment_index,
@@ -291,9 +310,7 @@ def analyze_band_gap(
         if spin_is_valid:
             all_valence.extend(v_edges)
             all_conduction.extend(c_edges)
-        for (_k_index, candidate_spin), group in by_key.items():
-            if candidate_spin != spin:
-                continue
+        for group in spin_groups:
             occupied = [item for item in group if item["classification"] == "occupied"]
             empty = [item for item in group if item["classification"] == "empty"]
             if occupied and empty:
@@ -363,12 +380,41 @@ def analyze_band_gap(
     touching = None if signed_gap is None else abs(signed_gap) <= ENERGY_DEGENERACY_TOL and not metal
     gap = 0.0 if metal is True and all_complete else signed_gap
     direct_gap = min((item[0] for item in direct_candidates), default=None) if all_complete else None
-    direct_edge_pairs = [
-        (valence, conduction)
-        for valence in v_edges_all
-        for conduction in c_edges_all
-        if _same_k(_fractional(valence), _fractional(conduction))
-    ]
+    direct_edge_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    if v_edges_all and c_edges_all:
+        if len(v_edges_all) * len(c_edges_all) <= 64 or K_DEGENERACY_TOL >= 0.25 or K_DEGENERACY_TOL <= 0.0:
+            for valence in v_edges_all:
+                val_frac = _fractional(valence)
+                for conduction in c_edges_all:
+                    if _same_k(val_frac, _fractional(conduction)):
+                        direct_edge_pairs.append((valence, conduction))
+        else:
+            n_bins = max(4, min(10_000, int(0.5 / K_DEGENERACY_TOL)))
+            c_grid: dict[tuple[int, int, int], list[tuple[list[float], dict[str, Any]]]] = {}
+            for conduction in c_edges_all:
+                c_frac = _fractional(conduction)
+                b_key = (
+                    math.floor((c_frac[0] % 1.0) * n_bins) % n_bins,
+                    math.floor((c_frac[1] % 1.0) * n_bins) % n_bins,
+                    math.floor((c_frac[2] % 1.0) * n_bins) % n_bins,
+                )
+                c_grid.setdefault(b_key, []).append((c_frac, conduction))
+            for valence in v_edges_all:
+                val_frac = _fractional(valence)
+                vx = math.floor((val_frac[0] % 1.0) * n_bins) % n_bins
+                vy = math.floor((val_frac[1] % 1.0) * n_bins) % n_bins
+                vz = math.floor((val_frac[2] % 1.0) * n_bins) % n_bins
+                for dx in (-1, 0, 1):
+                    bx = (vx + dx) % n_bins
+                    for dy in (-1, 0, 1):
+                        by = (vy + dy) % n_bins
+                        for dz in (-1, 0, 1):
+                            bucket = c_grid.get((bx, by, (vz + dz) % n_bins))
+                            if not bucket:
+                                continue
+                            for c_frac, conduction in bucket:
+                                if _same_k(val_frac, c_frac):
+                                    direct_edge_pairs.append((valence, conduction))
     direct = bool(direct_edge_pairs) if all_complete else False
     spin_conserving = any(valence["spin"] == conduction["spin"] for valence, conduction in direct_edge_pairs)
     if not all_complete or zero_eV is None:

@@ -12,11 +12,13 @@ from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope, Status
 from ...core.runtime import WORKBENCH_VERSION
-from ...core.security import canonical_path, is_within, sha256_file
+from ...core.security import canonical_path, is_within
 from .dataset_format import SERIES_COLUMNS, normalize_series
 from .electronic import ANALYSIS_COMMANDS, DATASET_INPUTS, ELECTRONIC_COLUMNS
-from .manifest import validate_manifest_file, validate_source_records
+from .manifest import bounded_file_identity, validate_manifest_file, validate_source_records
 from .publication import PublicationOutcome, publish_dataset
+from .table_columns import PW_NAMES, TABLE_COLUMNS
+from .table_pages import collect_table
 
 
 @dataclass
@@ -71,11 +73,12 @@ class DataExportService:
                 must_be_file=True,
             )
             try:
-                info = path.stat()
-                digest = sha256_file(path)
+                limit = min(record.size_bytes, self.context.config.security.max_file_size_bytes)
+                size, digest = bounded_file_identity(path, limit)
+                resolved = self.context.workspaces.resolve(workspace_id, record.relative_path, must_be_file=True)
             except (OSError, WorkbenchError):
                 raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "A declared source file changed or is unavailable.") from None
-            if info.st_size != record.size_bytes or digest != record.sha256:
+            if resolved != path or size != record.size_bytes or digest != record.sha256:
                 raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "A declared source file changed or is unavailable.")
 
     def export(
@@ -122,6 +125,7 @@ class DataExportService:
             warnings=warnings,
             workbench_version=WORKBENCH_VERSION,
             recheck_sources=recheck_sources,
+            max_file_size_bytes=self.context.config.security.max_file_size_bytes,
         )
         returned_warnings = list(warnings)
         if outcome.cleanup_outcome != "cleaned":
@@ -192,7 +196,7 @@ class DataExportService:
         else:
             command_params = {}
         command_params.update(analysis_params)
-        analysis_limit = 128 if dataset == "d_band_center_summary" else 256
+        analysis_limit = 128 if dataset == "d_band_center_summary" else 1024 if dataset in {"dos", "pdos"} else 256
         command_params.update({"workspace_id": workspace_id, "calculation_path": calculation_path,
                                "offset": 0, "limit": analysis_limit})
         try:
@@ -345,6 +349,47 @@ class DataExportService:
             warnings=result_warnings,
         )
 
+    def export_table(self, params: dict[str, Any]) -> ServiceResult:
+        workspace, directory = params["workspace_id"], params["calculation_path"]
+        dataset, fmt = params["dataset"], params["format"]
+        common = {"workspace_id", "calculation_path", "dataset", "format", "output_path"}
+        options = {k: v for k, v in params.items() if k not in common}
+        table = collect_table(self.context, dataset, workspace, directory, options)
+        output = params.get("output_path") or _default_output_path(workspace, directory, dataset, fmt)
+        columns = TABLE_COLUMNS[table.name]
+
+        def recheck() -> None:
+            self._recheck_sources(workspace, table.sources)
+            self._reject_raw_calculation_target(workspace, directory, None, output)
+
+        recheck()
+        result = publish_dataset(
+            output_root=self.context.output_root, data_relative_path=output, fmt=fmt, series_name=table.name,
+            rows=table.rows, columns=columns, status=table.status, sources=table.sources,
+            assumptions=["Selected public records only. File verification does not establish scientific validity."],
+            warnings=table.warnings, workbench_version=WORKBENCH_VERSION, recheck_sources=recheck,
+            analysis=table.evidence, max_file_size_bytes=self.context.config.security.max_file_size_bytes,
+        )
+        warnings = list(table.warnings)
+        if result.cleanup_outcome != "cleaned":
+            warnings.append("The export was verified. Safe staging remnants were retained.")
+        return ServiceResult(
+            status=table.status,
+            data={
+                "workspace_id": workspace, "calculation_path": directory, "dataset": dataset, "format": fmt,
+                "row_count": result.row_count, "columns": [c.model_dump(mode="json") for c in columns],
+                "output_path": result.data_relative_path, "output_sha256": result.data_sha256,
+                "manifest_path": result.manifest_relative_path, "manifest_sha256": result.manifest_sha256,
+                "verification": {"status": "ok", "rows_read_back": result.row_count, "values_match": True,
+                                 "publication_state": "committed"},
+                "publication": {"operation_id": result.operation_id, "protocol": "manifest-last-no-replace-v1",
+                                "state": "committed", "cleanup_outcome": result.cleanup_outcome,
+                                "residuals": result.residuals},
+                "manifest": result.manifest,
+            },
+            warnings=warnings,
+        )
+
     def _reject_raw_calculation_target(
         self, workspace_id: str, calculation_path: str, scf_path: Any, output_path: str,
     ) -> None:
@@ -375,7 +420,8 @@ class DataExportService:
         markers = (
             "INCAR", "POSCAR", "CONTCAR", "KPOINTS", "POTCAR", "OUTCAR", "OSZICAR",
             "vasprun.xml", "DOSCAR", "EIGENVAL", "PROCAR", "WAVECAR", "CHGCAR", "CHG",
-            "LOCPOT", "XDATCAR", "IBZKPT",
+            "LOCPOT", "XDATCAR", "IBZKPT", "ACF.dat",
+            *PW_NAMES,
         )
         current = target if target.is_dir() else target.parent
         while is_within(workspace_root, current):
@@ -391,7 +437,7 @@ class DataExportService:
                     ) from None
                 raise WorkbenchError(
                     ErrorCode.PATH_OUTSIDE_WORKSPACE,
-                    "Export targets cannot be inside any raw VASP calculation directory.",
+                    "Export targets cannot be inside a raw calculation archive.",
                 )
             if current == workspace_root:
                 break

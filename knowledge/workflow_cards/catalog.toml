@@ -1,0 +1,149 @@
+schema_version = "1.0"
+catalog_version = "workflows-2026-12-12"
+
+[collections.workflows]
+title = "DFT Workbench 归档判读与排错"
+description = "Local examples for reading existing calculations and checking evidence."
+access = "local"
+
+[sources.workbench-cards]
+title = "DFT Workbench workflow cards"
+publisher = "DFT Workbench contributors"
+kind = "knowledge_card"
+language = "zh"
+access = "local"
+redistribution = "authored_cards_only"
+license = "Project LICENSE for original text. Linked sources retain their own terms."
+collection = "workflows"
+
+[[documents]]
+id = "workflow-stopping"
+source_id = "workbench-cards"
+title = "电子停止与离子停止判据"
+local_path = "cards/stopping.md"
+topics = ["scf", "relaxation", "troubleshooting"]
+parameters = ["EDIFF", "EDIFFG", "NELM", "NSW"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-adsorption"
+source_id = "workbench-cards"
+title = "吸附参考与配平"
+local_path = "cards/adsorption.md"
+topics = ["scf", "convergence", "troubleshooting"]
+parameters = ["ISPIN", "ENCUT"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-spin"
+source_id = "workbench-cards"
+title = "磁性重启与自旋轨道耦合"
+local_path = "cards/spin.md"
+topics = ["scf", "bands", "troubleshooting"]
+parameters = ["MAGMOM", "ISPIN", "LSORBIT", "LNONCOLLINEAR", "SAXIS"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-modes"
+source_id = "workbench-cards"
+title = "虚频与振动模式核对"
+local_path = "cards/modes.md"
+topics = ["relaxation", "convergence", "troubleshooting"]
+parameters = ["IBRION"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-optics"
+source_id = "workbench-cards"
+title = "光学峰形与展宽"
+local_path = "cards/optics.md"
+topics = ["scf", "convergence", "troubleshooting"]
+parameters = ["LOPTICS", "NBANDS", "ISMEAR", "SIGMA", "CSHIFT"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-gas"
+source_id = "workbench-cards"
+title = "气相分子自由能校正"
+local_path = "cards/gas.md"
+topics = ["scf", "troubleshooting"]
+parameters = ["POMASS"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-basins"
+source_id = "workbench-cards"
+title = "Bader 积分与位点匹配"
+local_path = "cards/basins.md"
+topics = ["scf", "troubleshooting"]
+parameters = []
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-trajectory"
+source_id = "workbench-cards"
+title = "保存帧的位移和时间"
+local_path = "cards/trajectory.md"
+topics = ["relaxation", "troubleshooting"]
+parameters = ["IBRION", "POTIM", "NBLOCK"]
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-pwscf"
+source_id = "workbench-cards"
+title = "PWSCF 末轮证据"
+local_path = "cards/pwscf.md"
+topics = ["scf", "relaxation", "troubleshooting"]
+parameters = []
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-verification"
+source_id = "workbench-cards"
+title = "数据表清单与失败恢复"
+local_path = "cards/verification.md"
+topics = ["troubleshooting"]
+parameters = []
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-edges"
+source_id = "workbench-cards"
+title = "能带路径与能量零点"
+local_path = "cards/edges.md"
+topics = ["bands", "dos", "troubleshooting"]
+parameters = []
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"
+
+[[documents]]
+id = "workflow-handoff"
+source_id = "workbench-cards"
+title = "松弛末态与静态起点"
+local_path = "cards/handoff.md"
+topics = ["relaxation", "scf", "troubleshooting"]
+parameters = []
+version_status = "unknown"
+reviewed_at = "2026-12-12"
+ingest = "fetch"

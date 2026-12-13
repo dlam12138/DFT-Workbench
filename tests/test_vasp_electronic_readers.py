@@ -398,25 +398,51 @@ def test_native_reader_ignores_xc_name_case_but_keeps_conflicts(
 
 
 @pytest.mark.parametrize(
-    ("lines", "expected"),
+    ("lines", "scalar", "vector"),
     [
-        (" number of electron 32.0 magnetization 1.5\n number of electron 32.0 magnetization -0.187\n", -0.187),
-        (" total magnetization = 2.0\n number of electron 32.0 magnetization 1.0\n", 2.0),
-        (" number of electron 32.0 magnetization 1.0invalid\n", None),
-        (" number of electron 32.0 magnetization 1.0 0.5 0.0\n", None),
-        (" number of electron 32.0 magnetization \n", None),
+        (" number of electron 32.0 magnetization 1.5\n number of electron 32.0 magnetization -0.187\n", -0.187, None),
+        (" total magnetization = 0.0\n number of electron 32.0 magnetization 1.0\n", 0.0, None),
+        (" number of electron 32.0 magnetization 1.0 -0.5 0.0\n", None, [1.0, -0.5, 0.0]),
+        (
+            " number of electron 32.0 magnetization 1.0 -0.5 0.0\n total magnetization = -1.0 0.5 2.0\n",
+            None, [-1.0, 0.5, 2.0],
+        ),
+        (" number of electron 32.0 magnetization 1.0invalid\n", None, None),
+        (" number of electron 32.0 magnetization \n", None, None),
+        (" total magnetization = 1.0 -0.5 0.0\n total magnetization = 1.0 -0.5\n", None, None),
+        (" total magnetization = 1.0 2.0 1e999\n", None, None),
+        (" total magnetization = 1.0 2.0 3.0 4.0\n", None, None),
+        (" LSORBIT = T spin-orbit coupling\n total magnetization = 1.0\n", None, None),
+        (" total magnetization = 1.0 -0.5 0.0\n ------- Iteration 2(1) -------\n", None, None),
+        (
+            " number of electron 32.0 magnetization 1.0 -0.5 0.0\n"
+            " ------- Iteration 2(1) -------\n number of electron 32.0 magnetization 2.0\n",
+            None, None,
+        ),
+        (" total magnetization = 1.0 -0.5 0.0\n vasp.unrecognized\n", None, None),
+        (" total magnetization = 1.0 -0.5 0.0\r vasp.6.5.0\r total magnetization = 0.125\r", 0.125, None),
     ],
 )
-def test_context_reads_reported_cell_magnetization(
-    config: Config, tmp_path: Path, lines: str, expected: float | None,
+def test_vasp_readers_agree_on_reported_cell_magnetization(
+    config: Config, tmp_path: Path, lines: str, scalar: float | None, vector: list[float] | None,
 ) -> None:
     workspace, calc = write_calculation(tmp_path, ispin=2)
     outcar = calc / "OUTCAR"
-    outcar.write_text(outcar.read_text(encoding="utf-8") + lines, encoding="utf-8")
-    result = make_workbench(config, workspace).call("vasp.read_electronic_context", workspace_id="synthetic")
+    outcar.write_bytes(outcar.read_bytes() + lines.encode())
+    with make_workbench(config, workspace) as workbench:
+        context = workbench.call("vasp.read_electronic_context", workspace_id="synthetic")
+        inspection = workbench.call("vasp.inspect_calculation", workspace_id="synthetic")
+    basis = "vasp_spinor" if vector is not None else None
 
-    assert result.status.value == "ok", result.to_jsonable()
-    assert result.data["total_magnetization_muB_per_cell"] == expected
+    assert context.status.value == "ok", context.to_jsonable()
+    assert context.data["total_magnetization_muB_per_cell"] == scalar
+    assert context.data["total_magnetization_vector_muB_per_cell"] == vector
+    assert context.data["magnetization_vector_basis"] == basis
+    assert inspection.status.value in {"ok", "partial"}, inspection.to_jsonable()
+    moment = inspection.data["magnetization"] or {}
+    assert moment.get("total_magnetization_muB") == scalar
+    assert moment.get("total_magnetization_vector_muB") == vector
+    assert moment.get("magnetization_vector_basis") == basis
 
 
 @pytest.mark.parametrize(
@@ -553,6 +579,42 @@ def test_electronic_readers_reject_soc_execution_flags(
     result = make_workbench(config, workspace).call(command, workspace_id="synthetic", view=view)
     assert result.status.value == "invalid"
     assert result.errors[0].details["reason"] == "unsupported_layout"
+
+
+def test_unlabelled_poscar_retains_geometry_without_assigning_elements(config: Config, tmp_path: Path) -> None:
+    workspace, calc = write_calculation(tmp_path, include_context=False)
+    (calc / "POSCAR").write_text(
+        "GaAs\n1\n3 0 0\n0 3 0\n0 0 3\n1 1\nDirect\n0 0 0\n.5 .5 .5\n", encoding="utf-8"
+    )
+    workbench = make_workbench(config, workspace)
+    summary = workbench.call("vasp.read_electronic_context", workspace_id="synthetic")
+    assert summary.status.value == "partial" and not summary.errors
+    assert summary.data["formula"] is None and summary.data["nions"] == 2
+    assert summary.data["lattice"] == [[3, 0, 0], [0, 3, 0], [0, 0, 3]]
+    assert any("POSCAR" in warning and "element labels" in warning for warning in summary.warnings)
+    sites = workbench.call("vasp.read_electronic_context", workspace_id="synthetic", view="sites")
+    assert sites.status.value == "invalid" and sites.data is None
+    assert sites.errors[0].code == "CALCULATION_INVALID"
+    assert sites.errors[0].details["reason"] == "unsupported_layout"
+
+
+@pytest.mark.parametrize(
+    "positions",
+    [
+        "H He\n1 1\nDirect\n0 0 0\n.5 .5 .5\n",
+        "1 1\nDirect\n0 0 0 H\n.5 .5 .5 He\n",
+    ],
+    ids=["element-line", "coordinate-labels"],
+)
+def test_explicit_elements_equal_to_placeholder_names_are_valid(
+    config: Config, tmp_path: Path, positions: str
+) -> None:
+    workspace, calc = write_calculation(tmp_path, include_context=False)
+    (calc / "POSCAR").write_text("test\n1\n3 0 0\n0 3 0\n0 0 3\n" + positions, encoding="utf-8")
+    workbench = make_workbench(config, workspace)
+    sites = workbench.call("vasp.read_electronic_context", workspace_id="synthetic", view="sites")
+    assert sites.status.value == "ok"
+    assert [row["element"] for row in sites.data["rows"]] == ["H", "He"]
 
 
 def test_context_views_report_evidence_and_never_open_forbidden_files(
@@ -1235,6 +1297,7 @@ def test_kpath_nested_pages_keep_metadata_and_count_it_toward_budget(
     assert bounded.errors[0].details["reason"] == "record_limit"
 
 
+@pytest.mark.subprocess
 def test_tool_declarations_and_three_entrypoint_parity(config: Config, tmp_path: Path) -> None:
     workspace, _ = write_calculation(tmp_path)
     workbench = make_workbench(config, workspace)
@@ -1255,6 +1318,7 @@ def test_tool_declarations_and_three_entrypoint_parity(config: Config, tmp_path:
     assert cli_payload["data"]["dataset_id"] == python_result.data["dataset_id"]
 
 
+@pytest.mark.subprocess
 def test_mcp_stdio_lists_and_calls_native_readers_within_frame_limit(config: Config, tmp_path: Path) -> None:
     workspace, _ = write_calculation(tmp_path)
     make_workbench(config, workspace)

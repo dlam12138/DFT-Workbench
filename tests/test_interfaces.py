@@ -50,6 +50,7 @@ def test_python_api_same_error_shape(dftw_home: Path) -> None:
     assert result.errors[0].code == "ARGUMENT_INVALID"
 
 
+@pytest.mark.subprocess
 def test_cli_calls_same_command(dftw_home: Path) -> None:
     env = os.environ.copy()
     env["DFTW_HOME"] = str(dftw_home)
@@ -79,6 +80,7 @@ def test_cli_calls_same_command(dftw_home: Path) -> None:
     assert payload["data"]["message"] == "cli"
 
 
+@pytest.mark.subprocess
 def test_workspace_cli_init_paths_and_collect_sumo_json(dftw_home: Path, tmp_path: Path) -> None:
     config = Config.load(home=dftw_home)
     config.set_enabled_plugins(["sumo"])
@@ -158,6 +160,7 @@ def test_workspace_cli_init_paths_and_collect_sumo_json(dftw_home: Path, tmp_pat
     assert (Path(paths_payload["deliverables_path"]) / "dos-plot" / "collection_manifest.json").is_file()
 
 
+@pytest.mark.subprocess
 def test_workspace_collect_run_id_dispatch_and_argument_errors(
     dftw_home: Path,
     tmp_path: Path,
@@ -262,6 +265,7 @@ def test_setup_check_cli_returns_diagnostic_exit_code_without_runtime(
     }
 
 
+@pytest.mark.subprocess
 def test_setup_check_leaves_empty_home_for_starter_init(tmp_path: Path) -> None:
     empty_home = tmp_path / "setup-check-home"
     checked = _run_dftw(empty_home, "setup", "check")
@@ -273,6 +277,7 @@ def test_setup_check_leaves_empty_home_for_starter_init(tmp_path: Path) -> None:
     assert (empty_home / "config.toml").is_file()
 
 
+@pytest.mark.subprocess
 def test_setup_sumo_no_probe_persists_and_reads_back_config(tmp_path: Path) -> None:
     home = tmp_path / "sumo-setup-home"
     configured = _run_dftw(
@@ -296,6 +301,7 @@ def test_setup_sumo_no_probe_persists_and_reads_back_config(tmp_path: Path) -> N
     assert "sumo" in reopened.enabled_plugins
 
 
+@pytest.mark.subprocess
 def test_cli_json_is_utf8_under_gbk_console_encoding(
     dftw_home: Path, tmp_path: Path
 ) -> None:
@@ -483,6 +489,7 @@ def test_cli_json_is_utf8_under_gbk_console_encoding(
     assert expected_event_ids <= logged_event_ids
 
 
+@pytest.mark.subprocess
 def test_cli_treats_unknown_as_a_result_not_an_error(dftw_home: Path, tmp_path: Path) -> None:
     root = tmp_path / "empty-workspace"
     root.mkdir()
@@ -537,6 +544,7 @@ def test_cli_treats_unknown_as_a_result_not_an_error(dftw_home: Path, tmp_path: 
     assert payload["status"] == "unknown"
 
 
+@pytest.mark.subprocess
 def test_cli_failure_envelopes_do_not_echo_unregistered_names(dftw_home: Path) -> None:
     canary = "F04-CLI-NAME-CANARY"
     unknown_command = subprocess.run(
@@ -704,10 +712,11 @@ def _mcp_tool_payload(dftw_home: Path, name: str, arguments: dict) -> dict:
     return json.loads(result["content"][0]["text"])
 
 
+@pytest.mark.subprocess
 def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) -> None:
     config = Config.load(home=dftw_home)
     default_python_tools = Workbench(config).list_tools()
-    assert len(default_python_tools) == 15
+    assert len(default_python_tools) == 21
     assert "vasp_check_stage_handoff" in {tool["name"] for tool in default_python_tools}
 
     config.set_enabled_plugins(["vasp", "data_export", "compute_jobs"])
@@ -724,6 +733,7 @@ def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) ->
         assert compute_tool["inputSchema"]["properties"]["result_set"]["enum"] == ["basic", "dos", "band"]
 
 
+@pytest.mark.subprocess
 @pytest.mark.skipif(os.name != "nt", reason="The local compute workflow is Windows-host only.")
 def test_compute_prepare_result_sets_match_through_all_three_entries(
     dftw_home: Path,
@@ -904,6 +914,7 @@ def _mcp_tool_payload_with_capture(
     return json.loads(call_response)["result"]
 
 
+@pytest.mark.subprocess
 def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
     env = os.environ.copy()
     env["DFTW_HOME"] = str(dftw_home)
@@ -945,7 +956,8 @@ def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
         assert {"core_echo", "vasp_plugin_info", "data_export_export", "data_export_validate"} <= names
         assert "data_export_export_electronic" in names
         assert "vasp_check_stage_handoff" in names
-        assert len(names) == 15
+        assert "data_export_export_table" in names
+        assert len(names) == 21
         assert not any(name.startswith("electronic_structure_") for name in names)
 
         proc.stdin.write(
@@ -972,6 +984,7 @@ def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
             proc.stderr.close()
 
 
+@pytest.mark.subprocess
 def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
     config = Config.load(home=dftw_home)
     config.set_enabled_plugins(["vasp"])
@@ -1009,7 +1022,12 @@ def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
         proc.stdin.flush()
         names = {tool["name"] for tool in _read_message(proc)["result"]["tools"]}
-        assert len(names) == 12
+        assert len(names) == 17
+        assert "vasp_read_bader" in names
+        assert "vasp_read_xdatcar" in names
+        assert "vasp_read_vibrations" in names
+        assert "vasp_audit_static_terms" in names
+        assert "vasp_read_structure" in names
         assert "vasp_plugin_info" in names
         assert "vasp_check_stage_handoff" in names
         assert "data_export_export" not in names
@@ -1022,7 +1040,191 @@ def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
             proc.stderr.close()
 
 
-def test_vasp_scan_workspace_is_identical_through_all_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection,expected_status", [
+    ("vasp.read_bader", {"limit": 1}, "partial"),
+    ("structure_analysis.bader_sites", {
+        "source": "CONTCAR", "length_unit": "angstrom", "density_kind": "electron_density",
+    }, "partial"),
+    ("structure_analysis.bader_sites", {
+        "source": "CONTCAR", "length_unit": "bohr", "density_kind": "electron_density",
+    }, "unknown"),
+])
+def test_bader_tools_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict, expected_status: str,
+) -> None:
+    from bader_fixtures import GEOMETRY, acf
+
+    root = tmp_path / "basins"
+    root.mkdir()
+    (root / "CONTCAR").write_text(GEOMETRY, encoding="utf-8")
+    (root / "ACF.dat").write_text(acf(), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "structure_analysis"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == expected_status
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection,expected_status", [
+    ("vasp.read_xdatcar", {"end_frame": 3, "stride": 2, "site_indices": [2], "limit": 1}, "ok"),
+    ("structure_analysis.trajectory", {"start_frame": 2, "pair": [1, 2], "periodic_axes": "ab"}, "partial"),
+])
+def test_trajectory_tools_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict, expected_status: str,
+) -> None:
+    from trajectory_fixtures import xdatcar
+
+    root = tmp_path / "trajectory"
+    root.mkdir()
+    (root / "XDATCAR").write_text(xdatcar(), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "structure_analysis"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == expected_status
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection,expected_status", [
+    ("vasp.read_vibrations", {"limit": 1}, "partial"),
+    ("vasp.read_vibrations", {"assume_default_masses": True}, "partial"),
+    ("thermodynamics.harmonic", {"assume_default_masses": True, "temperature_k": 0, "translation_modes": [4, 5, 6]}, "partial"),
+    ("thermodynamics.ideal_gas", {
+        "temperature_k": 298.15, "pressure_pa": 100000, "geometry": "linear", "assume_default_masses": True,
+        "symmetry_number": 2, "electronic_degeneracy": 1, "rigid_modes": [2, 3, 4, 5, 6],
+    }, "partial"),
+    ("thermodynamics.harmonic", {"temperature_k": 300}, "unknown"),
+    ("thermodynamics.harmonic", {"temperature_k": 0, "translation_modes": [4, 5, 6]}, "partial"),
+    ("thermodynamics.ideal_gas", {
+        "temperature_k": 298.15, "pressure_pa": 100000, "geometry": "linear",
+        "symmetry_number": 2, "electronic_degeneracy": 1, "rigid_modes": [2, 3, 4, 5, 6],
+    }, "partial"),
+])
+def test_vibration_tools_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict, expected_status: str,
+) -> None:
+    from vibration_fixtures import modes_text, modes_with_defaults
+
+    root = tmp_path / "molecule"
+    root.mkdir()
+    fixture = modes_with_defaults if selection.get("assume_default_masses") else modes_text
+    (root / "OUTCAR").write_text(fixture(), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "thermodynamics"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == expected_status
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection,expected_status", [
+    ("vasp.audit_static_terms", {
+        "calculation_paths": ["ads", "clean", "gas"], "roles": ["periodic", "periodic", "isolated"],
+    }, "partial"),
+    ("catalysis.adsorption_energy", {
+        "adsorbed_path": "ads", "clean_path": "clean", "reference_path": "gas", "reference_kind": "half_diatomic",
+    }, "partial"),
+    ("catalysis.reaction_energy", {
+        "calculation_paths": ["ads", "clean", "gas"], "roles": ["periodic", "periodic", "isolated"],
+        "coefficients": [2, -2, -1],
+    }, "partial"),
+    ("catalysis.reaction_energy", {
+        "calculation_paths": ["ads", "clean", "gas"], "roles": ["periodic", "periodic", "isolated"],
+        "coefficients": [1, -1, -1],
+    }, "unknown"),
+    ("catalysis.barrier", {
+        "initial_path": "ads", "transition_path": "candidate", "final_path": "final",
+    }, "partial"),
+    ("catalysis.barrier", {
+        "initial_path": "ads", "transition_path": "permuted", "final_path": "final",
+    }, "unknown"),
+])
+def test_static_chemistry_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict, expected_status: str,
+) -> None:
+    from static_fixtures import adsorption_fixture, static_case
+
+    root = tmp_path / "chemistry"
+    root.mkdir()
+    adsorption_fixture(root)
+    static_case(root, "candidate", ["Si", "Si", "H"], -13, shift=0.04)
+    if selection.get("transition_path") == "permuted":
+        static_case(root, "permuted", ["Si", "Si", "H"], -13,
+                    coordinates=[(0.2, 0.1, 0.2), (0, 0.1, 0.2), (0.4, 0.1, 0.2)])
+    static_case(root, "final", ["Si", "Si", "H"], -14.2, shift=0.1)
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "catalysis"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == expected_status
+    if selection.get("transition_path") == "permuted":
+        assert expected["data"]["forward_barrier_eV"] is None
+        assert expected["data"]["audit"]["conflicts"][0]["code"] == "geometry.repeated_state"
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection", [
+    ("vasp.read_structure", {"source": "CONTCAR", "limit": 1}),
+    ("structure_analysis.distance", {"site_a": 1, "site_b": 2}),
+    ("structure_analysis.neighbors", {"site_index": 1, "cutoff_a": 1.5, "periodic_axes": "ab"}),
+    ("structure_analysis.relaxation", {"constraint_tolerance": 0.0001}),
+    ("structure_analysis.relaxation", {"check_site_order": True, "limit": 1}),
+])
+def test_structure_tools_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict,
+) -> None:
+    root = tmp_path / "geometry"
+    root.mkdir()
+    text = "test\n1\n3 0 0\n1 3 0\n0 0 4\nO H\n1 1\nSelective dynamics\nDirect\n0 0 0 F F F\n0.9 0 0 T T T\n"
+    (root / "POSCAR").write_text(text, encoding="utf-8")
+    (root / "CONTCAR").write_text(text.replace("0 0 0 F", "0 0.1 0 F"), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "structure_analysis"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == ("partial" if command == "structure_analysis.relaxation" else "ok")
+    if selection.get("check_site_order"):
+        assert expected["data"]["site_order_check"]["outcome"] == "file_order_minimum"
+        assert expected["data"]["rows"][0]["geometric_final_site"] == 1
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("fingerprint", [None, "p0_sha256"])
+def test_vasp_scan_workspace_is_identical_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, fingerprint: str | None
+) -> None:
     root = tmp_path / "data"
     calc = root / "calc-001"
     calc.mkdir(parents=True)
@@ -1032,10 +1234,14 @@ def test_vasp_scan_workspace_is_identical_through_all_three_entries(dftw_home: P
 
     WorkspaceRegistry(Config.load(home=dftw_home)).add(name="project", path=root, workspace_id="project")
 
-    python_payload = Workbench.from_config(home=dftw_home).call(
-        "vasp.scan_workspace", workspace_id="project"
-    ).to_jsonable()
+    params = {"workspace_id": "project"}
+    if fingerprint:
+        params["fingerprint"] = fingerprint
+    python_payload = Workbench.from_config(home=dftw_home).call("vasp.scan_workspace", **params).to_jsonable()
     assert python_payload["status"] == "ok"
+    assert ("fingerprints" in python_payload["data"]) == bool(fingerprint)
+    if fingerprint:
+        assert python_payload["data"]["fingerprints"]["hashed"] == 1
 
     env = os.environ.copy()
     env["DFTW_HOME"] = str(dftw_home)
@@ -1050,7 +1256,7 @@ def test_vasp_scan_workspace_is_identical_through_all_three_entries(dftw_home: P
             "call",
             "vasp.scan_workspace",
             "--params",
-            '{"workspace_id":"project"}',
+            json.dumps(params),
         ],
         capture_output=True,
         text=True,
@@ -1062,12 +1268,13 @@ def test_vasp_scan_workspace_is_identical_through_all_three_entries(dftw_home: P
     assert completed.returncode == 0, completed.stderr
     cli_payload = json.loads(completed.stdout)
 
-    mcp_payload = _mcp_tool_payload(dftw_home, "vasp_scan_workspace", {"workspace_id": "project"})
+    mcp_payload = _mcp_tool_payload(dftw_home, "vasp_scan_workspace", params)
 
     assert cli_payload == python_payload
     assert mcp_payload == python_payload
 
 
+@pytest.mark.subprocess
 def test_non_finite_number_is_rejected_through_all_three_entries(dftw_home: Path) -> None:
     Config.load(home=dftw_home).set_enabled_plugins(["vasp", "data_export", "sumo"])
 
@@ -1179,6 +1386,7 @@ ISIF = 2
     )
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     ("versions", "comparability"),
     [
@@ -1253,6 +1461,7 @@ def test_compare_calculations_has_same_python_cli_and_actual_mcp_result(
     assert mcp_payload["data"]["scan_points"][1]["energy_eV"] == -10.1
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("version_conflict", [None, "between_calculations", "within_calculation"])
 def test_convergence_has_same_python_cli_and_actual_mcp_result(
     dftw_home: Path, tmp_path: Path, version_conflict: str | None
@@ -1297,6 +1506,40 @@ def test_convergence_has_same_python_cli_and_actual_mcp_result(
     assert python_payload == json.loads(completed.stdout) == mcp_payload
 
 
+@pytest.mark.subprocess
+def test_unconverged_xml_keeps_evidence_without_exposing_workspace(dftw_home: Path, tmp_path: Path) -> None:
+    from pymatgen.io.vasp.outputs import UnconvergedVASPWarning
+
+    marker = "private-xml-workspace"
+    workspace = tmp_path / marker
+    workspace.mkdir()
+    xml = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+    xml = xml.replace('name="NELM" type="int">60', 'name="NELM" type="int">1')
+    xml = xml.replace('name="IBRION" type="int">0', 'name="IBRION" type="int">2')
+    xml = xml.replace('name="NSW" type="int">0', 'name="NSW" type="int">3')
+    xml = xml.replace('<separator name="electronic">', '<separator name="electronic"><i name="NSW" type="int">3</i>')
+    (workspace / "vasprun.xml").write_text(xml, encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    WorkspaceRegistry(config).add(name="project", path=workspace, workspace_id="project")
+    args = {"workspace_id": "project"}
+    command = "vasp.inspect_calculation"
+    with pytest.warns(UnconvergedVASPWarning) as caught:
+        payload = Workbench(config).call_dict(command, **args)
+    assert payload["data"]["convergence"]["electronic"] == "not_converged"
+    assert "vasprun.xml reports converged_electronic=false." in payload["data"]["convergence"]["evidence"]
+    assert all(marker not in str(warning.message) for warning in caught)
+    assert marker not in json.dumps(payload)
+    cli_result = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert cli_result.returncode == 0 and json.loads(cli_result.stdout) == payload
+    assert marker not in cli_result.stderr
+    capture = tmp_path / "capture"
+    mcp = _mcp_tool_payload_with_capture(dftw_home, "vasp_inspect_calculation", args, capture)
+    assert mcp["structuredContent"] == json.loads(mcp["content"][0]["text"]) == payload
+    assert marker.encode() not in (capture / "stderr.bin").read_bytes()
+    assert marker.encode() not in (capture / "stdout.wire").read_bytes()
+
+
+@pytest.mark.subprocess
 def test_outcar_warning_does_not_expose_source_text_through_mcp(dftw_home: Path, tmp_path: Path) -> None:
     workspace = tmp_path / "warning-input"
     workspace.mkdir()
@@ -1313,6 +1556,7 @@ def test_outcar_warning_does_not_expose_source_text_through_mcp(dftw_home: Path,
     assert "SYNTHETIC-WARNING-CANARY" not in json.dumps(payload)
 
 
+@pytest.mark.subprocess
 def test_compare_version_delimiters_match_python_cli_and_response_first_mcp(
     dftw_home: Path, tmp_path: Path
 ) -> None:
@@ -1660,6 +1904,7 @@ def test_compare_version_delimiters_match_python_cli_and_response_first_mcp(
     (capture_root / "entry-results.json").write_text(json.dumps(final_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+@pytest.mark.subprocess
 def test_compare_raw_outcar_version_bytes_match_python_cli_and_response_first_mcp(
     dftw_home: Path, tmp_path: Path
 ) -> None:
@@ -2080,6 +2325,7 @@ def test_compare_raw_outcar_version_bytes_match_python_cli_and_response_first_mc
     )
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     ("case", "calculation_paths", "expected_readable", "expected_failed"),
     [
@@ -2209,6 +2455,7 @@ def test_compare_zero_or_one_readable_inputs_match_python_cli_and_actual_mcp(
     )
 
 
+@pytest.mark.subprocess
 def test_three_entry_public_ranking_retains_blocker_and_identity_unknown(
     dftw_home: Path, tmp_path: Path
 ) -> None:
@@ -2306,3 +2553,115 @@ def test_three_entry_public_ranking_retains_blocker_and_identity_unknown(
         "analysis_scope": "full_request",
     }
     assert [item["requested_index"] for item in data["calculations"]] == [1, 2, 3]
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("command,selection,status", [
+    ("qe.inspect_calculation", {"target_pressure_kbar": 3}, "ok"),
+    ("qe.read_scf", {"view": "iterations", "limit": 2}, "partial"),
+    ("qe.read_forces", {"cycle_index": 2, "limit": 1, "target_pressure_kbar": 0}, "partial"),
+    ("qe.read_forces", {"cycle_index": 3}, "unknown"),
+])
+def test_qe_through_all_three_entries(
+    dftw_home: Path, tmp_path: Path, command: str, selection: dict, status: str,
+) -> None:
+    from qe_fixtures import relax
+
+    root = tmp_path / "calculation"
+    root.mkdir()
+    (root / "vc-relax.out").write_text(relax(forces=status != "unknown"), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["qe"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", "source": "vc-relax.out", **selection}
+    expected = Workbench(config).call_dict(command, **args)
+    assert expected["status"] == status
+    completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    assert completed.returncode == 0, completed.stderr
+    mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+    assert not mcp["isError"]
+    assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+    assert "private-source-do-not-echo" not in completed.stdout + completed.stderr + json.dumps(mcp)
+
+
+@pytest.mark.subprocess
+def test_qe_malformed_output_through_all_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+    from qe_fixtures import HEADER, cycle
+
+    root = tmp_path / "pw"
+    root.mkdir()
+    (root / "pw.out").write_text(HEADER + cycle("private-source-do-not-echo"), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["qe"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project"}
+    expected = Workbench(config).call_dict("qe.inspect_calculation", **args)
+    completed = _run_dftw(dftw_home, "--json", "call", "qe.inspect_calculation", "--params", json.dumps(args))
+    assert completed.returncode != 0
+    mcp = _mcp_tool_result(dftw_home, "qe_inspect_calculation", json.dumps(args))
+    assert mcp["isError"]
+    responses = expected, json.loads(completed.stdout), mcp["structuredContent"], json.loads(mcp["content"][0]["text"])
+    for response in responses:
+        assert response["errors"][0]["code"] == "CALCULATION_INVALID"
+        assert response["errors"][0]["details"]["reason"] == "pw_number"
+    assert "private-source-do-not-echo" not in completed.stdout + completed.stderr + json.dumps(mcp)
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("dataset,fmt,opts,status", [
+    ("qe_forces", "csv", {"target_pressure_kbar": 3}, "ok"),
+    ("bader", "json", {}, "partial"),
+])
+def test_export_scientific_table_through_three_entries(
+    dftw_home: Path, tmp_path: Path, dataset: str, fmt: str, opts: dict, status: str,
+) -> None:
+    from bader_fixtures import acf
+    from qe_fixtures import relax
+
+    root = tmp_path / "tables"
+    root.mkdir()
+    (root / "pw.out").write_text(relax(), encoding="utf-8")
+    (root / "ACF.dat").write_text(acf(), encoding="utf-8")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "qe", "data_export"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    wb = Workbench(config)
+    command = "data_export.export_table"
+
+    def args(label):
+        return dict(workspace_id="project", dataset=dataset, format=fmt, output_path=f"{label}.{fmt}", **opts)
+
+    python = wb.call_dict(command, **args("python"))
+    cli = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args("cli")))
+    assert cli.returncode == 0, cli.stderr
+    mcp = _mcp_tool_result(dftw_home, "data_export_export_table", json.dumps(args("mcp")))
+    assert not mcp["isError"] and mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+    results = [python, json.loads(cli.stdout), mcp["structuredContent"]]
+    assert "private-source-do-not-echo" not in json.dumps(results) + cli.stderr
+    assert all(r["status"] == status for r in results)
+    assert len({r["data"]["publication"]["operation_id"] for r in results}) == 3
+    baseline = python["data"]
+    for label, result in zip(("python", "cli", "mcp"), results, strict=True):
+        assert result["warnings"] == python["warnings"]
+        data = result["data"]
+        assert data["output_path"] == args(label)["output_path"]
+        for key in ("output_sha256", "row_count", "columns", "verification"):
+            assert data[key] == baseline[key]
+        for key in ("table", "source_files", "status", "warnings", "staged_numeric_readback"):
+            assert data["manifest"][key] == baseline["manifest"][key]
+    check = {"manifest_path": baseline["manifest_path"]}
+    expected = wb.call_dict("data_export.validate", **check)
+    assert expected["data"]["verified"] and expected["data"]["status"] == status
+    cli = _run_dftw(dftw_home, "--json", "call", "data_export.validate", "--params", json.dumps(check))
+    assert cli.returncode == 0 and json.loads(cli.stdout) == expected
+    assert _mcp_tool_payload(dftw_home, "data_export_validate", check) == expected
+
+
+@pytest.mark.subprocess
+def test_table_selection_error_is_consistent_across_entry_points(dftw_home: Path) -> None:
+    command = "data_export.export_table"
+    args = {"workspace_id": "p", "dataset": "trajectory", "format": "json", "stride": 3}
+    result = Workbench(Config.load(home=dftw_home)).call_dict(command, **args)
+    cli = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+    mcp = _mcp_tool_result(dftw_home, "data_export_export_table", json.dumps(args))
+    assert cli.returncode != 0 and mcp["isError"]
+    for reply in (result, json.loads(cli.stdout), mcp["structuredContent"], json.loads(mcp["content"][0]["text"])):
+        assert reply["status"] == "invalid" and reply["errors"][0]["code"] == "ARGUMENT_INVALID"

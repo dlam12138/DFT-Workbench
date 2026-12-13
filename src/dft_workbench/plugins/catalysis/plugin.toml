@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "catalysis"
+version = "0.1.0"
+api_version = "1"
+kind = "analysis"
+description = "Conservative adsorption, surface reaction and candidate barrier analysis."
+entrypoint = "dft_workbench.plugins.catalysis.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

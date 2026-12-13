@@ -49,6 +49,8 @@ component manifests. It carries explicit display and scientific-status warnings.
   Questaal band+DOS are rejected because the installed public branch does not support
   them. Stacked spin projections remain available with a capability warning because
   Sumo 3.0.0 contains an upstream spin-handling TODO.
+  For VASP SOC and noncollinear bands, a single backend `up` channel carries
+  spin-summed orbital projections. The result warns about that channel label.
 - **dosplot:** VASP, CASTEP and Questaal total/selected DOS using exact code-specific
   companions. Missing CASTEP `.pdos_bin` cannot satisfy a PDOS request. The adapter
   does not claim VASP-style Fermi shifting for Questaal.
@@ -64,6 +66,28 @@ component manifests. It carries explicit display and scientific-status warnings.
 - **kgen:** VASP, CASTEP and Questaal structures; supported symmetry/path methods,
   custom path and labels, split control, hybrid VASP IBZKPT and CASTEP phonon path.
   Upstream `make_folders` is fixed to false to prevent source calculation-file copies.
+
+On 2026-12-03, the VASP hybrid band preflight for `bandplot` and `bandstats` was
+extended to verify the ordered zero-weight suffix and its matching explicit reciprocal
+KPOINTS. This confirms that the installed reader selects path points from each original
+XML.
+
+The typed band operations also accept separate XML eigenvalues with a matching
+adjacent `KPOINTS_OPT`. The worker checks the labeled reciprocal line path and its
+eigenvalues before the installed reader selects them. The upstream Fermi reference
+comes from the regular dataset. For a projection request the XML must report VASP
+6.5.0 or later and contain the independent site-and-orbital projection table with
+matching dimensions and finite, nonnegative weights. VASP 6.5.0 fixed the prior
+XML projection writer. [VASP changelog](https://vasp.at/wiki/Changelog#6.5.0)
+The checks and public diagnostics are documented in the [Sumo agent guide](../SUMO_AGENT_GUIDE.md).
+
+For `bandstats` on one independent path, the primary Fermi level can cross a band
+even when the path has a sampled gap at the same electronic filling. When both
+datasets provide a consistent per-spin band partition, the executed electron
+count agrees, and the path DOS Fermi value separates the bands, the adapter uses
+that value for the path analysis. It passes the validated band structure to
+Sumo's public branch and effective-mass helpers and records both Fermi
+observations in the result.
 
 All other upstream signature parameters are direct, structured-safe, adapter-aliased
 or server-managed, as enumerated dynamically in `sumo.capabilities` and frozen in the

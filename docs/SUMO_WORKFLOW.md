@@ -144,16 +144,19 @@ Agent 的操作选择与参数语义详见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.m
 
 | 需求 | 固定工具 | 支持的上游输入 | 参数示例 |
 |---|---|---|---|
-| 能带、投影能带、能带 + DOS | `sumo.bandplot` | VASP XML、CASTEP `.bands`、Questaal `bnds.ext`；VASP 可给 split XML 与对应 line-mode KPOINTS | `projection_selection`, `mode=rgb/stacked`, `normalise`, `spin`, `dos_file`, selector 和图形参数 |
+| 能带、投影能带、能带 + DOS | `sumo.bandplot` | VASP XML、CASTEP `.bands`、Questaal `bnds.ext`；VASP 分段 XML 各配对应 KPOINTS | `projection_selection`, `mode=rgb/stacked`, `normalise`, `spin`, `dos_file`, selector 和图形参数 |
 | 总 DOS、PDOS | `sumo.dosplot` | VASP XML、CASTEP `.bands`、Questaal `dos.ext`，按 code 收集 `.cell`、`.pdos_bin`、`site.ext`、`tdos.ext` | `elements`, `lm_orbitals`, `atoms`, `spin`, `subplot`, broadening 和零点 |
 | 声子色散、可选 DOS / overlay | `sumo.phonon_bandplot` | Phonopy `FORCE_SETS`、`FORCE_CONSTANTS`、受限 HDF5、safe `band.yaml`；CASTEP `.phonon` | `dim`, `born`, `qmesh`, primitive axis, custom path, units, safe JSON overlay |
 | 光学响应 | `sumo.optplot` | VASP dielectric XML 或 Questaal `opt.ext` / `eps_bse.out` | 六种 modes、平均/trace、eV/nm、每个输入的 label/band gap 与边界 |
-| 带边、有效质量 | `sumo.bandstats` | 一个或多个 VASP line-mode XML 与 KPOINTS | 抛物/非抛物拟合、邻近 k 点数、简并容差 |
+| 带边、有效质量 | `sumo.bandstats` | VASP XML 与对应 KPOINTS，独立路径另配 `KPOINTS_OPT` | 抛物/非抛物拟合、邻近 k 点数、简并容差 |
 | 生成 band/phonon 路径 | `sumo.kgen` | VASP structure、CASTEP `.cell`、Questaal site/init structure | 路径算法、density、对称性、split、cartesian 或自定义分支；VASP 可附 IBZKPT |
 
 ### 能力与输入组合
 
 - 能力由请求和真实文件决定，不按材料名称拒绝。
+- VASP XML 有独立 `KPOINTS_OPT` 本征值时，保留同目录的带标签倒空间 line-mode `KPOINTS_OPT` 和配套 KPOINTS。`bandplot` 与 `bandstats` 核对该路径并读取独立本征值。用计算自身的主网格费米能或所需能量参考绘图。
+- 在独立路径上画轨道投影时，使用 VASP 6.5.0 或更新版本写出的带逐位点、逐轨道数据的 XML。该图使用同一 XML 中的 `projected_kpoints_opt`。单份 XML 的 `bandstats` 可在主网格参考穿带时核对占据并采用独立路径参考，详细条件和诊断见 [Sumo Agent 指南](SUMO_AGENT_GUIDE.md)。
+- VASP 杂化能带位于主 XML 数据时，使用正权重网格及其后的零权重路径，配套显式倒空间 KPOINTS。分段时每段都要满足此条件。详细错误与配套文件规则见 [代理指南](SUMO_AGENT_GUIDE.md#参考能量和组合)。
 - Questaal band + DOS 在 Sumo 3.0.0 中没有实现；请求返回稳定错误。
 - CASTEP 投影需要匹配 `.pdos_bin`，Questaal 需要 code-specific 辅件；缺失项会在输入完整性信息中列出或在必需时拒绝。
 - Questaal DOS 不自动做 VASP 风格 Fermi shift。
@@ -165,6 +168,7 @@ Agent 的操作选择与参数语义详见 [SUMO_AGENT_GUIDE](SUMO_AGENT_GUIDE.m
 ### 选择器、输入快照与输出
 
 - 选择器使用有限字符串数组，例如 `elements=["Sn:s,p", "I:p"]`、`atoms=["Sn:0,1"]`、`projection_selection=["Sn.s", "I.p"]`。
+- SOC 或非共线 VASP 的单通道投影能带绘制 spinor 的总轨道权重。省略 `spin` 即可保留该通道。回读中的 `up` 为后端通道标签，磁化三分量属于独立的投影量。
 - 自定义 k 路径用受限字符串描述坐标分支；矩阵使用有界扁平数字数组。
 - 样式和字体只接受 allowlist，图尺寸/DPI和数据量有服务端上限。
 - 每个输入和精确 companion 都通过 WorkspaceRegistry 单独解析、哈希并快照；上游只在新 run 内执行。
@@ -218,6 +222,7 @@ dftw workspace collect catalyst --task band-dos --sumo-manifest "sumo/RUN_ID/man
 ### 绘图数据与回读
 
 - operation 图的 `plot_data.json` 使用 `dftw.sumo.plot-data/2`，只保留科学数据 artist，含单位、通道、RGBA、线型、散点大小；参考线和图例代理不计数。
+- `bandplot` 联图左边是能带，右边是 DOS，宽度比为 3∶1，纵轴为共同参考下的能量。横轴单位随面板记录，分别为 `1/angstrom` 与 `states/eV/cell`。
 - 电子图另有 `source_data.json` 保存上游解析后的源坐标序列及实际零点。
 - `sumo.validate` 重新解析并比较坐标，拒绝非有限科学点，不信任已有布尔结果。
 - 投影 render attributes 回读和 orbital-weight 科学验收分开；后者仍未评估。

@@ -170,6 +170,7 @@ def test_init_preserves_nonempty_inbox_bytes(config: Config, tmp_path: Path) -> 
     assert calculation.read_bytes() == b"user-owned original bytes\x00\n"
 
 
+@pytest.mark.subprocess
 def test_default_checkout_inbox_is_separate_and_git_ignored(config: Config, tmp_path: Path) -> None:
     repo_root = tmp_path / "checkout"
     repo_root.mkdir()
@@ -412,6 +413,7 @@ def test_collect_sumo_rejects_registered_workspace_under_deliverables_without_wr
     assert _hash_tree(config.security.output_root) == before
 
 
+@pytest.mark.subprocess
 def test_collect_rejects_parent_replaced_by_junction_before_publication(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

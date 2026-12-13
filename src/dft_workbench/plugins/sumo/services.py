@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -111,15 +112,19 @@ class SumoService:
         staged = []
         try:
             for role, name, _, path, digest, identity in sources:
-                if _identity(path) != identity or sha256_file(path) != digest:
+                if _identity(path) != identity:
                     raise WorkbenchError(
                         ErrorCode.PLOT_VERIFICATION_FAILED, "Input or its parent changed before snapshot preparation."
                     )
                 target = inputs / role / name
                 target.parent.mkdir(exist_ok=True)
                 staged.append(target)
-                shutil.copyfile(path, target)
-                if sha256_file(target) != digest or _identity(path) != identity or sha256_file(path) != digest:
+                copy_hash = hashlib.sha256()
+                with path.open("rb") as src, target.open("xb") as dst:
+                    while chunk := src.read(1024 * 1024):
+                        copy_hash.update(chunk)
+                        dst.write(chunk)
+                if copy_hash.hexdigest() != digest or _identity(path) != identity:
                     raise WorkbenchError(
                         ErrorCode.PLOT_VERIFICATION_FAILED, "Input changed during snapshot preparation."
                     )

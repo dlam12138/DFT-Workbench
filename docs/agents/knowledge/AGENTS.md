@@ -8,6 +8,8 @@
 
 SQLite/FTS5 是可重建索引，不是唯一内容副本。API、源目录 schema、规范化文件、active 指针与 DB 各有版本，不能用单个 schema_version 代替全部。维护命令虽经 Runtime 注册，但没有模型 tool 声明；Python 本地管理也不等于 MCP 授权。
 
+`verification.py` 从只读连接备份已发布代次，再在临时副本运行可写的 FTS5 完整性检查。与旧布局及 MinerU 共存时，核对修订规则和分段策略，避免把当前目录覆盖值误当原始引用。
+
 `benchmark.py` 编排本地评测并复用 `bench.py` 的指标，`benchmark_state.py` 检查评测状态与报告边界。
 
 ## 独有开发要求与历史风险
@@ -25,8 +27,8 @@ SQLite/FTS5 是可重建索引，不是唯一内容副本。API、源目录 sche
 ## 验证与同步
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q tests/test_knowledge.py
-.\.venv\Scripts\python.exe -m pytest -q tests/test_knowledge.py -k mineru
+.\.venv\Scripts\python.exe -m pytest -q tests/test_knowledge.py tests/test_knowledge_lifecycle.py tests/test_knowledge_mineru.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_knowledge_mineru.py -k mineru
 ```
 
 测试覆盖读写并发、不可变引用、撤回/恢复各失败点、current state、双语/版本/分页及 PDF/OCR；可选环境导致的 skip 单列。MinerU 用受限 fake site（`mineru.parser.parse`、`pypdfium2`、精确 dist-info）覆盖两页原生/OCR、页码、跨页短文本、限额、错误不外泄、模型篡改/缺失、身份不匹配、状态、禁止旧 OCR 回退和非 PDF 身份不变；真实 4.2.3 验收由主协调在隔离解释器完成，不在测试中下载/联网。模型暴露变化加 interfaces/MCP 测试，starter 资源变化加 starter/delivery 测试。生产资料不为测试而重建、迁移或重抓；使用临时 catalog/home。同步 KNOWLEDGE、DATA_SCHEMA、API/SECURITY、OCR_BACKEND 和相关 ADR；大设计/任务文件继续保留历史时态。

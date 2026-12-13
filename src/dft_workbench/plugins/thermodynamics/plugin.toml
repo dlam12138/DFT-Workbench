@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "thermodynamics"
+version = "0.1.0"
+api_version = "1"
+kind = "analysis"
+description = "Conditional harmonic and ideal-gas thermodynamic corrections from OUTCAR modes."
+entrypoint = "dft_workbench.plugins.thermodynamics.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

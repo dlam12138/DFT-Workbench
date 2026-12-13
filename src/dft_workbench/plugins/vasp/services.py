@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import json
-import math
 import os
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
-from ...core.models import Status
+from ...core.models import SourceFile, Status
 from ...core.provenance import source_file
 from .comparison_policy import (
     ENERGY_QUANTITIES,
@@ -25,12 +24,20 @@ from .comparison_policy import (
 from .convergence_evidence import inspect_convergence
 from .energy_evidence import build_energy_evidence, select_energies
 from .inspection_evidence import build_parameter_evidence, build_version_evidence, outcar_potcar_fallback
-from .parser.inputs import parse_incar, parse_kpoints, parse_potcar_metadata, parse_structure, pymatgen_version
+from .parser.inputs import (
+    MissingSpeciesError,
+    parse_incar,
+    parse_kpoints,
+    parse_potcar_metadata,
+    parse_structure,
+    pymatgen_version,
+)
 from .parser.oszicar import _is_access_denied, parse_oszicar
-from .parser.outcar import parse_outcar
+from .parser.outcar import parse_outcar, parse_outcar_with_identity
 from .parser.vasprun import parse_vasprun
+from .scan_fingerprints import P0_FILES, fingerprint_scan
 
-P0_FILES = ("OUTCAR", "OSZICAR", "vasprun.xml", "INCAR", "KPOINTS", "POSCAR", "CONTCAR")
+_DEFAULT_PARSE_OUTCAR = parse_outcar
 
 
 @dataclass
@@ -47,6 +54,9 @@ def _try_parse(path: Path | None, parser: Callable[[Path], Any], label: str, war
         return parser(path)
     except WorkbenchError:
         raise
+    except MissingSpeciesError:
+        warnings.append(f"{label} has no reliable element labels. Its structure was omitted.")
+        return None
     except Exception:
         warnings.append(f"{label} could not be parsed; the raw file was not modified.")
         return None
@@ -67,36 +77,6 @@ def _dedupe(items: list[str]) -> list[str]:
             seen.add(item)
             result.append(item)
     return result
-
-
-def _cell_volume(lattice: list[list[float]] | None) -> float | None:
-    if not lattice or len(lattice) != 3:
-        return None
-    a, b, c = lattice
-    cross = [
-        b[1] * c[2] - b[2] * c[1],
-        b[2] * c[0] - b[0] * c[2],
-        b[0] * c[1] - b[1] * c[0],
-    ]
-    return abs(sum(a[index] * cross[index] for index in range(3)))
-
-
-def _kpoints_signature(item: dict[str, Any]) -> tuple[Any, str, str]:
-    kpoints = item.get("kpoints") or {}
-    return (
-        kpoints.get("style"),
-        json.dumps(kpoints.get("kpts"), sort_keys=True),
-        json.dumps(kpoints.get("kpts_shift"), sort_keys=True),
-    )
-
-
-def _volumes_differ(values: list[float | None]) -> bool:
-    if any(value is None for value in values):
-        return len(set(values)) > 1
-    return any(
-        not math.isclose(value, values[0], rel_tol=1e-6, abs_tol=1e-6)  # type: ignore[arg-type]
-        for value in values[1:]
-    )
 
 
 class VaspService:
@@ -177,6 +157,13 @@ class VaspService:
             allow_root=True,
         )
         files = {name: self._calculation_file(workspace_id, root, base, name) for name in P0_FILES}
+        return self.inspect_files(workspace_id, base, files, static_terms=False)
+
+    def inspect_files(
+        self, workspace_id: str, base: Path, files: dict[str, Path | None], *, static_terms: bool
+    ) -> ServiceResult:
+        """Inspect already guarded P0 files. Static terms never probe a sibling POTCAR."""
+        root = self._workspace_root(workspace_id)
         present = {name: path is not None for name, path in files.items()}
         if not any(present.values()):
             raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "No recognized P0 VASP files were found.")
@@ -187,9 +174,18 @@ class VaspService:
 
         incar = _try_parse(files["INCAR"], parse_incar, "INCAR", warnings)
         kpoints = _try_parse(files["KPOINTS"], parse_kpoints, "KPOINTS", warnings)
-        outcar = _try_parse(files["OUTCAR"], parse_outcar, "OUTCAR", warnings)
+        outcar_size_bytes: int | None = None
+        outcar_sha256: str | None = None
+        read_outcar = partial(parse_outcar, static_terms=True) if static_terms else parse_outcar
+        read_xml = partial(parse_vasprun, static_terms=True) if static_terms else parse_vasprun
+        if files["OUTCAR"] is not None and parse_outcar is _DEFAULT_PARSE_OUTCAR:
+            outcar, outcar_size_bytes, outcar_sha256 = parse_outcar_with_identity(
+                files["OUTCAR"], static_terms=static_terms
+            )
+        else:
+            outcar = _try_parse(files["OUTCAR"], read_outcar, "OUTCAR", warnings)
         oszicar = _try_parse(files["OSZICAR"], parse_oszicar, "OSZICAR", warnings)
-        vasprun = _try_parse(files["vasprun.xml"], parse_vasprun, "vasprun.xml", warnings)
+        vasprun = _try_parse(files["vasprun.xml"], read_xml, "vasprun.xml", warnings)
 
         initial_structure = _try_parse(files["POSCAR"], parse_structure, "POSCAR", warnings)
         final_structure = _try_parse(files["CONTCAR"], parse_structure, "CONTCAR", warnings)
@@ -218,9 +214,9 @@ class VaspService:
         if not parameters and xml_parameters:
             parameters = xml_parameters
             parameters_source = "vasprun.xml"
-        convergence = inspect_convergence(parameters, outcar, oszicar, vasprun)
+        convergence = inspect_convergence(incar_parameters, outcar, oszicar, vasprun)
         if convergence["evidence_conflicts"]:
-            warnings.append("OUTCAR and vasprun.xml report conflicting convergence evidence.")
+            warnings.append("Conflicting convergence evidence was found.")
 
         files_payload = {
             name: {
@@ -231,24 +227,34 @@ class VaspService:
         }
         sources = []
         source_identities: dict[str, dict[str, Any]] = {}
+        resolved_root = root.resolve()
         for name in P0_FILES:
             path = files[name]
             if path is not None:
                 try:
-                    source = source_file(root, path, name)
+                    if name == "OUTCAR" and outcar_size_bytes is not None and outcar_sha256 is not None:
+                        source = SourceFile(
+                            relative_path=path.resolve().relative_to(resolved_root).as_posix(),
+                            role="OUTCAR",
+                            size_bytes=outcar_size_bytes,
+                            sha256=outcar_sha256,
+                        )
+                    else:
+                        source = source_file(root, path, name)
                     sources.append(source)
                     source_identities[name] = source.model_dump(mode="json")
                 except (OSError, WorkbenchError):
                     warnings.append(f"Could not hash source file {name}.")
         version_evidence = build_version_evidence(outcar, vasprun, source_identities)
         outcar_identity = source_identities.get("OUTCAR", {})
+        potcar_path = None
         potcar_missing = False
-        try:
-            potcar_path = self._calculation_file(workspace_id, root, base, "POTCAR")
-        except WorkbenchError as exc:
-            warnings.append(f"POTCAR metadata skipped ({exc.code}).")
-            potcar_path = None
-        if potcar_path is None:
+        if not static_terms:
+            try:
+                potcar_path = self._calculation_file(workspace_id, root, base, "POTCAR")
+            except WorkbenchError as exc:
+                warnings.append(f"POTCAR metadata skipped ({exc.code}).")
+        if not static_terms and potcar_path is None:
             try:
                 (base / "POTCAR").lstat()
             except (FileNotFoundError, NotADirectoryError):
@@ -269,7 +275,7 @@ class VaspService:
         )
 
         potcar_metadata = parse_potcar_metadata(potcar_path) if potcar_path is not None else None
-        if potcar_metadata is None and potcar_missing:
+        if potcar_metadata is None and (static_terms or potcar_missing):
             potcar_metadata = outcar_potcar_fallback(outcar, final_structure, outcar_identity)
 
         data = {
@@ -305,13 +311,21 @@ class VaspService:
             "source_files": [item.model_dump(mode="json") for item in sources],
             "warnings": _dedupe(warnings),
         }
+        if static_terms:
+            # Internal evidence only. audit_static_terms publishes a bounded projection.
+            data["_execution"] = {
+                "outcar": outcar or {},
+                "xml": vasprun or {},
+            }
         return ServiceResult(
             status=Status.PARTIAL if warnings else Status.OK,
             data=data,
             warnings=_dedupe(warnings),
         )
 
-    def scan(self, workspace_id: str, relative_path: str = ".", max_depth: int | None = None) -> ServiceResult:
+    def scan(
+        self, workspace_id: str, relative_path: str = ".", max_depth: int | None = None, fingerprint: str = "none"
+    ) -> ServiceResult:
         root = self._workspace_root(workspace_id)
         base = self.context.workspaces.resolve(
             workspace_id,
@@ -320,7 +334,8 @@ class VaspService:
             must_be_dir=True,
             allow_root=True,
         )
-        depth_limit = self.context.config.security.max_workspace_depth if max_depth is None else max_depth
+        configured_depth = self.context.config.security.max_workspace_depth
+        depth_limit = configured_depth if max_depth is None else min(max_depth, configured_depth)
         max_results = self.context.config.security.max_scan_results
         stack: list[tuple[Path, int]] = [(base, 0)]
         records: list[dict[str, Any]] = []
@@ -329,13 +344,21 @@ class VaspService:
         while stack and len(records) < max_results:
             directory, depth = stack.pop()
             try:
-                entries = sorted(os.scandir(directory), key=lambda entry: entry.name.casefold())
-            except OSError:
+                if directory != base:
+                    checked = self.context.workspaces.resolve(
+                        workspace_id, directory.relative_to(root).as_posix(), must_be_dir=True, allow_root=True
+                    )
+                    if checked != directory:
+                        warnings.append("A scan directory changed or resolved to a different location.")
+                        continue
+                with os.scandir(directory) as children:
+                    entries = sorted(children, key=lambda entry: entry.name.casefold())
+                present_entries = [
+                    entry for entry in entries if entry.name in P0_FILES and entry.is_file(follow_symlinks=False)
+                ]
+            except (OSError, WorkbenchError):
                 warnings.append(f"Could not scan {directory.relative_to(root).as_posix() or '.'}.")
                 continue
-            present_entries = [
-                entry for entry in entries if entry.is_file(follow_symlinks=False) and entry.name in P0_FILES
-            ]
             present = [entry.name for entry in present_entries]
             if present:
                 file_sizes: dict[str, int | None] = {}
@@ -355,29 +378,35 @@ class VaspService:
                 )
             if depth < depth_limit:
                 for entry in entries:
-                    if (
-                        entry.is_dir(follow_symlinks=False)
-                        and not entry.is_symlink()
-                        and not getattr(entry, "is_junction", lambda: False)()
-                    ):
-                        stack.append((directory / entry.name, depth + 1))
+                    try:
+                        if entry.is_dir(follow_symlinks=False) and not entry.is_symlink() and not entry.is_junction():
+                            stack.append((directory / entry.name, depth + 1))
+                    except OSError:
+                        warnings.append("Could not inspect a directory entry.")
             if len(records) >= max_results:
-                truncated = True
+                truncated = bool(stack)
         if not records:
             warnings.append("No VASP P0 files were found in the requested directory.")
         records.sort(key=lambda item: item["calculation_path"])
-        return ServiceResult(
-            status=Status.OK if records else Status.UNKNOWN,
-            data={
-                "workspace_id": workspace_id,
-                "relative_path": base.relative_to(root).as_posix() or ".",
-                "calculations": records,
-                "count": len(records),
-                "truncated": truncated,
-                "max_depth": depth_limit,
-            },
-            warnings=_dedupe(warnings),
-        )
+        status = Status.OK if records else Status.UNKNOWN
+        data = {
+            "workspace_id": workspace_id,
+            "relative_path": base.relative_to(root).as_posix() or ".",
+            "calculations": records,
+            "count": len(records),
+            "truncated": truncated,
+            "max_depth": depth_limit,
+        }
+        if fingerprint == "p0_sha256":
+            summary = fingerprint_scan(self.context, root, workspace_id, records)
+            data["fingerprints"] = summary
+            if summary["skipped"]:
+                warnings.append("Some file sets were skipped. Check each p0_fingerprint status.")
+            if truncated:
+                warnings.append("The result limit was reached. Repeat with a narrower relative_path.")
+            if records and warnings:
+                status = Status.PARTIAL
+        return ServiceResult(status=status, data=data, warnings=_dedupe(warnings))
 
     def check_convergence(self, workspace_id: str, calculation_path: str = ".") -> ServiceResult:
         inspected = self.inspect(workspace_id, calculation_path)

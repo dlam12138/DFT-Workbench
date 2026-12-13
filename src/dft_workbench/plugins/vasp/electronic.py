@@ -5,19 +5,38 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
-import xml.sax
 from pathlib import Path
 from typing import Any
-from xml.sax.handler import ContentHandler, feature_external_ges, feature_external_pes, property_lexical_handler
 
 from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
-from ...core.models import ConvergenceStatus, ResultEnvelope
+from ...core.models import ConvergenceStatus, ResultEnvelope, Status
+from ...core.pagination import clone_jsonable, pack_bounded_count
 from ...core.security import safe_relative_path
 from .comparison_policy import SUPPORTED_VASP_VERSIONS
-from .convergence_evidence import allow_companion_convergence, convergence_from_flags
+from .convergence_evidence import (
+    allow_companion_convergence,
+    convergence_from_flags,
+    ionic_convergence_from_evidence,
+)
+from .electronic_xml import (
+    _BOOLEAN_TAGS,
+    _INTEGER_TAGS,
+    _NUMERIC_SCALAR,
+    _PARAMETER_TAGS,
+    _READER_EVIDENCE_KEYS,
+    _READER_MODE_FLAGS,
+    _XML_ARRAY_ROW_LIMIT,
+    _XML_ELEMENT_LIMIT,
+    _boolean_value,
+    _numeric_tokens,
+    _parameter_comparable,
+    _parse_parameter_scalar,
+)
+from .electronic_xml import (
+    _parse_xml as _parse_xml_impl,
+)
 from .parser.doscar import _printed_resolution, read_doscar_page, scan_doscar
 from .parser.eigenval import read_eigenval_page, scan_eigenval
 from .parser.electronic_common import (
@@ -25,74 +44,45 @@ from .parser.electronic_common import (
     MAX_IONS,
     MAX_KPOINTS,
     MAX_RECORDS,
-    MAX_VALUES_PER_CALL,
     BoundedLineReader,
     CallBudget,
     cache_size,
     ensure_cache_budget,
-    file_stat_identity,
     finite_number,
     invalid,
     iter_outcar_parameter_fields,
     positive_integer,
     verify_cached_file,
 )
-from .parser.inputs import parse_incar_text, parse_kpoints_text, parse_structure_text
-from .parser.outcar import _NUMBER_ELECTRON_RE, OutcarConvergence, _version_markers, is_safe_version_token
+from .parser.inputs import MissingSpeciesError, parse_incar_text, parse_kpoints_text, parse_structure_text
+from .parser.outcar import (
+    OutcarConvergence,
+    OutcarIonicSettings,
+    OutcarMagnetization,
+    _version_markers,
+)
 from .parser.procar import read_procar_page, scan_procar
+from .parser.site_magnetization import read_site_magnetization
+from .parser.spinor_projections import SpinorProjectionPage
 
 LAYOUT_VERSION = "vasp-electronic-native-v1"
 PAGE_BYTES = 192 * 1024
-_NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?", re.ASCII)
 _OUTCAR_FERMI = re.compile(r"E-fermi\s*:\s*(\S+)", re.IGNORECASE)
+_OUTCAR_NIONS_RE = re.compile(r"\bNIONS\s*=\s*(\d+)", re.IGNORECASE)
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_DIGITS_RE = re.compile(r"\d+")
+_INT_TOKEN_RE = re.compile(r"[-+]?\d+")
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_+-]*")
+_COMPLEX_INCAR_RE = re.compile(r'["\'\\*]')
+_TRUE_TOKENS = frozenset({"t", ".t.", "true", ".true."})
+_FALSE_TOKENS = frozenset({"f", ".f.", "false", ".false."})
 _OUTCAR_PARAMETER_NAMES = frozenset((
-    "ISPIN", "LORBIT", "ICHARG", "ISMEAR", "NSW", "IBRION", "LSORBIT", "LNONCOLLINEAR", "LHFCALC",
+    "ISPIN", "LORBIT", "ICHARG", "ISMEAR", "LSORBIT", "LNONCOLLINEAR", "LHFCALC",
     "GGA", "METAGGA", "LDAU", "LDAUTYPE", "NUPDOWN",
 ))
-_NUMERIC_SCALAR = re.compile(r"[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?|nan|inf(?:inity)?)\Z", re.IGNORECASE | re.ASCII)
-_PARAMETER_TAGS = {
-    "ISPIN", "LSORBIT", "LNONCOLLINEAR", "LORBIT", "LHFCALC", "ICHARG", "ISMEAR", "SIGMA", "NSW",
-    "IBRION", "NELECT", "ENCUT", "GGA", "METAGGA", "LDAU", "LDAUTYPE", "LDAUL", "LDAUU", "LDAUJ", "NUPDOWN",
-    "LASPH", "PREC", "EDIFF", "EDIFFG", "MAGMOM", "LMAXMIX",
-}
-_BOOLEAN_TAGS = {"LSORBIT", "LNONCOLLINEAR", "LHFCALC", "LDAU", "LASPH"}
-_INTEGER_TAGS = {"ISPIN", "LORBIT", "ICHARG", "ISMEAR", "NSW", "IBRION", "LDAUTYPE", "LMAXMIX"}
-_READER_MODE_FLAGS = {"LSORBIT", "LNONCOLLINEAR", "LHFCALC"}
-_READER_EVIDENCE_KEYS = _READER_MODE_FLAGS | {
-    "ISPIN", "LORBIT", "GGA", "METAGGA", "LDAU", "LDAUTYPE", "LDAUL", "LDAUU", "LDAUJ", "NUPDOWN",
-}
-_XML_ELEMENT_LIMIT = 1_000_000
-_XML_ARRAY_ROW_LIMIT = 2_000_000
-_XML_ARRAY_ROW_PATHS = frozenset({
-    ("modeling", "calculation", "eigenvalues", "array", "set", "set", "set", "r"),
-    ("modeling", "calculation", "projected", "eigenvalues", "array", "set", "set", "set", "r"),
-    ("modeling", "calculation", "projected", "array", "set", "set", "set", "set", "r"),
-    ("modeling", "calculation", "dos", "total", "array", "set", "set", "r"),
-    ("modeling", "calculation", "dos", "partial", "array", "set", "set", "set", "r"),
-})
-
-
-def _boolean_value(value: Any) -> bool | None:
-    if type(value) is bool:
-        return value
-    if type(value) is str:
-        token = value.strip().lower().rstrip(",;")
-        if token in {"t", ".true.", "true"}:
-            return True
-        if token in {"f", ".false.", "false"}:
-            return False
-    return None
-
-
-def _parameter_comparable(name: str | None, value: Any) -> Any:
-    if name in {"GGA", "METAGGA"} and isinstance(value, str):
-        return value.casefold()
-    if name not in _BOOLEAN_TAGS:
-        return value
-    boolean = _boolean_value(value)
-    if boolean is not None:
-        return ("logical", boolean)
-    return ("invalid_logical", type(value), value)
+_HANDOFF_OUTCAR_EXTRA_NAMES = frozenset(("NSW", "IBRION", "ISIF", "ENCUT", "SIGMA", "LDAUU", "LDAUL"))
+_HANDOFF_OUTCAR_ALL_NAMES = _OUTCAR_PARAMETER_NAMES | _HANDOFF_OUTCAR_EXTRA_NAMES
+_HANDOFF_OUTCAR_ARRAY_NAMES = frozenset(("LDAUU", "LDAUL"))
 
 
 def _safe_value(value: Any) -> Any:
@@ -109,15 +99,70 @@ def _safe_value(value: Any) -> Any:
     return str(value)[:128]
 
 
+def _try_fast_context_incar(text: str) -> dict[str, Any] | None:
+    """Fast native parser for plain INCAR syntax; returns None on complex syntax."""
+    values: dict[str, Any] = {}
+    for line in text.splitlines():
+        clean = line.split("!", 1)[0].split("#", 1)[0]
+        if _COMPLEX_INCAR_RE.search(clean) is not None:
+            return None
+        for item in clean.split(";"):
+            key, separator, raw = item.partition("=")
+            key = key.strip().upper()
+            if not separator or key not in _PARAMETER_TAGS:
+                continue
+            token = raw.strip()
+            if not token or key in values:
+                return None
+            parts = token.split()
+            if key in _BOOLEAN_TAGS:
+                if len(parts) != 1:
+                    return None
+                low = parts[0].lower()
+                if low in _TRUE_TOKENS:
+                    values[key] = True
+                elif low in _FALSE_TOKENS:
+                    values[key] = False
+                else:
+                    return None
+            elif key in _INTEGER_TAGS:
+                if len(parts) != 1 or _INT_TOKEN_RE.fullmatch(parts[0]) is None:
+                    return None
+                values[key] = int(parts[0])
+            elif len(parts) == 1:
+                part = parts[0]
+                if _INT_TOKEN_RE.fullmatch(part) is not None:
+                    values[key] = int(part)
+                elif _NUMERIC_SCALAR.fullmatch(part) is not None:
+                    values[key] = finite_number(part)
+                elif _WORD_TOKEN_RE.fullmatch(part) is not None:
+                    values[key] = part
+                else:
+                    return None
+            else:
+                parsed_list: list[int | float] = []
+                for part in parts[:128]:
+                    if _INT_TOKEN_RE.fullmatch(part) is not None:
+                        parsed_list.append(int(part))
+                    elif _NUMERIC_SCALAR.fullmatch(part) is not None:
+                        parsed_list.append(finite_number(part))
+                    else:
+                        return None
+                values[key] = parsed_list
+    return values
+
+
 def _parse_context_incar(text: str) -> dict[str, Any]:
-    try:
-        parsed = parse_incar_text(text)
-    except ImportError:
-        parsed = _parse_minimal_incar(text)
-    except WorkbenchError as exc:
-        if exc.code != ErrorCode.PLUGIN_DEPENDENCY_MISSING:
-            raise
-        parsed = _parse_minimal_incar(text)
+    parsed = _try_fast_context_incar(text)
+    if parsed is None:
+        try:
+            parsed = parse_incar_text(text)
+        except ImportError:
+            parsed = _parse_minimal_incar(text)
+        except WorkbenchError as exc:
+            if exc.code != ErrorCode.PLUGIN_DEPENDENCY_MISSING:
+                raise
+            parsed = _parse_minimal_incar(text)
     if not isinstance(parsed, dict):
         raise invalid("shape_mismatch", "INCAR parameters could not be decoded.")
     return {str(key).upper(): _safe_value(value) for key, value in parsed.items() if str(key).upper() in _PARAMETER_TAGS}
@@ -153,262 +198,18 @@ def _parse_minimal_incar(text: str) -> dict[str, Any]:
     return values
 
 
-def _numeric_tokens(text: str) -> int:
-    return len(_NUMBER.findall(text))
-
-
-class _LimitedXmlHandler(ContentHandler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.path: list[str] = []
-        self.depth = 0
-        self.elements = 0
-        self.array_rows = 0
-        self.active: tuple[str, str] | None = None
-        self.content: list[str] = []
-        self.selected: dict[str, list[str]] = {}
-        self.observation_counts: dict[str, int] = {}
-        self.distinct_versions: set[str] = set()
-        self.version_unrecognized_count = 0
-        self.numeric_values = 0
-        self.parameter_first: dict[str, Any] = {}
-        self.parameter_conflicts: set[str] = set()
-        self.unsupported_flags: set[str] = set()
-        self.invalid_flags: set[str] = set()
-
-    def startElement(self, name: str, attrs: Any) -> None:
-        self.depth += 1
-        if self.depth > 64:
-            raise invalid("record_limit", "vasprun.xml exceeds its XML depth budget.")
-        self.path.append(name.rsplit("}", 1)[-1])
-        tag = self.path[-1]
-        # Charge standard array rows separately while visiting every node for XML and evidence checks.
-        if tag == "r" and not attrs and tuple(self.path) in _XML_ARRAY_ROW_PATHS:
-            self.array_rows += 1
-            if self.array_rows > _XML_ARRAY_ROW_LIMIT:
-                raise invalid("record_limit", "vasprun.xml exceeds its electronic array row budget.")
-        else:
-            self.elements += 1
-            if self.elements > _XML_ELEMENT_LIMIT:
-                raise invalid("record_limit", "vasprun.xml exceeds its XML element budget.")
-        attr_name = str(attrs.get("name", ""))
-        if self.active == ("version", "version"):
-            self.version_unrecognized_count += 1
-            self.active = None
-            self.content = []
-        if attr_name == "version" and self.path == ["modeling", "generator", "i"]:
-            self.active = ("version", "version")
-            self.content = []
-        elif tag == "i" and attr_name == "efermi":
-            self.active = ("efermi", "efermi")
-            self.content = []
-        elif tag == "i" and attr_name in _PARAMETER_TAGS and "parameters" in self.path[:-1]:
-            self.active = ("parameter", attr_name.upper())
-            self.content = []
-        elif tag == "i" and attr_name in {"converged_electronic", "converged_ionic"}:
-            self.active = ("flag", attr_name)
-            self.content = []
-
-    def characters(self, content: str) -> None:
-        if self.active is not None:
-            if sum(map(len, self.content)) + len(content) > 4096:
-                raise invalid("record_limit", "A selected vasprun.xml value exceeds its text budget.")
-            self.content.append(content)
-
-    def endElement(self, name: str) -> None:
-        tag = name.rsplit("}", 1)[-1]
-        if self.active is not None and self.path and self.path[-1] == tag:
-            kind, key = self.active
-            value = "".join(self.content)
-            if kind == "version":
-                value = value.strip(" \t\r\n")
-                if is_safe_version_token(value):
-                    self.distinct_versions.add(value)
-                    if len(self.distinct_versions) > 16:
-                        raise invalid("record_limit", "vasprun.xml contains too many distinct version values.")
-                else:
-                    self.version_unrecognized_count += 1
-            elif (value := value.strip()) or (kind == "parameter" and key in _READER_MODE_FLAGS):
-                selected_key = kind + ":" + key
-                if kind == "efermi":
-                    finite_number(value)
-                elif kind in {"parameter", "flag"}:
-                    parsed_value = (
-                        _parse_parameter_scalar(key, value)
-                        if kind == "parameter"
-                        else _parse_scalar(value)
-                    )
-                    if kind == "parameter" and key in _READER_EVIDENCE_KEYS:
-                        if key in _READER_MODE_FLAGS:
-                            state = _boolean_value(parsed_value)
-                            if state is None:
-                                self.invalid_flags.add(key)
-                            elif state:
-                                self.unsupported_flags.add(key)
-                        comparable = _parameter_comparable(key, parsed_value)
-                        if key in self.parameter_first and self.parameter_first[key] != comparable:
-                            self.parameter_conflicts.add(key)
-                        else:
-                            self.parameter_first[key] = comparable
-                values = self.selected.setdefault(selected_key, [])
-                if len(values) < 2:
-                    values.append(value)
-                else:
-                    values[-1] = value
-                self.observation_counts[selected_key] = self.observation_counts.get(selected_key, 0) + 1
-                self.numeric_values += _numeric_tokens(value)
-                if self.numeric_values > MAX_VALUES_PER_CALL:
-                    raise invalid("record_limit", "vasprun.xml exceeds the per-call numeric-value budget.")
-            self.active = None
-            self.content = []
-        if self.path:
-            self.path.pop()
-        self.depth -= 1
-
-
-class _RejectDtd:
-    def startDTD(self, name: str, public_id: str | None, system_id: str | None) -> None:
-        raise invalid("unsupported_layout", "vasprun.xml DTD and entity declarations are not allowed.")
-
-    def endDTD(self) -> None:
-        return None
-
-    def comment(self, text: str) -> None:
-        return None
-
-    def startCDATA(self) -> None:
-        return None
-
-    def endCDATA(self) -> None:
-        return None
-
-
-def _parse_xml(path: Path, budget: CallBudget, key: str, relative_path: str) -> tuple[dict[str, Any], dict[str, Any], list[int]]:
-    signature = budget.register(key, path)
-    parser = xml.sax.make_parser()
-    handler = _LimitedXmlHandler()
-    parser.setContentHandler(handler)
-    for feature in (feature_external_ges, feature_external_pes):
-        try:
-            parser.setFeature(feature, False)
-        except (xml.sax.SAXNotRecognizedException, xml.sax.SAXNotSupportedException):
-            pass
-    try:
-        parser.setProperty(property_lexical_handler, _RejectDtd())
-    except (xml.sax.SAXNotRecognizedException, xml.sax.SAXNotSupportedException):
-        raise invalid("unsupported_layout", "The XML parser cannot enforce the required DTD restriction.") from None
-    digest = hashlib.sha256()
-    size = 0
-    rolling = b""
-    try:
-        with path.open("rb") as handle:
-            opened = os_fstat_signature(handle)
-            while chunk := handle.read(64 * 1024):
-                size += len(chunk)
-                if size > signature[0] or size > budget.max_file_bytes:
-                    raise invalid("source_changed", "vasprun.xml grew during the read.")
-                digest.update(chunk)
-                check = (rolling + chunk).lower()
-                if b"<!doctype" in check or b"<!entity" in check:
-                    raise invalid("unsupported_layout", "vasprun.xml DTD and entity declarations are not allowed.")
-                rolling = check[-16:]
-                parser.feed(chunk)
-            parser.close()
-            after = os_fstat_signature(handle)
-    except WorkbenchError:
-        budget.add_values(handler.numeric_values)
-        raise
-    except (OSError, xml.sax.SAXException, UnicodeError):
-        budget.add_values(handler.numeric_values)
-        raise invalid("shape_mismatch", "vasprun.xml is malformed or unreadable.") from None
-    current = file_stat_identity(path)
-    if tuple(current) != signature or tuple(after) != signature or tuple(opened) != signature:
-        raise invalid("source_changed", "vasprun.xml changed while it was being read.")
-    budget.add_values(handler.numeric_values)
-    selected = handler.selected
-    fermi_values = selected.get("efermi:efermi", [])
-    xml_versions = sorted(handler.distinct_versions)
-    params: dict[str, Any] = {}
-    for key_name in _PARAMETER_TAGS:
-        values = selected.get("parameter:" + key_name, [])
-        if values:
-            params[key_name] = _parse_parameter_scalar(key_name, values[-1])
-    flags = {}
-    for key_name in ("converged_electronic", "converged_ionic"):
-        values = selected.get("flag:" + key_name, [])
-        if values:
-            flags[key_name] = _parse_scalar(values[-1])
-    efermi = [finite_number(item) for item in fermi_values[-1:]]
-    xml_data = {
-        "version": xml_versions[0] if len(xml_versions) == 1 else None,
-        "versions": xml_versions,
-        "version_unrecognized_count": handler.version_unrecognized_count,
-        "parameters": params,
-        "parameter_conflicts": sorted(handler.parameter_conflicts),
-        "unsupported_flags": sorted(handler.unsupported_flags),
-        "invalid_flags": sorted(handler.invalid_flags),
-        "fermi_energy_eV": efermi[-1] if efermi else None,
-        "fermi_resolution_eV": _printed_resolution(fermi_values[-1]) if fermi_values else None,
-        "fermi_observation_count": handler.observation_counts.get("efermi:efermi", 0),
-        "converged_electronic": flags.get("converged_electronic"),
-        "converged_ionic": flags.get("converged_ionic"),
-    }
-    source = {"relative_path": relative_path, "role": "vasprun.xml", "size_bytes": size, "sha256": digest.hexdigest()}
-    return xml_data, source, list(signature)
-
-
-def os_fstat_signature(handle: Any) -> list[int]:
-
-    stat = os.fstat(handle.fileno())
-    return [
-        stat.st_size,
-        stat.st_mtime_ns,
-        getattr(stat, "st_ino", 0),
-        getattr(stat, "st_dev", 0),
-    ]
-
-
-def _parse_scalar(value: str) -> Any:
-    text = value.strip()
-    low = text.lower()
-    if low in {"true", ".true."}:
-        return True
-    if low in {"false", ".false."}:
-        return False
-    fields = text.split()
-    if len(fields) > 1:
-        out: list[Any] = []
-        for field in fields:
-            if re.fullmatch(r"[-+]?\d+", field):
-                out.append(int(field))
-            elif _NUMERIC_SCALAR.fullmatch(field):
-                out.append(finite_number(field))
-            else:
-                try:
-                    out.append(finite_number(field))
-                except WorkbenchError:
-                    return text[:128]
-        return out[:128]
-    if re.fullmatch(r"[-+]?\d+", text):
-        try:
-            return int(text)
-        except ValueError:
-            pass
-    if _NUMERIC_SCALAR.fullmatch(text):
-        return finite_number(text)
-    try:
-        return finite_number(text)
-    except WorkbenchError:
-        return text[:128]
-
-
-def _parse_parameter_scalar(name: str, value: str) -> Any:
-    parsed = _parse_scalar(value)
-    if name in _BOOLEAN_TAGS:
-        boolean = _boolean_value(parsed)
-        if boolean is not None:
-            return boolean
-    return parsed
+def _parse_xml(
+    path: Path, budget: CallBudget, key: str, relative_path: str, *, projections: SpinorProjectionPage | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[int]]:
+    return _parse_xml_impl(
+        path,
+        budget,
+        key,
+        relative_path,
+        projections=projections,
+        element_limit=_XML_ELEMENT_LIMIT,
+        array_row_limit=_XML_ARRAY_ROW_LIMIT,
+    )
 
 
 def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) -> tuple[dict[str, Any], dict[str, Any], list[int]]:
@@ -422,9 +223,11 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
     parameter_conflicts: set[str] = set()
     unsupported_flags: set[str] = set()
     invalid_flags: set[str] = set()
+    handoff_distinct: dict[str, list[Any]] = {}
+    handoff_latest: dict[str, Any] = {}
     convergence = OutcarConvergence()
-    magnetization: float | None = None
-    electron_count_magnetization: float | None = None
+    ionic_settings = OutcarIonicSettings()
+    magnetization = OutcarMagnetization()
     nions: int | None = None
     with BoundedLineReader(path, budget, key, count_cr_lines=True) as reader:
         while (row := reader.readline()) is not None:
@@ -439,43 +242,55 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
             unrecognized += line_unrecognized
             if line_markers:
                 convergence = OutcarConvergence()
+                ionic_settings = OutcarIonicSettings()
             convergence.observe(text)
-            fermi_match = _OUTCAR_FERMI.search(text)
-            if fermi_match:
-                fermi_token = fermi_match.group(1)
-                fermi.append(finite_number(fermi_token))
-                fermi_resolution_eV = _printed_resolution(fermi_token)
-            nmatch = re.search(r"\bNIONS\s*=\s*(\d+)", text, re.IGNORECASE)
-            if nmatch:
-                nions = positive_integer(nmatch.group(1), MAX_IONS)
-            for key_name, raw_value in iter_outcar_parameter_fields(text, _OUTCAR_PARAMETER_NAMES):
-                parsed_value = _parse_parameter_scalar(
-                    key_name, raw_value if isinstance(raw_value, str) else " ".join(raw_value)
-                )
-                if key_name in _READER_EVIDENCE_KEYS:
-                    if key_name in _READER_MODE_FLAGS:
-                        state = _boolean_value(parsed_value)
-                        if state is None:
-                            invalid_flags.add(key_name)
-                        elif state:
-                            unsupported_flags.add(key_name)
-                    comparable = _parameter_comparable(key_name, parsed_value)
-                    if key_name in parameter_first and parameter_first[key_name] != comparable:
-                        parameter_conflicts.add(key_name)
-                    else:
-                        parameter_first[key_name] = comparable
-                    parameter_values[key_name] = parsed_value
-                elif key_name not in parameter_values:
-                    parameter_values[key_name] = parsed_value
-            mag_match = re.search(r"total magnetization\s*=\s*(\S+)", text, re.IGNORECASE)
-            if mag_match:
-                magnetization = finite_number(mag_match.group(1))
-            number_match = _NUMBER_ELECTRON_RE.search(text)
-            if number_match and not text[number_match.end():].strip():
-                electron_count_magnetization = finite_number(number_match.group(2))
+            ionic_settings.observe(text)
+            if "e-fermi" in text.lower():
+                fermi_match = _OUTCAR_FERMI.search(text)
+                if fermi_match:
+                    fermi_token = fermi_match.group(1)
+                    fermi.append(finite_number(fermi_token))
+                    fermi_resolution_eV = _printed_resolution(fermi_token)
+            if "NIONS" in text:
+                nmatch = _OUTCAR_NIONS_RE.search(text)
+                if nmatch:
+                    nions = positive_integer(nmatch.group(1), MAX_IONS)
+            if "=" in text:
+                for key_name, raw_value in iter_outcar_parameter_fields(
+                    text, _HANDOFF_OUTCAR_ALL_NAMES, array_names=_HANDOFF_OUTCAR_ARRAY_NAMES
+                ):
+                    if key_name in _HANDOFF_OUTCAR_ALL_NAMES and key_name not in {"LORBIT", "LDAUTYPE", "NUPDOWN", "LHFCALC"}:
+                        distinct = handoff_distinct.setdefault(key_name, [])
+                        if len(distinct) < 32 and raw_value not in distinct:
+                            distinct.append(raw_value)
+                        handoff_latest[key_name] = raw_value
+                    if key_name in _OUTCAR_PARAMETER_NAMES:
+                        parsed_value = _parse_parameter_scalar(
+                            key_name, raw_value if isinstance(raw_value, str) else " ".join(raw_value)
+                        )
+                        if key_name in _READER_EVIDENCE_KEYS:
+                            if key_name in _READER_MODE_FLAGS:
+                                state = _boolean_value(parsed_value)
+                                if state is None:
+                                    invalid_flags.add(key_name)
+                                elif state:
+                                    unsupported_flags.add(key_name)
+                            comparable = _parameter_comparable(key_name, parsed_value)
+                            if key_name in parameter_first and parameter_first[key_name] != comparable:
+                                parameter_conflicts.add(key_name)
+                            else:
+                                parameter_first[key_name] = comparable
+                            parameter_values[key_name] = parsed_value
+                        elif key_name not in parameter_values:
+                            parameter_values[key_name] = parsed_value
+            if "magnetization" in text.lower() or "iteration" in text.lower() or "vasp." in text.lower() or "=" in text:
+                for physical_line in text.split("\r"):
+                    magnetization.observe(physical_line)
         source = reader.source_identity("OUTCAR", relative_path)
         stat = list(reader.before)
 
+    parameter_values.update(ionic_settings.parameters)
+    parameter_conflicts.update(ionic_settings.conflicts)
     return {
         "versions": sorted(versions),
         "version_marker_count": marker_count,
@@ -491,8 +306,9 @@ def _parse_outcar(path: Path, budget: CallBudget, key: str, relative_path: str) 
         "ionic_reached_accuracy": convergence.ionic_accuracy,
         "completed": convergence.timing,
         "unfinished_iteration": convergence.unfinished_iteration,
-        "magnetization_muB": magnetization if magnetization is not None else electron_count_magnetization,
+        "magnetization": magnetization.result(),
         "nions": nions,
+        "_handoff_raw": {"distinct": handoff_distinct, "latest": handoff_latest},
     }, source, stat
 
 
@@ -542,17 +358,10 @@ def _select_procar_index(base: dict[str, Any], selector: dict[str, Any]) -> dict
         return selected
     if type(site_index) is not int or not 1 <= site_index <= base["summary"]["nions"]:
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "site_index is outside the PROCAR ion range.")
-    selected_blocks: list[dict[str, Any]] = []
-    total_rows = 0
-    for block in base["blocks"]:
-        selected_block = dict(block)
-        selected_block["start_row"] = total_rows
-        total_rows += 2  # One ion row and the unchanged block-total row.
-        selected_block["end_row"] = total_rows
-        selected_blocks.append(selected_block)
+    total_rows = len(base["blocks"]) * 2
     if total_rows > MAX_RECORDS:
         raise invalid("record_limit", "PROCAR site view exceeds the normalized-record limit.")
-    selected["blocks"] = selected_blocks
+    selected["blocks"] = base["blocks"]
     selected["total_rows"] = total_rows
     summary = dict(base["summary"])
     summary["site_index"] = site_index
@@ -574,6 +383,7 @@ class ElectronicService:
         self.storage = storage
         self.reader_cache = storage.setdefault("_electronic_reader_indexes", {})
         self.file_cache = storage.setdefault("_electronic_parsed_context", {})
+        self._cache_sizes: dict[tuple[str, str], int] = storage.setdefault("_electronic_cache_sizes", {})
 
     def _base(self, workspace_id: str, calculation_path: str) -> tuple[Path, str]:
         safe_relative_path(calculation_path, allow_root=True)
@@ -612,6 +422,8 @@ class ElectronicService:
             _preflight_poscar(text)
             try:
                 data = parse_structure_text(text, source_name="POSCAR").model_dump(mode="json")
+            except MissingSpeciesError as exc:
+                data = {"atom_count": exc.atom_count, "lattice": exc.lattice}
             except WorkbenchError:
                 raise
             except ImportError:
@@ -634,13 +446,7 @@ class ElectronicService:
                 raise invalid("record_limit")
         else:
             raise ValueError("Unexpected context input name")
-        entry = {"data": data, "source": source, "stat": stat}
-        size = cache_size(entry)
-        size += sum(cache_size(item) for item in self.file_cache.values())
-        size += sum(cache_size(item) for item in self.reader_cache.values())
-        if size > MAX_CACHE_BYTES:
-            raise invalid("record_limit", "VASP context temporary state exceeds its budget.")
-        self.file_cache[key] = entry
+        self._store_cache("file", self.file_cache, key, {"data": data, "source": source, "stat": stat})
         return data, source, stat
 
     def _xml(self, workspace_id: str, base: Path) -> tuple[dict[str, Any], dict[str, Any], list[int]] | None:
@@ -654,9 +460,7 @@ class ElectronicService:
             verify_cached_file(path, {"stat": cached["stat"]})
             return cached["data"], cached["source"], cached["stat"]
         data, source, stat = _parse_xml(path, self.budget, key, relative)
-        entry = {"data": data, "source": source, "stat": stat}
-        self._ensure_temporary_budget(entry)
-        self.file_cache["xml:" + key] = entry
+        self._store_cache("file", self.file_cache, "xml:" + key, {"data": data, "source": source, "stat": stat})
         return data, source, stat
 
     def _outcar(self, workspace_id: str, base: Path) -> tuple[dict[str, Any], dict[str, Any], list[int]] | None:
@@ -670,24 +474,16 @@ class ElectronicService:
             verify_cached_file(path, {"stat": cached["stat"]})
             return cached["data"], cached["source"], cached["stat"]
         data, source, stat = _parse_outcar(path, self.budget, key, relative)
-        entry = {"data": data, "source": source, "stat": stat}
-        self._ensure_temporary_budget(entry)
-        self.file_cache["outcar:" + key] = entry
+        self._store_cache("file", self.file_cache, "outcar:" + key, {"data": data, "source": source, "stat": stat})
         return data, source, stat
 
-    def _ensure_temporary_budget(self, extra: Any) -> None:
-        total = cache_size(extra)
-        total += sum(cache_size(item) for item in self.file_cache.values())
-        total += sum(cache_size(item) for item in self.reader_cache.values())
-        if total > MAX_CACHE_BYTES:
+    def _store_cache(self, bucket_name: str, target: dict[str, Any], key: str, entry: Any) -> None:
+        size = cache_size(entry)
+        existing_total = sum(self._cache_sizes.values()) - self._cache_sizes.get((bucket_name, key), 0)
+        if existing_total + size > MAX_CACHE_BYTES:
             raise invalid("record_limit", "VASP owner temporary state exceeds its budget.")
-
-    def _incar(self, workspace_id: str, base: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-        result = self._text(workspace_id, base, "INCAR")
-        if result is None:
-            return {}, {}
-        data, source, _ = result
-        return data, source
+        self._cache_sizes[(bucket_name, key)] = size
+        target[key] = entry
 
     def _reader_evidence(
         self, workspace_id: str, base: Path
@@ -852,11 +648,7 @@ class ElectronicService:
         index["source_files"] = all_sources
         if cached is None:
             ensure_cache_budget(base_index)
-            current_total = sum(cache_size(item) for item in self.reader_cache.values())
-            current_total += sum(cache_size(item) for item in self.file_cache.values())
-            if current_total + cache_size(base_index) > MAX_CACHE_BYTES:
-                raise invalid("record_limit", "Sparse electronic indexes exceed their temporary budget.")
-            self.reader_cache[cache_key] = base_index
+            self._store_cache("reader", self.reader_cache, cache_key, base_index)
         if expected_id is not None and expected_id != dataset_id:
             raise invalid("source_changed", "The electronic dataset changed between pages.")
         if offset > 0 and expected_id is None:
@@ -871,7 +663,7 @@ class ElectronicService:
     def _validate_page(offset: int, limit: int, expected_id: str | None, *, max_limit: int = 256) -> None:
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= max_limit:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Electronic page bounds are invalid.")
-        if expected_id is not None and re.fullmatch(r"[0-9a-f]{64}", expected_id) is None:
+        if expected_id is not None and _SHA256_RE.fullmatch(expected_id) is None:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "expected_id must be a 64-character lowercase SHA-256.")
         if offset > 0 and expected_id is None:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Continuation pages require expected_id.")
@@ -892,36 +684,45 @@ class ElectronicService:
         if offset > total_rows:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Page offset is beyond the available rows.")
 
-        def envelope_for(candidate: list[dict[str, Any]]) -> ResultEnvelope:
+        envelopes: dict[int, ResultEnvelope] = {}
+
+        def build(count: int) -> ResultEnvelope:
+            cached = envelopes.get(count)
+            if cached is not None:
+                return cached
+            selected = rows[:count]
             data = {
                 "dataset_id": dataset_id,
                 "total_rows": total_rows,
                 "offset": offset,
-                "returned_rows": len(candidate),
-                "next_offset": offset + len(candidate) if offset + len(candidate) < total_rows else None,
-                "rows": candidate,
+                "returned_rows": len(selected),
+                "next_offset": offset + len(selected) if offset + len(selected) < total_rows else None,
+                "rows": selected,
                 "source_files": source_files,
                 "units": units,
                 "layout_version": LAYOUT_VERSION,
             }
             if extra_data:
                 data.update(extra_data)
-            return ResultEnvelope.success(command, data)
+            envelope = ResultEnvelope.success(command, data)
+            envelopes[count] = envelope
+            return envelope
 
-        candidate = rows
-        while candidate:
-            envelope = envelope_for(candidate)
-            size = len(json.dumps(envelope.to_jsonable(), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
-            if size <= PAGE_BYTES:
-                return envelope
-            candidate = candidate[:-1]
-        if offset < total_rows:
+        def measure(count: int) -> int:
+            return len(
+                json.dumps(build(count).to_jsonable(), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            )
+
+        if not rows:
+            envelope = build(0)
+            if measure(0) > PAGE_BYTES:
+                raise invalid("record_limit", "Electronic page metadata exceeds the response budget.")
+            return envelope
+
+        fitted = pack_bounded_count(measure, len(rows), PAGE_BYTES)
+        if fitted == 0:
             raise invalid("record_limit", "One electronic data row exceeds the response budget.")
-        envelope = envelope_for([])
-        size = len(json.dumps(envelope.to_jsonable(), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
-        if size > PAGE_BYTES:
-            raise invalid("record_limit", "Electronic page metadata exceeds the response budget.")
-        return envelope
+        return build(fitted)
 
     def read_doscar(self, params: dict[str, Any]) -> ResultEnvelope:
         command = "vasp.read_doscar"
@@ -1121,15 +922,118 @@ class ElectronicService:
             rows=rows, source_files=index["source_files"], units={"k_weight": "dimensionless", "energy_eV": "eV",
             "occupation_raw": "raw VASP occupation", "orbital_weights": "dimensionless", "reported_total": "dimensionless"})
 
+    def _site_magnetization_page(
+        self, workspace_id: str, base: Path, relative: str, offset: int, limit: int, expected_id: str | None,
+    ) -> ResultEnvelope:
+        resolved = _source_file(self.context, workspace_id, base, "OUTCAR")
+        if resolved is None:
+            raise invalid("missing_source", "OUTCAR is required for the site_magnetization view.")
+        path, source_path = resolved
+        cache_key = f"site_mag:{workspace_id}:{relative}"
+        cached = self.reader_cache.get(cache_key)
+        if cached is not None:
+            verify_cached_file(path, {"stat": cached["stat"]})
+            vectors = cached["vectors"]
+            angles = cached["angles"]
+            sources = cached["sources"]
+            dataset_id = cached["dataset_id"]
+        else:
+            with BoundedLineReader(path, self.budget, f"{workspace_id}:{source_path}", count_cr_lines=True) as reader:
+                vectors, angles = read_site_magnetization(reader)
+                sources = [reader.source_identity("OUTCAR", source_path)]
+                stat = list(reader.before)
+            dataset_id = self._dataset_id(workspace_id, base, relative, sources, {"view": "site_magnetization"})
+            self._store_cache(
+                "reader",
+                self.reader_cache,
+                cache_key,
+                {
+                    "vectors": vectors,
+                    "angles": angles,
+                    "sources": sources,
+                    "dataset_id": dataset_id,
+                    "stat": stat,
+                },
+            )
+        if expected_id is not None and expected_id != dataset_id:
+            raise invalid("source_changed")
+        rows = [
+            {"site_index": index + 1, "magnetization_vector_muB": vector}
+            for index, vector in enumerate(vectors[offset:offset + limit], start=offset)
+        ]
+        return self._page(
+            "vasp.read_electronic_context", dataset_id=dataset_id, total_rows=len(vectors),
+            offset=offset, limit=limit, rows=rows, source_files=clone_jsonable(sources),
+            units={"magnetization_vector_muB": "muB/site"},
+            extra_data={"magnetization_vector_basis": "vasp_spinor", "spin_axis_euler_angles_rad": list(angles) if isinstance(angles, list) else angles},
+        )
+
+    def _spinor_projection_page(
+        self, workspace_id: str, base: Path, relative: str, offset: int, limit: int, expected_id: str | None,
+    ) -> ResultEnvelope:
+        resolved = _source_file(self.context, workspace_id, base, "vasprun.xml")
+        if resolved is None:
+            raise invalid("missing_source", "vasprun.xml is required for the spinor_projections view.")
+        path, source_path = resolved
+        cache_key = f"spinor:{workspace_id}:{relative}"
+        cached = self.reader_cache.get(cache_key)
+        if (
+            cached is not None
+            and cached["offset"] <= offset
+            and offset + limit <= cached["offset"] + cached["limit"]
+        ):
+            verify_cached_file(path, {"stat": cached["stat"]})
+            dataset_id = cached["dataset_id"]
+            if expected_id is not None and expected_id != dataset_id:
+                raise invalid("source_changed")
+            rel_start = offset - cached["offset"]
+            rows = clone_jsonable(cached["rows"][rel_start:rel_start + limit])
+            return self._page(
+                "vasp.read_electronic_context", dataset_id=dataset_id, total_rows=cached["total_rows"],
+                offset=offset, limit=limit, rows=rows, source_files=clone_jsonable(cached["sources"]),
+                units={"orbital_projections": "dimensionless"}, extra_data=clone_jsonable(cached["metadata"]),
+            )
+        projections = SpinorProjectionPage(offset, limit)
+        _, source, stat = _parse_xml(path, self.budget, f"{workspace_id}:{source_path}", source_path, projections=projections)
+        sources = [source]
+        dataset_id = self._dataset_id(workspace_id, base, relative, sources, {"view": "spinor_projections"})
+        rows, metadata = projections.result()
+        self._store_cache(
+            "reader",
+            self.reader_cache,
+            cache_key,
+            {
+                "offset": offset,
+                "limit": limit,
+                "total_rows": projections.total_rows,
+                "rows": rows,
+                "metadata": metadata,
+                "sources": sources,
+                "dataset_id": dataset_id,
+                "stat": stat,
+            },
+        )
+        if expected_id is not None and expected_id != dataset_id:
+            raise invalid("source_changed")
+        return self._page(
+            "vasp.read_electronic_context", dataset_id=dataset_id, total_rows=projections.total_rows,
+            offset=offset, limit=limit, rows=clone_jsonable(rows), source_files=clone_jsonable(sources),
+            units={"orbital_projections": "dimensionless"}, extra_data=clone_jsonable(metadata),
+        )
+
     def read_context(self, params: dict[str, Any]) -> ResultEnvelope:
         command = "vasp.read_electronic_context"
         view = params.get("view", "summary")
-        if view not in {"summary", "sites", "kpath"}:
+        if view not in {"summary", "sites", "kpath", "site_magnetization", "spinor_projections"}:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Electronic context view is invalid.")
         offset, limit, expected_id = params.get("offset", 0), params.get("limit", 64), params.get("expected_id")
         self._validate_page(offset, limit, expected_id)
         workspace_id = params["workspace_id"]
         base, relative = self._base(workspace_id, params.get("calculation_path", "."))
+        if view == "site_magnetization":
+            return self._site_magnetization_page(workspace_id, base, relative, offset, limit, expected_id)
+        if view == "spinor_projections":
+            return self._spinor_projection_page(workspace_id, base, relative, offset, limit, expected_id)
         cache_key = "|".join((workspace_id, relative, view))
         cached = self.file_cache.get("context:" + cache_key)
         if cached is not None:
@@ -1144,11 +1048,11 @@ class ElectronicService:
                     raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Summary views do not accept page offsets.")
                 if expected_id is not None and expected_id != payload["dataset_id"]:
                     raise invalid("source_changed")
-                return ResultEnvelope.success(command, payload)
+                return _summary_result(command, clone_jsonable(payload))
             if expected_id is not None and expected_id != payload["dataset_id"]:
                 raise invalid("source_changed")
             return self._page(command, dataset_id=payload["dataset_id"], total_rows=payload["total_rows"], offset=offset,
-                limit=limit, rows=payload["rows"][offset:offset + limit], source_files=payload["source_files"], units=payload["units"],
+                limit=limit, rows=clone_jsonable(payload["rows"][offset:offset + limit]), source_files=clone_jsonable(payload["source_files"]), units=clone_jsonable(payload["units"]),
                 extra_data={"coordinate_system": payload["coordinate_system"], "points_per_segment": payload["points_per_segment"]}
                 if view == "kpath" else None)
 
@@ -1187,16 +1091,18 @@ class ElectronicService:
             structure = parsed.get("_structure")
             if not structure:
                 raise invalid("missing_source", "POSCAR is required for the sites view.")
+            if not structure.get("species"):
+                raise invalid("unsupported_layout", "POSCAR does not provide reliable site element labels.")
             rows = [
                 {"site_index": index, "element": species, "fractional_coordinates": coordinates}
                 for index, (species, coordinates) in enumerate(zip(structure["species"], structure["fractional_coordinates"], strict=True), start=1)
             ]
             dataset_id = self._dataset_id(workspace_id, base, relative, sources, {"view": view})
             payload = {"dataset_id": dataset_id, "total_rows": len(rows), "rows": rows, "source_files": sources, "units": {"fractional_coordinates": "fractional"}, "layout_version": LAYOUT_VERSION}
-            self.file_cache["context:" + cache_key] = {"payload": payload, "stats": stats}
+            self._store_cache("file", self.file_cache, "context:" + cache_key, {"payload": payload, "stats": stats})
             if expected_id is not None and expected_id != dataset_id:
                 raise invalid("source_changed")
-            return self._page(command, dataset_id=dataset_id, total_rows=len(rows), offset=offset, limit=limit, rows=rows[offset:offset + limit], source_files=sources, units=payload["units"])
+            return self._page(command, dataset_id=dataset_id, total_rows=len(rows), offset=offset, limit=limit, rows=clone_jsonable(rows[offset:offset + limit]), source_files=clone_jsonable(sources), units=dict(payload["units"]))
         if view == "kpath":
             kpoints = parsed.get("_kpoints")
             if not kpoints:
@@ -1206,16 +1112,17 @@ class ElectronicService:
             payload = {"dataset_id": dataset_id, "total_rows": len(rows), "rows": rows, "source_files": sources,
                        "units": {"coordinates": kpoints.get("coord_type") or "reciprocal"}, "layout_version": LAYOUT_VERSION,
                        "coordinate_system": kpoints.get("coord_type"), "points_per_segment": kpoints.get("num_kpts")}
-            self.file_cache["context:" + cache_key] = {"payload": payload, "stats": stats}
+            self._store_cache("file", self.file_cache, "context:" + cache_key, {"payload": payload, "stats": stats})
             if expected_id is not None and expected_id != dataset_id:
                 raise invalid("source_changed")
             return self._page(command, dataset_id=dataset_id, total_rows=len(rows), offset=offset, limit=limit,
-                rows=rows[offset:offset + limit], source_files=sources, units=payload["units"],
+                rows=clone_jsonable(rows[offset:offset + limit]), source_files=clone_jsonable(sources), units=dict(payload["units"]),
                 extra_data={"coordinate_system": payload["coordinate_system"], "points_per_segment": payload["points_per_segment"]})
 
         incar = parsed.get("_incar", {})
         xml = parsed.get("vasprun.xml", {})
         outcar = parsed.get("OUTCAR", {})
+        magnetization = outcar.get("magnetization") or {}
         structure = parsed.get("_structure")
         versions = sorted(set(outcar.get("versions", [])) | set(xml.get("versions", [])))
         if len(versions) > 1:
@@ -1242,7 +1149,6 @@ class ElectronicService:
             for name in parameter_keys
         }
         actual_parameters = {**outcar.get("parameters", {}), **xml.get("parameters", {})}
-        effective = {**incar, **actual_parameters}
         nions = outcar.get("nions") or (structure.get("atom_count") if structure else None)
         timing = outcar.get("completed") is True
         allow_fallback = allow_companion_convergence(outcar, timing)
@@ -1250,15 +1156,12 @@ class ElectronicService:
             outcar.get("electronic_converged"), xml.get("converged_electronic"), allow_xml_fallback=allow_fallback,
         )
         conflicts = ["electronic"] if electronic_conflict else []
-        if effective.get("NSW") == 0 or effective.get("IBRION") == -1:
-            ionic = ConvergenceStatus.NOT_APPLICABLE
-        else:
-            ionic, ionic_conflict = convergence_from_flags(
-                True if outcar.get("ionic_reached_accuracy") else None, xml.get("converged_ionic"),
-                allow_xml_fallback=allow_fallback,
-            )
-            if ionic_conflict:
-                conflicts.append("ionic")
+        ionic, ionic_conflict, _ = ionic_convergence_from_evidence(
+            incar, outcar, xml, outcar_reached_accuracy=outcar.get("ionic_reached_accuracy"),
+            allow_fallback=allow_fallback,
+        )
+        if ionic_conflict:
+            conflicts.append("ionic")
         completed = ConvergenceStatus.CONVERGED if timing else ConvergenceStatus.UNKNOWN
         fermi_observations = []
         if outcar.get("fermi_energy_eV") is not None:
@@ -1304,7 +1207,9 @@ class ElectronicService:
                 "evidence_conflicts": conflicts,
             },
             "execution_parameter_conflicts": sorted(execution_parameter_conflicts),
-            "total_magnetization_muB_per_cell": outcar.get("magnetization_muB"),
+            "total_magnetization_muB_per_cell": magnetization.get("total_magnetization_muB"),
+            "total_magnetization_vector_muB_per_cell": magnetization.get("total_magnetization_vector_muB"),
+            "magnetization_vector_basis": magnetization.get("magnetization_vector_basis"),
             "kpoints": parsed.get("_kpoints", {}).get("style") if parsed.get("_kpoints") else None,
             "source_files": sources,
             "units": {"energy": "eV", "lattice": "angstrom", "coordinates": "fractional", "magnetization": "muB/cell"},
@@ -1312,13 +1217,21 @@ class ElectronicService:
         }
         dataset_id = self._dataset_id(workspace_id, base, relative, sources, {"view": "summary"})
         summary["dataset_id"] = dataset_id
-        self.file_cache["context:" + cache_key] = {"payload": summary, "stats": stats}
-        ensure_cache_budget(summary)
+        self._store_cache("file", self.file_cache, "context:" + cache_key, {"payload": summary, "stats": stats})
         if expected_id is not None and expected_id != dataset_id:
             raise invalid("source_changed")
         if offset:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Summary views do not accept page offsets.")
-        return ResultEnvelope.success(command, summary)
+        return _summary_result(command, clone_jsonable(summary))
+
+
+def _summary_result(command: str, summary: dict[str, Any]) -> ResultEnvelope:
+    if summary["formula"] is None and any(source["role"] == "POSCAR" for source in summary["source_files"]):
+        return ResultEnvelope(
+            command=command, status=Status.PARTIAL, data=summary,
+            warnings=["POSCAR has no reliable element labels. The chemical formula is unavailable."],
+        )
+    return ResultEnvelope.success(command, summary)
 
 
 def _agreement(values: list[Any], parameter: str | None = None) -> str:
@@ -1359,7 +1272,7 @@ def _preflight_poscar(text: str) -> None:
     if len(lines) < 8:
         raise invalid("shape_mismatch", "POSCAR is truncated.")
     candidate = lines[5].split()
-    if all(re.fullmatch(r"\d+", token) for token in candidate):
+    if all(_DIGITS_RE.fullmatch(token) for token in candidate):
         counts = candidate
     else:
         counts = lines[6].split()
@@ -1368,10 +1281,6 @@ def _preflight_poscar(text: str) -> None:
     values = [positive_integer(token, MAX_IONS) for token in counts]
     if sum(values) > MAX_IONS:
         raise invalid("record_limit")
-
-
-def _page_args(params: dict[str, Any]) -> tuple[int, int, str | None]:
-    return params.get("offset", 0), params.get("limit", 64), params.get("expected_id")
 
 
 def read_electronic_context(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:

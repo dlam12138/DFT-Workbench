@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from .electronic_common import (
     finite_number,
     invalid,
     positive_integer,
-    verify_block,
+    verify_blocks,
 )
 
 _DIMS = re.compile(r"^\s*#\s*of\s+k-points\s*:\s*(\d+)\s+#\s*of\s*bands\s*:\s*(\d+)\s+#\s*of\s*ions\s*:\s*(\d+)\s*$", re.IGNORECASE)
@@ -31,6 +32,7 @@ _KPOINT = re.compile(
 )
 _BAND = re.compile(r"^\s*band\s+(\d+)\s+#\s*energy\s+(\S+)\s+#\s*occ\.\s*(\S+)\s*$", re.IGNORECASE)
 _SPIN = re.compile(r"^\s*spin\s+component\s+(\d+)\s*$", re.IGNORECASE)
+_SOC_WORD_RE = re.compile(r"\bsoc\b")
 _ALIASES = {
     "x2-y2": "dx2-y2",
     "dx2-y2": "dx2-y2",
@@ -46,7 +48,7 @@ def _unsupported_projection_text(text: str) -> bool:
     lowered = text.lower()
     return (
         any(marker in lowered for marker in ("phase", "magnetization", "noncollinear", "non-collinear", "non collinear"))
-        or re.search(r"\bsoc\b", lowered) is not None
+        or _SOC_WORD_RE.search(lowered) is not None
     )
 
 
@@ -217,20 +219,21 @@ def _parse_band_payload(
         raise invalid("unsupported_layout", "PROCAR mixes orbital table layouts.")
     if originals_expected is not None and originals != originals_expected:
         raise invalid("unsupported_layout", "PROCAR changes printed orbital aliases within one file.")
-    reader.count_numbers(count_numeric_tokens(band_text))
+    orbital_count = len(orbitals)
+    reader.count_numbers(3)
     reader.count_numbers(count_numeric_tokens(header[2]))
     ions: list[dict[str, Any]] = []
     for ion_index in range(1, nions + 1):
         ion_line = reader.require_line()
         digest.update(ion_line[1])
-        weights, reported_total = _parse_ion(ion_line[2], expected_index=ion_index, orbital_count=len(orbitals))
-        reader.count_numbers(count_numeric_tokens(ion_line[2]))
+        weights, reported_total = _parse_ion(ion_line[2], expected_index=ion_index, orbital_count=orbital_count)
+        reader.count_numbers(orbital_count + 2)
         if include_rows:
             ions.append({"site_index": ion_index, "weights": weights, "reported_total": reported_total})
     total_line = reader.require_line()
     digest.update(total_line[1])
-    block_values, block_total = _parse_total(total_line[2], orbital_count=len(orbitals))
-    reader.count_numbers(count_numeric_tokens(total_line[2]))
+    block_values, block_total = _parse_total(total_line[2], orbital_count=orbital_count)
+    reader.count_numbers(orbital_count + 1)
     output_rows = (
         _make_rows(
             ions=ions,
@@ -252,7 +255,7 @@ def _parse_band_payload(
     )
     block = {
         "start_offset": start_offset,
-        "end_offset": reader.handle.tell(),
+        "end_offset": reader.byte_count,
         "sha256": digest.hexdigest(),
         "spin": spin,
         "k_index": k_index,
@@ -261,8 +264,6 @@ def _parse_band_payload(
         "band_index": band_index,
         "energy": energy,
         "occupation": occupation,
-        "orbitals": orbitals,
-        "original_orbitals": originals,
     }
     return block, output_rows, originals, orbitals
 
@@ -475,7 +476,14 @@ def scan_procar(
 
 
 def _reparse_block(
-    block: dict[str, Any], raw: bytes, *, nions: int, spin_count: int, site_index: int | None
+    block: dict[str, Any],
+    raw: bytes,
+    *,
+    nions: int,
+    spin_count: int,
+    site_index: int | None,
+    expected_orbitals: list[str],
+    expected_originals: list[str],
 ) -> list[dict[str, Any]]:
     try:
         lines = raw.decode("utf-8", errors="strict").splitlines()
@@ -489,7 +497,7 @@ def _reparse_block(
     if band_index != block["band_index"] or energy != block["energy"] or occupation != block["occupation"]:
         raise invalid("source_changed")
     originals, orbitals = _table_header(lines[1])
-    if originals != block["original_orbitals"] or orbitals != block["orbitals"]:
+    if originals != expected_originals or orbitals != expected_orbitals:
         raise invalid("source_changed")
     ions: list[dict[str, Any]] = []
     for ion_index, text in enumerate(lines[2:-1], start=1):
@@ -516,18 +524,38 @@ def _reparse_block(
 def read_procar_page(index: dict[str, Any], *, offset: int, limit: int) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     page_end = offset + limit
+    if limit <= 0:
+        return rows
     summary = index["summary"]
-    for block in index["blocks"]:
-        if block["end_row"] <= offset or block["start_row"] >= page_end:
-            continue
+    nions = summary["nions"]
+    spin_count = summary["ispin"]
+    site_index = summary["site_index"]
+    expected_orbitals = summary["orbitals"]
+    expected_originals = summary["printed_orbitals"]
+    blocks = index["blocks"]
+    selected: list[tuple[int, dict[str, Any]]] = []
+    if site_index is not None:
+        start_idx = min(len(blocks), offset // 2)
+        end_idx = min(len(blocks), (page_end + 1) // 2)
+        selected = [(idx * 2, blocks[idx]) for idx in range(start_idx, end_idx)]
+    else:
+        start_idx = bisect_right(blocks, offset, key=lambda block: block["end_row"])
+        for block in blocks[start_idx:]:
+            if block["start_row"] >= page_end:
+                break
+            selected.append((block["start_row"], block))
+    raw_blocks = verify_blocks(Path(index["path"]), [block for _, block in selected])
+    for (block_start, block), raw_block in zip(selected, raw_blocks, strict=True):
         output = _reparse_block(
             block,
-            verify_block(Path(index["path"]), block),
-            nions=summary["nions"],
-            spin_count=summary["ispin"],
-            site_index=summary["site_index"],
+            raw_block,
+            nions=nions,
+            spin_count=spin_count,
+            site_index=site_index,
+            expected_orbitals=expected_orbitals,
+            expected_originals=expected_originals,
         )
-        for row_index, row in enumerate(output, start=block["start_row"]):
+        for row_index, row in enumerate(output, start=block_start):
             if offset <= row_index < page_end:
                 rows.append(row)
     return rows

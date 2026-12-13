@@ -11,6 +11,26 @@ dftw mcp serve
 > [!NOTE]
 > MCP 服务器只通过本地 stdio 通信：stdout 专用于 MCP wire，日志写入 `DFTW_HOME/logs/workbench.jsonl`。不提供远程 HTTP、Cookie、任意 URL 或 Shell 入口。本机宿主仅支持原生 Windows；其他平台会在读取配置、创建 home 或启动 worker 前以 `PLATFORM_UNSUPPORTED` 退出。入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr，以免把非 JSON-RPC 文本写入 MCP wire；普通 `--json` 命令仍输出 JSON 错误。[ADR 0014](adr/0014-windows-host-only.md)
 
+## 合成硅算例的交付验证
+
+在已有项目 `mcp` 依赖的 Python 3.13 环境中，从仓库根目录运行。此例只启动本机 stdio 进程。
+
+```powershell
+$mcpWork = Join-Path (Get-Location) ("output/si-mcp-" + [guid]::NewGuid().ToString("N"))
+.\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $mcpWork --with-mcp --json
+```
+
+1. SDK 客户端在第一个服务中列出工具，核对两个阶段的 [P0 指纹](DATA_SCHEMA.md#归档指纹)，
+   计算松弛后两个位点的最短周期距离并导出坐标。
+2. 第一个服务关闭后，第二个服务使用独立的 `home/mcp-reader`，只共用输出根。
+   它先确认 `vasp_scan_workspace` 对未登记的 `si650` 返回 `WORKSPACE_NOT_FOUND`，
+   再用 `data_export_validate` 验证 `demo/si-relax/structure.csv.manifest.json` 和数据文件。
+3. 查看 `mcp` 中的 `distance_A`、`disk_row_count`、`reader_source_denied`、`verified` 与 `scientific_status`。
+   成功时距离约为 2.351259 Å，CSV 有两条记录。输入哈希见 `input_integrity`。
+
+缺少 SDK 时，移除 `--with-mcp` 可运行[基础示例](../examples/si650/README.md)。也可以同时使用 `--with-sumo`。
+中断后先检查产物，再用新目录重试。合成示例只验证工具和本地进程之间的数据流，不能代替实际宿主和材料验收。
+
 ## Client 配置模板
 
 Codex、DSH 等 MCP Client 使用同一条本地命令。具体配置文件路径由各 Agent 的适配器文档决定；不要把某个 Agent 的配置格式复制到 Core。
@@ -46,12 +66,15 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | 命令 | MCP 工具名 | 默认/可选 |
 |---|---|---|
 | `vasp.plugin_info` | `vasp_plugin_info` | 默认：vasp |
-| `vasp.scan_workspace` | `vasp_scan_workspace` | 默认：vasp |
+| `vasp.scan_workspace` | `vasp_scan_workspace` | vasp 默认启用。`fingerprint` 默认 `none`，`p0_sha256` 读取并比较[实际 P0 文件](DATA_SCHEMA.md#归档指纹)。结果过大时用 `relative_path` 或 `max_depth` 缩小范围 |
 | `vasp.inspect_calculation` | `vasp_inspect_calculation` | 默认：vasp |
 | `vasp.check_convergence` | `vasp_check_convergence` | 默认：vasp |
 | `vasp.extract_series` | `vasp_extract_series` | 默认：vasp |
 | `vasp.compare_calculations` | `vasp_compare_calculations` | 默认：vasp |
 | `vasp.check_stage_handoff` | `vasp_check_stage_handoff` | 默认：vasp |
+| `vasp.read_bader` | `vasp_read_bader` | 默认 vasp |
+| `vasp.read_xdatcar` | `vasp_read_xdatcar` | 默认 vasp |
+| `vasp.read_structure` | `vasp_read_structure` | 默认：vasp |
 | `vasp.read_electronic_context` | `vasp_read_electronic_context` | 默认：vasp |
 | `vasp.read_doscar` | `vasp_read_doscar` | 默认：vasp |
 | `vasp.read_eigenval` | `vasp_read_eigenval` | 默认：vasp |
@@ -62,6 +85,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | 命令 | MCP 工具名 | 默认/可选 |
 |---|---|---|
 | `data_export.export` | `data_export_export` | 默认：data_export |
+| `data_export.export_table` | `data_export_export_table` | 默认随 data_export 提供，分析与 PWSCF 表按需启用提供方 |
 | `data_export.export_electronic` | `data_export_export_electronic` | 默认：data_export |
 | `data_export.validate` | `data_export_validate` | 默认：data_export |
 
@@ -74,6 +98,56 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `electronic_structure.band_gap` | `electronic_structure_band_gap` | 可选：electronic_structure |
 | `electronic_structure.d_band_center` | `electronic_structure_d_band_center` | 可选：electronic_structure |
 | `convergence.analyze` | `convergence_analyze` | 可选 convergence，已有静态计算的扫描汇总 |
+
+### 振动与热力学
+
+| 业务命令 | MCP 名称 | 可见条件 |
+|---|---|---|
+| `vasp.read_vibrations` | `vasp_read_vibrations` | 默认 vasp |
+| `thermodynamics.harmonic` | `thermodynamics_harmonic` | 可选 thermodynamics |
+| `thermodynamics.ideal_gas` | `thermodynamics_ideal_gas` | 可选 thermodynamics |
+
+显示所用温压、质量来源、保留模式数和排除理由。缺少质量证据时请勿自动开启 `assume_default_masses`。`unknown` 时请检查 `blocking_reasons`，不要自动忽略虚频。
+[命令和结果](API.md#振动与热力学)
+
+### 静态能量与催化分析
+
+| 命令 | MCP 工具名 | 默认/可选 |
+|---|---|---|
+| `vasp.audit_static_terms` | `vasp_audit_static_terms` | 默认 vasp |
+| `catalysis.adsorption_energy` | `catalysis_adsorption_energy` | 可选 catalysis |
+| `catalysis.reaction_energy` | `catalysis_reaction_energy` | 可选 catalysis |
+| `catalysis.barrier` | `catalysis_barrier` | 可选 catalysis |
+
+按输入顺序传递路径、角色和系数数组。unknown 仍是业务响应，不能以 isError=false 推断能量可用。
+[命令和结果](API.md#静态能量与催化分析)
+
+### Quantum ESPRESSO
+
+| 命令 | MCP 工具名 | 默认/可选 |
+|---|---|---|
+| `qe.inspect_calculation` | `qe_inspect_calculation` | 可选 qe |
+| `qe.read_scf` | `qe_read_scf` | 可选 qe |
+| `qe.read_forces` | `qe_read_forces` | 可选 qe |
+
+三条命令可独立启用。先查 `diagnostics`。变胞目标压力须来自已知输入。
+后续页保留文件名、目标压力、轮次与视图等选择条件，按 `dataset_id` 续读。
+[参数](API.md#quantum-espresso) · [示例](CLI.md#quantum-espresso)
+
+### 结构分析（可选插件）
+
+| 命令 | MCP 工具名 | 默认/可选 |
+|---|---|---|
+| `structure_analysis.bader_sites` | `structure_analysis_bader_sites` | 可选 structure_analysis |
+| `structure_analysis.trajectory` | `structure_analysis_trajectory` | 可选 structure_analysis |
+| `structure_analysis.distance` | `structure_analysis_distance` | 可选 structure_analysis |
+| `structure_analysis.neighbors` | `structure_analysis_neighbors` | 可选 structure_analysis |
+| `structure_analysis.relaxation` | `structure_analysis_relaxation` | 可选 structure_analysis |
+
+可在 `structure_analysis_relaxation` 中指定 `check_site_order=true`，续页沿用此值。
+检查 `site_order_check.outcome`，不要用几何候选位点替换原始约束编号。
+
+五条命令均依赖 VASP。[Bader 积分](API.md#bader-积分)、[轨迹块](API.md#轨迹检查)与几何分析各自分页。分页续读时沿用原始选择参数并传入 `offset` 与 `expected_id`。[参数](API.md#结构分析)
 
 ### Sumo（可选插件）
 
@@ -104,13 +178,25 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `compute_jobs.prepare` | `compute_jobs_prepare` | 可选：compute_jobs |
 | `compute_jobs.status` | `compute_jobs_status` | 可选：compute_jobs |
 
-默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **15 个工具**。七个内置插件全部启用时共 **34 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
+默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **21 个工具**。十一个内置插件全部启用时共 **53 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
 
 `dftw workspace init/paths/collect` 和 `dftw setup check/sumo` 是受信本机 CLI 管理入口，不是 MCP 工具；MCP 不提供工作区分区创建、归档收集或冷启动诊断。
 
+`knowledge_search` 的 `term_coverage` 结果可能漏掉英文问句中的条件。核对警告并调用 `knowledge_read` 复查。游标版本为 4，旧版需要从第一页查询。详见[知识库检索规则](KNOWLEDGE.md#7-中文与解析策略)。
+
 `knowledge` 的本地维护命令（包括 `fetch`、`rebuild`、`tombstone`、`unlock`、`verify`、`bench`、`status` 和 `sources`）不在 MCP 工具列表中。它们没有 `tools.toml` 声明；模型无法通过 MCP 触发抓取、写库或任意 URL 访问。
 
+`data_export_export_table` 接收 [API 列表](API.md#科学数据表导出)中的单个表名和相关选择。
+固定 worker 负责有界翻页与发布，返回摘要和相对路径。用 `data_export_validate` 回读相邻清单。
+进程被取消或超时时先检查两个目标文件。清单提交和调用结果到达客户端是两个不同事件。
+
 VASP 原生电子结构工具随 `vasp` 插件启用。可选的 `electronic_structure` 插件增加四个只读分析工具；`data_export_export_electronic` 由 `data_export` 暴露，并按需调用分析插件。分析插件未启用时，调用会返回 `PLUGIN_DEPENDENCY_MISSING`。工具参数以各自的 `tools.toml` 为准；分析页和原生 reader 页将完整响应控制在约 192 KiB，为默认 2 MiB MCP 帧中包含双 payload 留出空间。
+
+`vasp_read_electronic_context` 的 `summary` 与 `site_magnetization` 分别返回胞磁矩和位点三分量页。MCP、CLI 和 Python 共用 OUTCAR 读取及 VASP spinor 基底定义。位点续页传入同一数据集的 `expected_id`。[结果字段](DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+
+同一 MCP 工具的 `view="spinor_projections"` 返回 XML 原始轨道权重和带符号的三轴投影。续页使用返回的 `next_offset` 和 `dataset_id`，后者填入 `expected_id`。[基底和单位](DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+
+如果 POSCAR 没有可靠元素名，`vasp_read_electronic_context` 的 `summary` 返回 `partial` 和 `formula=null`，`isError=false`。此时 `view="sites"` 返回 `isError=true` 和 `CALCULATION_INVALID/unsupported_layout`。请独立核对元素与位点顺序。
 
 Sumo 工具使用 `src/dft_workbench/plugins/sumo/tools.toml` 中的 Schema。先调用 `sumo_capabilities` 查看后端版本、固定 Sumo 操作的参数覆盖和输入代码范围；能力发现本身不代表某个操作已验证。`sumo_validate` 会分别验证 legacy schema `1.0` manifest 与 operation schema `2.0` manifest，不执行物理量重算。每个操作仍会校验 workspace 输入，并分别报告文件、数值、科学状态和视觉状态。已配置的 Sumo 子进程必须在 MCP 请求截止时间内完成。插件配置改变后，provider 应刷新工具目录；不会为强制刷新而终止活跃会话。
 
@@ -172,7 +258,7 @@ request_timeout_seconds = 120
 
 上述工具执行失败使用 `ResultEnvelope.status="error"` 和 `CallToolResult.isError=true`；完整出站帧超限使用前述 JSON-RPC 错误。业务调用仍通过统一路径 `Runtime.call_mcp_tool` → `Runtime.call` 执行，既有 `partial`/`unknown` 语义不变。
 
-每次工具调用都在固定的独立 worker 中执行，模型不能选择脚本、解释器或代码。worker 使用该连接启动时的父进程配置、工具声明和 workspace 快照；修改磁盘配置不会扩大现有连接的权限。每个连接最多同时执行一个工具调用；长调用期间 `tools/list` 仍可响应。配置改变后应建立新连接。
+每次工具调用都在固定的独立 worker 中执行，模型不能选择脚本、解释器或代码。在一次调用正常完成后，服务端可在连接空闲期间按同一冻结快照和独立 Job Object 预启动至多 1 个待命 worker 并在其内按目标工具所属插件及其已启用依赖按需加载（首次调用、异常恢复与启动故障测试路径保持冷启动）；但无论是否命中待命进程，每次工具调用仍严格独占一进程并在完成后立即终止回收，连接关闭或服务端退出时同步清理待命进程。worker 使用该连接启动时的父进程配置、工具声明和 workspace 快照；修改磁盘配置不会扩大现有连接的权限。每个连接最多同时执行一个工具调用；长调用期间 `tools/list` 仍可响应。配置改变后应建立新连接。
 
 `request_timeout_seconds` 范围为 1–600 秒，覆盖 worker 启动和工具执行；服务器实施硬截止时间，不依赖客户端先超时。仅进程创建与登记的短暂临界区屏蔽取消；启动等待和业务执行可取消。发送任务前会再次检查取消状态和截止时间。客户端 timeout 应大于服务器值，并为进程回收和传输留出余量。普通工具超时返回 `MCP_TIMEOUT` 后，同一连接仍可继续调用 `core_echo`。
 

@@ -16,7 +16,11 @@ def register(registry, context):
     )
     registry.command(
         "knowledge.status",
-        lambda ctx, params: KnowledgeService(ctx).status(),
+        lambda ctx, params: (
+            KnowledgeService(ctx).index_summary()
+            if params.get("summary_only")
+            else KnowledgeService(ctx).status()
+        ),
         description="Report catalog, ingestion and index state.",
     )
     registry.command(
@@ -57,7 +61,7 @@ def register(registry, context):
     registry.command(
         "knowledge.verify",
         lambda ctx, params: KnowledgeService(ctx).verify(),
-        description="Verify index integrity, snapshot hashes and chunk locations.",
+        description="Verify the active index, revision snapshots and every cited passage. Inspect data.ok.",
     )
     registry.command(
         "knowledge.unlock",

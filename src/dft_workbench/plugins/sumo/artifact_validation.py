@@ -63,14 +63,18 @@ def _image(path):
     if suffix == ".png":
         _require(raw.startswith(b"\x89PNG\r\n\x1a\n"), "png_signature_invalid")
         pos, chunks, ended = 8, [], False
+        raw_view = memoryview(raw)
         while pos + 12 <= len(raw):
             size = struct.unpack(">I", raw[pos:pos + 4])[0]
             kind = raw[pos + 4:pos + 8]
             _require(size <= len(raw) - pos - 12, "png_chunk_invalid")
-            chunk = raw[pos + 8:pos + 8 + size]
             crc = struct.unpack(">I", raw[pos + 8 + size:pos + 12 + size])[0]
-            _require(zlib.crc32(kind + chunk) & 0xFFFFFFFF == crc, "png_crc_invalid")
+            crc_val = zlib.crc32(kind)
+            if size:
+                crc_val = zlib.crc32(raw_view[pos + 8:pos + 8 + size], crc_val)
+            _require((crc_val & 0xFFFFFFFF) == crc, "png_crc_invalid")
             if kind == b"IHDR":
+                chunk = raw[pos + 8:pos + 8 + size]
                 _require(len(chunk) == 13, "png_header_invalid")
                 width, height = struct.unpack(">II", chunk[:8])
                 _require(width > 0 and height > 0 and width * height <= 30_000_000, "png_dimensions_invalid")
@@ -170,24 +174,30 @@ def _source_coordinates(data, reference, parameters):
         if "axes" in data:
             _require(panel["axis"] < len(data["axes"]), "source_panel_missing")
             _require(data["axes"][panel["axis"]].get("role", panel["role"]) == panel["role"], "plot_panel_role_mismatch")
-        ordinary_band = (
-            render_series is None and channel.get("observable") == "band" and render["kind"] == "line"
+        applicability = render.get("applicability", "required")
+        observable = channel.get("observable")
+        projected_segment = observable == "projected_band" and render["kind"] == "segments"
+        band_line = render_series is None and observable == "band" and render["kind"] == "line"
+        if (
+            (band_line or (projected_segment and applicability == "required"))
             and channel.get("spin") in ("up", "down") and type(channel.get("band")) is int
-        )
-        if ordinary_band:
-            identity = (panel["axis"], channel["spin"], channel["band"], _line_style(render.get("linestyle")))
+        ):
+            identity = (panel["axis"], observable, channel["spin"], channel["band"], _line_style(render.get("linestyle")))
             if len(points) == 1:
                 # Repeated symmetry points may appear as singleton branches in the upstream path split.
                 singleton_band_rows.append((index, channel, (*identity, *points[0])))
                 row_keys.append(set())
                 continue
             band_endpoints.update(((*identity, *points[0]), (*identity, *points[-1])))
-        _require(len(points) >= 2, "source_series_invalid")
+        singleton_scatter = observable == "projected_band" and render["kind"] == "points" and "sizes" in render
+        _require(
+            len(points) >= 2 or singleton_scatter or (projected_segment and applicability == "outside_view"),
+            "source_series_invalid",
+        )
         row_set = keys(points, render, panel)
         row_keys.append(row_set)
         for key in row_set:
             expected.setdefault(key, []).append(index)
-        applicability = render.get("applicability", "required")
         # The normal electronic renderer retains off-window bands. They need
         # not be visibly represented, and this exception is explicit below.
         if channel.get("observable") == "band" and render_series is None:
@@ -273,13 +283,14 @@ def _plot(path, operation, parameters, files):
         _require(isinstance(artist, dict) and artist.get("scientific") is True and artist.get("transform") == "data", "decorative_artist_invalid")
         axis = artist.get("axis")
         _require(type(axis) is int and 0 <= axis < len(axes), "artist_axis_invalid")
+        channel = artist.get("channel")
+        _require(isinstance(channel, dict) and channel.get("observable"), "artist_channel_missing")
+        min_points = 1 if artist.get("kind") == "points" and channel["observable"] == "projected_band" else 2
         values = artist.get("points")
-        _require(isinstance(values, list) and len(values) >= 2, "scientific_series_empty")
+        _require(isinstance(values, list) and len(values) >= min_points, "scientific_series_empty")
         _require(all(isinstance(row, list) and len(row) == 2 and all(_number(v) for v in row) for row in values), "scientific_coordinates_invalid")
         points += len(values)
         _require(points <= MAX_POINTS, "scientific_point_limit")
-        channel = artist.get("channel")
-        _require(isinstance(channel, dict) and channel.get("observable"), "artist_channel_missing")
         attributes = artist.get("attributes")
         _require(isinstance(attributes, dict) and attributes, "artist_attributes_missing")
         colours = attributes.get("rgba", [])
@@ -353,12 +364,32 @@ def _kpoint_count(path, code):
     return count
 
 
-def _analysis(path, operation, files):
+def _analysis(path, operation, files, resolved_parameters):
     data = _json(path)
     _require(data.get("schema") == f"dftw.sumo.{operation}/1", "analysis_schema_invalid")
     if operation == "bandstats":
         gap, masses = data.get("band_gap"), data.get("effective_masses")
         _require(isinstance(gap, dict) and _number(gap.get("energy")) and gap["energy"] >= 0, "band_gap_invalid")
+        reference = data.get("band_edge_reference")
+        counts = None
+        if "band_edge_reference" in data:
+            _require(isinstance(reference, dict), "band_edge_reference_invalid")
+            counts = reference.get("occupied_bands_per_spin")
+            _require(
+                reference.get("source") == "vasprun.xml:kpoints_opt_dos_fermi"
+                and _number(reference.get("value_eV")) and _number(reference.get("primary_fermi_eV"))
+                and gap["energy"] > 0 and isinstance(counts, dict) and set(counts) in ({"up"}, {"up", "down"})
+                and all(type(count) is int and count > 0 for count in counts.values()),
+                "band_edge_reference_invalid",
+            )
+        if resolved_parameters is not None:
+            _require(
+                isinstance(resolved_parameters, dict)
+                and ("band_edge_reference" in data) == ("band_edge_reference" in resolved_parameters)
+                and json.dumps(reference, sort_keys=True)
+                == json.dumps(resolved_parameters.get("band_edge_reference"), sort_keys=True),
+                "band_edge_reference_invalid",
+            )
         _require(isinstance(masses, dict), "effective_masses_missing")
         count = 0
         for key in ("hole_data", "electron_data"):
@@ -369,6 +400,12 @@ def _analysis(path, operation, files):
                 energies, distances = row.get("energies_eV"), row.get("distances_1_per_angstrom")
                 _require(isinstance(energies, list) and isinstance(distances, list) and len(energies) == len(distances) >= 3 and all(_number(x) for x in energies + distances), "mass_fit_samples_invalid")
                 _require(type(row.get("band_id_zero_based")) is int and row["band_id_zero_based"] >= 0 and row.get("spin") in {"up", "down"}, "mass_channel_invalid")
+                if counts is not None:
+                    occupied = counts.get(row["spin"])
+                    _require(
+                        occupied is not None and (row["band_id_zero_based"] < occupied) == (key == "hole_data"),
+                        "band_edge_reference_invalid",
+                    )
                 for name in ("start_kpoint", "end_kpoint"):
                     point = row.get(name)
                     _require(isinstance(point, dict), "mass_kpoint_missing")
@@ -391,7 +428,7 @@ def _analysis(path, operation, files):
     return {"file": path.name, "generated_kpoints": checked, "scope": "generated_coordinates_and_counts"}
 
 
-def validate_artifacts(operation, files, parameters=None, *, require_validation=True):
+def validate_artifacts(operation, files, parameters=None, *, resolved_parameters=None, require_validation=True):
     """``files`` maps guarded paths relative to one run to their resolved Paths."""
     parameters = parameters or {}
     _require(isinstance(parameters, dict), "parameters_schema_invalid")
@@ -412,7 +449,7 @@ def validate_artifacts(operation, files, parameters=None, *, require_validation=
                 _require(not parameters.get(flag) or name in files, "requested_phonon_export_missing")
     elif operation in {"bandstats", "kgen"}:
         _require("analysis.json" in files, "operation_analysis_missing")
-        numeric.append(_analysis(files["analysis.json"], operation, files))
+        numeric.append(_analysis(files["analysis.json"], operation, files, resolved_parameters))
     else:
         raise ValueError("operation_invalid")
     if require_validation:

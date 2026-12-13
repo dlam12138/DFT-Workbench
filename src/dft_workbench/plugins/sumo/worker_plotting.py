@@ -40,7 +40,7 @@ def _layout(p):
         raise OperationFailure("CALCULATION_INVALID", "plot_pixel_limit")
 
 
-def _plotting(p: dict, *, axes=1):
+def _plotting(p: dict, *, axes=1, band_dos=False):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -48,12 +48,17 @@ def _plotting(p: dict, *, axes=1):
 
     width = float(p.get("width", 8))
     height = float(p.get("height", 6))
+    if band_dos:
+        # Sumo reuses a supplied figure without applying its own subplot layout.
+        layout = {"nrows": 1, "ncols": 2, "sharey": True,
+                  "gridspec_kw": {"width_ratios": [3, 1], "wspace": 0}}
+    else:
+        layout = {"nrows": axes, "ncols": 1}
     plt.subplots(
-        nrows=axes,
-        ncols=1,
         figsize=(width, height),
         dpi=p.get("dpi", 400),
         squeeze=False,
+        **layout,
     )
     return plt
 
@@ -93,27 +98,62 @@ def _plot_data(plt, operation: str, p: dict, output: Path, context=None) -> None
             for x, y in coords:
                 band_lookup.setdefault((round(float(x), 7), round(float(y), 7)), row["channel"])
 
+    projection_selection = bool(p.get("projection_selection"))
+    single_spin = "multiple_or_degenerate"
+    if band_lookup:
+        source_spins = {
+            row["channel"]["spin"] for row in reference_series if row["channel"]["observable"] == "band"
+        }
+        if len(source_spins) == 1:
+            single_spin = next(iter(source_spins))
+    exact_refs_by_axis_len: dict[tuple[int, int], list[dict]] = {}
+    refs_by_axis: dict[int, list[tuple[dict, np.ndarray, bool, bool, float, float]]] = {}
+    if reference_series:
+        for row in reference_series:
+            ref = row["points"]
+            if len(ref) < 2:
+                continue
+            axis = row["panel"]["axis"]
+            if not projection_selection:
+                exact_refs_by_axis_len.setdefault((axis, len(ref)), []).append(row)
+            else:
+                is_band = row["channel"]["observable"] == "band"
+                if is_band:
+                    x_vals = ref[:, 0]
+                    is_mono = bool(np.all(np.diff(x_vals) >= 0))
+                    x_min = float(np.min(x_vals))
+                    x_max = float(np.max(x_vals))
+                else:
+                    is_mono = False
+                    x_min = 0.0
+                    x_max = 0.0
+                refs_by_axis.setdefault(axis, []).append((row, ref, is_band, is_mono, x_min, x_max))
+
     def channel_for(points, axis_index, attributes):
         nonlocal matched, max_error
         if reference_series:
             if band_lookup and axis_index == 0 and all((round(float(x), 7), round(float(y), 7)) in band_lookup for x, y in points):
                 matched += len(points)
                 channels = [band_lookup[(round(float(x), 7), round(float(y), 7))] for x, y in points]
-                source_spins = {row["channel"]["spin"] for row in reference_series if row["channel"]["observable"] == "band"}
-                return {"observable": "projected_band", "spin": next(iter(source_spins)) if len(source_spins) == 1 else "multiple_or_degenerate", "source_bands": sorted({row["band"] for row in channels})}
-            for row in reference_series:
-                if row["panel"]["axis"] != axis_index:
-                    continue
-                ref = row["points"]
-                if len(ref) < 2:
-                    continue
+                return {"observable": "projected_band", "spin": single_spin, "source_bands": sorted({row["band"] for row in channels})}
+            if not projection_selection:
+                for row in exact_refs_by_axis_len.get((axis_index, len(points)), ()):
+                    ref = row["points"]
+                    if np.allclose(points, ref, atol=1e-7, rtol=0):
+                        matched += len(points)
+                        max_error = max(max_error, float(np.max(np.abs(points - ref))))
+                        return row["channel"]
+                return None
+            pts_x_min = float(np.min(points[:, 0]))
+            pts_x_max = float(np.max(points[:, 0]))
+            for row, ref, is_band, is_mono, x_min, x_max in refs_by_axis.get(axis_index, ()):
                 if len(points) == len(ref) and np.allclose(points, ref, atol=1e-7, rtol=0):
                     matched += len(points)
                     max_error = max(max_error, float(np.max(np.abs(points - ref))))
-                    return {**row["channel"], "observable": "projected_band"} if p.get("projection_selection") and row["channel"]["observable"] == "band" else row["channel"]
-                if row["channel"]["observable"] != "band" or not p.get("projection_selection"):
+                    return {**row["channel"], "observable": "projected_band"} if row["channel"]["observable"] == "band" else row["channel"]
+                if not is_band:
                     continue
-                if np.all(np.diff(ref[:, 0]) >= 0) and min(points[:, 0]) >= min(ref[:, 0]) - 1e-8 and max(points[:, 0]) <= max(ref[:, 0]) + 1e-8:
+                if is_mono and pts_x_min >= x_min - 1e-8 and pts_x_max <= x_max + 1e-8:
                     expected = np.interp(points[:, 0], ref[:, 0], ref[:, 1])
                     if np.allclose(points[:, 1], expected, atol=1e-7, rtol=0):
                         matched += len(points)
@@ -127,7 +167,9 @@ def _plot_data(plt, operation: str, p: dict, output: Path, context=None) -> None
     def add(axis_index, artist_index, kind, label, values, attributes):
         nonlocal point_count
         array = np.ma.asarray(values)
-        if array.ndim != 2 or array.shape[1] < 2 or len(array) < 2:
+        projected_scatter = kind == "points" and bool(band_lookup)
+        minimum = 1 if projected_scatter else 2
+        if array.ndim != 2 or array.shape[1] < 2 or len(array) < minimum:
             return
         points = np.asarray(array[:, :2].filled(np.nan), dtype=float)
         if not np.isfinite(points).all():
@@ -136,7 +178,7 @@ def _plot_data(plt, operation: str, p: dict, output: Path, context=None) -> None
         if channel is None:
             # Data-coordinate vertical guides and off-plot projection legend
             # proxies are decorations. A real unrecognized curve fails closed.
-            if np.ptp(points[:, 0]) == 0 or np.max(points[:, 0]) < -1000:
+            if (not projected_scatter and np.ptp(points[:, 0]) == 0) or np.max(points[:, 0]) < -1000:
                 return
             raise OperationFailure("PLOT_VERIFICATION_FAILED", "scientific_artist_source_mismatch")
         if not reference_series and np.ptp(points[:, 0]) == 0:
@@ -149,15 +191,19 @@ def _plot_data(plt, operation: str, p: dict, output: Path, context=None) -> None
                         "attributes": attributes})
 
     for axis_index, axis in enumerate(figure.axes):
-        if operation in {"bandplot", "dosplot"}:
-            units = {"energy": "eV", "distance": "1/angstrom"} if operation == "bandplot" else {"energy": "eV", "density": "upstream/native; normalization unverified" if p.get("code") == "questaal" else "states/eV/cell"}
+        role = panel_roles.get(axis_index)
+        if operation == "dosplot" or role == "electronic_dos":
+            density_unit = "upstream/native; normalization unverified" if p.get("code") == "questaal" else "states/eV/cell"
+            units = {"energy": "eV", "density": density_unit}
+        elif operation == "bandplot":
+            units = {"energy": "eV", "distance": "1/angstrom"}
         elif operation == "optplot":
             units = {"photon_axis": p.get("units", "eV"), "response": p.get("modes", ["absorption"])[axis_index]}
         else:
             units = {"frequency": p.get("units", "THz"), "distance": "reciprocal_lattice"}
         axes.append({"xlim": list(axis.get_xlim()), "ylim": list(axis.get_ylim()), "xlabel": axis.get_xlabel(), "ylabel": axis.get_ylabel(), "units": units})
-        if axis_index in panel_roles:
-            axes[-1]["role"] = panel_roles[axis_index]
+        if role is not None:
+            axes[-1]["role"] = role
         for index, line in enumerate(axis.lines):
             if line.get_transform() != axis.transData:
                 continue

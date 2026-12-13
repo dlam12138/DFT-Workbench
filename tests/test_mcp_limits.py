@@ -22,6 +22,9 @@ from dft_workbench.interfaces.mcp_transport import BoundedInput, BoundedOutput, 
 
 LIMIT = 4096
 ROOT = Path(__file__).resolve().parents[1]
+# A tool deadline includes cold interpreter and SDK startup on Windows.
+# Only tests exercising the deadline itself need a short timeout.
+CALL_TIMEOUT = 15
 
 
 def alive(pid: int) -> bool:
@@ -34,10 +37,15 @@ def alive(pid: int) -> bool:
     api.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = api.OpenProcess(0x1000, False, pid)
     if not handle:
-        return False
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+            return False
+        raise ctypes.WinError(error)
     try:
         code = wintypes.DWORD()
-        return bool(api.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        if not api.GetExitCodeProcess(handle, ctypes.byref(code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return code.value == 259  # STILL_ACTIVE
     finally:
         api.CloseHandle(handle)
 
@@ -51,11 +59,12 @@ def wait_for(predicate, timeout=5):
 
 class Connection:
     def __init__(
-        self, directory: Path, *, timeout=2, startup=None, spam=False, plugins=None, fixture=True, prepare=None,
+        self, directory: Path, *, timeout=CALL_TIMEOUT, startup=None, spam=False, plugins=None, fixture=True, prepare=None,
         limit=LIMIT,
     ):
         self.directory = directory
         self.limit = limit
+        self.timeout = timeout
         self.home = directory / "home"
         self.home.mkdir(parents=True)
         config = Config.load(home=self.home)
@@ -142,8 +151,9 @@ class Connection:
             }
         )
 
-    def receive(self, timeout=6):
-        frame = self.frames.get(timeout=timeout)
+    def receive(self, timeout=None):
+        # Allow for server-side cleanup and transport after the tool deadline.
+        frame = self.frames.get(timeout=self.timeout + 5 if timeout is None else timeout)
         assert frame is not None, f"Server exited ({self.process.poll()}); stderr length={len(self.stderr)}."
         assert len(frame) <= self.limit
         return json.loads(frame)
@@ -151,9 +161,26 @@ class Connection:
     def marker(self, name):
         return self.directory / name
 
+    def read_marker_text(self, name: str, *, encoding: str = "utf-8", timeout: float | None = None) -> str:
+        path = self.marker(name)
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while True:
+            try:
+                return path.read_text(encoding=encoding)
+            except (FileNotFoundError, PermissionError) as exc:
+                if time.monotonic() >= deadline:
+                    if isinstance(exc, FileNotFoundError):
+                        raise AssertionError(f"Timed out waiting for marker {name!r}.") from exc
+                    raise
+                time.sleep(0.02)
+
     def worker_tree(self):
-        wait_for(lambda: self.marker("descendant.pid").exists())
-        return [int(self.marker(name).read_text()) for name in ("worker.pid", "descendant.pid")]
+        descendant = int(self.read_marker_text("descendant.pid"))
+        worker = int(self.read_marker_text("worker.pid"))
+        pids = [worker, descendant]
+        if self.marker("launcher.pid").exists():
+            pids.append(int(self.read_marker_text("launcher.pid")))
+        return pids
 
     def close(self):
         if not self.process.stdin.closed:
@@ -193,8 +220,8 @@ def error_code(response):
 
 
 def assert_stopped(connection, pids):
-    wait_for(lambda: all(not alive(pid) for pid in pids))
-    time.sleep(3.1)
+    # The PIDs include both actual writers. Once they exit no later write is possible.
+    assert not [pid for pid in pids if alive(pid)]
     assert not connection.marker("worker-late").exists()
     assert not connection.marker("descendant-late").exists()
 
@@ -209,7 +236,8 @@ def save_transport_capture(connection, name, *, worker_pids=()):
     }
     for path, payload in raw_files.values():
         path.write_bytes(payload)
-    (directory / f"{name}.json").write_text(
+    manifest = directory / f"{name}.json"
+    manifest.write_text(
         json.dumps(
             {
                 "argv": connection.process.args,
@@ -220,9 +248,11 @@ def save_transport_capture(connection, name, *, worker_pids=()):
                 "stderr_bytes": len(connection.stderr),
                 "environment": connection.environment,
                 "process_tree_reaped": all(not alive(pid) for pid in worker_pids),
+                # The default pytest temporary directory can be on another drive.
+                "file_base": "manifest_directory",
                 "files": {
                     key: {
-                        "path": path.relative_to(ROOT).as_posix(),
+                        "path": path.name,
                         "bytes": len(payload),
                         "sha256": hashlib.sha256(payload).hexdigest(),
                     }
@@ -234,8 +264,15 @@ def save_transport_capture(connection, name, *, worker_pids=()):
         + "\n",
         encoding="utf-8",
     )
+    saved = json.loads(manifest.read_text(encoding="utf-8"))
+    for key, item in saved["files"].items():
+        captured = (manifest.parent / item["path"]).read_bytes()
+        assert captured == raw_files[key][1]
+        assert len(captured) == item["bytes"]
+        assert hashlib.sha256(captured).hexdigest() == item["sha256"]
 
 
+@pytest.mark.subprocess
 def test_input_exact_frame_byte_boundary(connection):
     client = connection(fixture=False)
     request = json.dumps(
@@ -251,6 +288,7 @@ def test_input_exact_frame_byte_boundary(connection):
     assert client.receive()["result"]["structuredContent"]["data"]["message"] == "雪"
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("frame", [b"SENSITIVE" + b"x" * LIMIT, ("密" * 1400).encode(), b"x" * LIMIT + b"\n"])
 def test_oversized_input_closes_without_newline_or_reflection(connection, frame):
     client = connection(fixture=False)
@@ -259,6 +297,7 @@ def test_oversized_input_closes_without_newline_or_reflection(connection, frame)
     assert all(b"SENSITIVE" not in item and b"\xe5\xaf\x86" not in item for item in client.raw_frames)
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     "message,code", [("fixture:duplicate", "MCP_MESSAGE_TOO_LARGE"), ("fixture:huge", "MCP_MESSAGE_TOO_LARGE")]
 )
@@ -274,27 +313,42 @@ def test_complete_serialized_output_is_bounded(connection, message, code):
     assert client.receive()["result"]["structuredContent"]["status"] == "ok"
 
 
+@pytest.mark.subprocess
 def test_timeout_keeps_list_responsive_busy_rejected_and_echo_recovers(connection):
-    client = connection(timeout=2)
+    client = connection(timeout=6)
+    submitted = time.monotonic()
     client.call("fixture:slow")
     pids = client.worker_tree()
+    assert all(alive(pid) for pid in pids)
     started = time.monotonic()
     client.send({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
-    assert client.receive()["result"]["tools"][0]["name"] == "core_echo"
+    listing = client.receive()
+    assert listing["id"] == 3 and listing["result"]["tools"][0]["name"] == "core_echo"
     assert time.monotonic() - started < 0.8
     client.call(request_id=4)
-    assert error_code(client.receive()) == "MCP_BUSY"
-    assert error_code(client.receive()) == "MCP_TIMEOUT"
-    assert time.monotonic() - started < 3
-    client.call(request_id=5)
-    assert client.receive()["result"]["structuredContent"]["data"]["message"] == "pong"
-    assert b"STDERR-SECRET" not in b"".join(client.raw_frames)
+    busy = client.receive()
+    assert busy["id"] == 4 and error_code(busy) == "MCP_BUSY"
+    expired = client.receive()
+    assert expired["id"] == 2 and error_code(expired) == "MCP_TIMEOUT"
+    elapsed = time.monotonic() - submitted
+    timing = json.loads(client.read_marker_text("call-timing.json", encoding="ascii", timeout=5))
+    # Keep the hard execution deadline and its original scheduling tolerance.
+    # Reaping a process tree and draining its pipes precede the timeout frame.
+    assert timing["deadline"] - timing["entered"] == pytest.approx(client.timeout, abs=0.1)
+    assert client.timeout - 0.1 <= timing["cleanup"] - timing["entered"] < client.timeout + 1, timing
+    assert 0 <= timing["released"] - timing["cleanup"] < 5, timing
+    assert client.timeout - 0.1 <= elapsed < client.timeout + 5 + 1, (elapsed, timing)
     assert_stopped(client, pids)
+    client.call(request_id=5)
+    recovered = client.receive()
+    assert recovered["id"] == 5 and recovered["result"]["structuredContent"]["data"]["message"] == "pong"
+    assert b"STDERR-SECRET" not in b"".join(client.raw_frames)
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("reason", ["cancel", "eof", "server-kill", "normal"])
 def test_owned_process_tree_lifecycle(connection, reason):
-    client = connection(timeout=15)
+    client = connection()
     client.call("fixture:finish" if reason == "normal" else "fixture:slow")
     pids = client.worker_tree()
     started = time.monotonic()
@@ -310,7 +364,14 @@ def test_owned_process_tree_lifecycle(connection, reason):
         client.process.wait(timeout=3)
     else:
         assert client.receive()["result"]["isError"] is False
-    wait_for(lambda: all(not alive(pid) for pid in pids), timeout=2)
+    # Cancellation and abrupt disconnects have no completion response to wait for.
+    if reason != "normal":
+        def stopped():
+            if reason == "cancel" and not client.marker("call-released").exists():
+                return False
+            return all(not alive(pid) for pid in pids)
+
+        wait_for(stopped, timeout=2)
     assert time.monotonic() - started < 3
     assert_stopped(client, pids)
     if reason == "cancel":
@@ -319,22 +380,27 @@ def test_owned_process_tree_lifecycle(connection, reason):
         if response.get("id") == 2:
             response = client.receive()
         assert response["id"] == 3 and response["result"]["isError"] is False
+        assert response["result"]["structuredContent"]["data"]["message"] == "pong"
 
 
+@pytest.mark.subprocess
 def test_malformed_huge_worker_wire_does_not_deadlock_cleanup(connection):
-    client = connection(spam=True, timeout=2)
+    client = connection(spam=True)
     client.call("fixture:finish")
     pids = client.worker_tree()
-    assert error_code(client.receive()) == "MCP_WORKER_FAILED"
+    assert error_code(client.receive(timeout=3)) == "MCP_WORKER_FAILED"
     assert_stopped(client, pids)
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("reason", ["timeout", "cancel", "eof", "deny"])
 def test_startup_cancellation_cleanup_races(connection, reason):
-    client = connection(timeout=1 if reason == "timeout" else 15, startup="deny" if reason == "deny" else "delay")
+    client = connection(
+        timeout=1 if reason == "timeout" else CALL_TIMEOUT,
+        startup="deny" if reason == "deny" else "delay",
+    )
     client.call("fixture:slow")
-    wait_for(lambda: client.marker("startup.pid").exists())
-    pid = int(client.marker("startup.pid").read_text())
+    pid = int(client.read_marker_text("startup.pid", timeout=5))
     started = time.monotonic()
     if reason == "cancel":
         client.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
@@ -348,6 +414,7 @@ def test_startup_cancellation_cleanup_races(connection, reason):
     assert not client.marker("worker.pid").exists(), "No work is allowed before containment admission."
 
 
+@pytest.mark.subprocess
 def test_public_errors_and_partial_semantics(connection):
     client = connection()
     client.call("fixture:partial")
@@ -359,6 +426,7 @@ def test_public_errors_and_partial_semantics(connection):
     assert b"STDERR-SECRET" not in b"".join(client.raw_frames)
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     "frame,limit",
     [
@@ -371,7 +439,7 @@ def test_public_errors_and_partial_semantics(connection):
     ids=["invalid-utf8", "oversized", "invalid-json", "json-depth-limit", "integer-digit-limit"],
 )
 def test_rejected_wire_frames_are_quiet_and_reap_active_worker(connection, frame, limit):
-    client = connection(timeout=15, limit=limit)
+    client = connection(limit=limit)
     client.call("fixture:slow")
     pids = client.worker_tree()
     client.write(frame)
@@ -394,6 +462,7 @@ def test_rejected_wire_frames_are_quiet_and_reap_active_worker(connection, frame
     save_transport_capture(reopened, "reopened-normal-connection")
 
 
+@pytest.mark.subprocess
 def test_unknown_mcp_tool_and_argument_key_are_not_reflected(connection):
     client = connection(fixture=False)
     canary = "F04-UNKNOWN-NAME-CANARY"
@@ -424,6 +493,7 @@ def test_unknown_mcp_tool_and_argument_key_are_not_reflected(connection):
     save_transport_capture(client, "unknown-tool-and-argument")
 
 
+@pytest.mark.subprocess
 def test_disabled_tool_and_config_snapshot_cannot_expand(connection):
     client = connection(fixture=False)
     config = Config.load(home=client.home)
@@ -434,6 +504,7 @@ def test_disabled_tool_and_config_snapshot_cannot_expand(connection):
     assert [item["name"] for item in client.receive()["result"]["tools"]] == ["core_echo"]
 
 
+@pytest.mark.subprocess
 def test_workspace_snapshot_does_not_expand_after_server_start(connection, tmp_path):
     client = connection(plugins=["vasp"], fixture=False)
     root = tmp_path / "new-root"
@@ -443,6 +514,7 @@ def test_workspace_snapshot_does_not_expand_after_server_start(connection, tmp_p
     assert error_code(client.receive()) == "WORKSPACE_NOT_FOUND"
 
 
+@pytest.mark.subprocess
 def test_existing_workspace_snapshot_survives_live_registry_corruption(connection, tmp_path):
     root = tmp_path / "root"
     root.mkdir()
@@ -459,6 +531,7 @@ def test_existing_workspace_snapshot_survives_live_registry_corruption(connectio
     assert result["structuredContent"]["data"]["workspace_id"] == "frozen"
 
 
+@pytest.mark.subprocess
 def test_model_cannot_select_worker_or_unexposed_command(connection):
     client = connection(fixture=False)
     client.call(arguments={"message": "hello", "worker": "STDERR-SECRET-request-body.py"})
@@ -468,11 +541,12 @@ def test_model_cannot_select_worker_or_unexposed_command(connection):
     assert b"STDERR-SECRET" not in b"".join(client.raw_frames)
 
 
+@pytest.mark.subprocess
 def test_failed_job_assignment_refuses_work_and_reaps_inert_worker(connection):
     client = connection(startup="assign-deny")
     client.call("fixture:slow")
     assert error_code(client.receive()) == "MCP_WORKER_FAILED"
-    pid = int(client.marker("startup.pid").read_text())
+    pid = int(client.read_marker_text("startup.pid", timeout=5))
     wait_for(lambda: not alive(pid))
     assert not client.marker("worker.pid").exists()
 
@@ -528,3 +602,132 @@ def test_decode_is_after_byte_limit_and_output_boundary():
         assert json.loads(target.getvalue())["error"]["message"] == "MCP_MESSAGE_TOO_LARGE"
 
     anyio.run(run)
+
+
+@pytest.mark.subprocess
+def test_standby_worker_uses_fresh_process_per_call_and_reaps_on_close(tmp_path):
+    from dft_workbench.core.runtime import Runtime
+    from dft_workbench.interfaces.mcp_process import WorkerExecutor
+
+    home = tmp_path / "home"
+    config = Config.load(home=home)
+    config.raw["core"]["enabled_plugins"] = []
+    config.raw["mcp"] = {"transport": "stdio", "max_message_bytes": 65536, "request_timeout_seconds": CALL_TIMEOUT}
+    config.save()
+    executor = WorkerExecutor(Runtime(config))
+
+    async def scenario():
+        standby_pid_2: int | None = None
+        try:
+            first = await executor.call("core_echo", {"message": "first"})
+            assert first["status"] == "ok" and first["data"]["message"] == "first"
+            assert executor._standby_task is not None
+            await executor._standby_task
+            assert executor._standby_ready is True and executor._standby_process is not None
+            standby_pid_1 = executor._standby_process.pid
+            assert alive(standby_pid_1)
+
+            second = await executor.call("core_echo", {"message": "second"})
+            assert second["status"] == "ok" and second["data"]["message"] == "second"
+            wait_for(lambda: not alive(standby_pid_1))
+            assert executor._standby_task is not None
+            await executor._standby_task
+            assert executor._standby_ready is True and executor._standby_process is not None
+            standby_pid_2 = executor._standby_process.pid
+            assert standby_pid_2 != standby_pid_1
+            assert alive(standby_pid_2)
+        finally:
+            await executor.close()
+
+        if standby_pid_2 is not None:
+            wait_for(lambda: not alive(standby_pid_2))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.subprocess
+def test_standby_worker_fallback_when_idle_standby_exits_early(tmp_path):
+    from dft_workbench.core.runtime import Runtime
+    from dft_workbench.interfaces.mcp_process import WorkerExecutor
+
+    home = tmp_path / "home"
+    config = Config.load(home=home)
+    config.raw["core"]["enabled_plugins"] = []
+    config.raw["mcp"] = {"transport": "stdio", "max_message_bytes": 65536, "request_timeout_seconds": CALL_TIMEOUT}
+    config.save()
+    executor = WorkerExecutor(Runtime(config))
+
+    async def scenario():
+        try:
+            first = await executor.call("core_echo", {"message": "first"})
+            assert first["status"] == "ok"
+            assert executor._standby_task is not None
+            await executor._standby_task
+            assert executor._standby_process is not None
+            dead_pid = executor._standby_process.pid
+            executor._standby_process.kill()
+            await executor._standby_process.wait()
+            wait_for(lambda: not alive(dead_pid))
+
+            second = await executor.call("core_echo", {"message": "recovered"})
+            assert second["status"] == "ok" and second["data"]["message"] == "recovered"
+            if executor._standby_task is not None:
+                await executor._standby_task
+        finally:
+            await executor.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.subprocess
+def test_lazy_worker_loads_only_target_plugin(tmp_path):
+    from dft_workbench.core.runtime import Runtime
+    from dft_workbench.interfaces import mcp_worker
+    from dft_workbench.interfaces.mcp_process import WorkerExecutor
+
+    home = tmp_path / "home"
+    config = Config.load(home=home)
+    config.raw["core"]["enabled_plugins"] = ["vasp", "data_export", "electronic_structure"]
+    config.save()
+    parent_runtime = Runtime(config)
+    init_packet = WorkerExecutor(parent_runtime).snapshot
+    tools_by_name = {item["name"]: item for item in init_packet["tools"]}
+
+    echo_runtime = mcp_worker._build_runtime(init_packet, lazy=True)
+    assert echo_runtime.plugin_manager.loaded_names() == []
+    echo_result = mcp_worker._execute_call(
+        echo_runtime, init_packet, "core_echo", {"message": "ping"}, tools_by_name=tools_by_name
+    )
+    assert echo_result["data"]["message"] == "ping"
+    assert echo_runtime.plugin_manager.loaded_names() == []
+
+    vasp_runtime = mcp_worker._build_runtime(init_packet, lazy=True)
+    vasp_result = mcp_worker._execute_call(
+        vasp_runtime, init_packet, "vasp_plugin_info", {}, tools_by_name=tools_by_name
+    )
+    assert vasp_result["status"] == "ok"
+    assert vasp_runtime.plugin_manager.loaded_names() == ["vasp"]
+
+
+@pytest.mark.subprocess
+def test_lazy_worker_cross_plugin_dependency_enforced_and_loaded_on_demand(connection, tmp_path):
+    calc = tmp_path / "calc"
+    calc.mkdir()
+
+    def prepare(config):
+        WorkspaceRegistry(config).add(name="calc", path=calc, workspace_id="calc")
+
+    args = {"workspace_id": "calc", "dataset": "dos", "format": "csv"}
+    disabled = connection(plugins=["vasp", "data_export"], fixture=False, prepare=prepare, limit=65536)
+    disabled.call(name="core_echo", arguments={"message": "warm"}, request_id=2)
+    assert disabled.receive()["result"]["structuredContent"]["data"]["message"] == "warm"
+    disabled.call(name="data_export_export_electronic", arguments=args, request_id=3)
+    assert error_code(disabled.receive()) == "PLUGIN_DEPENDENCY_MISSING"
+
+    enabled = connection(
+        plugins=["vasp", "data_export", "electronic_structure"], fixture=False, prepare=prepare, limit=65536
+    )
+    enabled.call(name="core_echo", arguments={"message": "warm"}, request_id=2)
+    assert enabled.receive()["result"]["structuredContent"]["data"]["message"] == "warm"
+    enabled.call(name="data_export_export_electronic", arguments=args, request_id=3)
+    assert error_code(enabled.receive()) == "CALCULATION_INVALID"

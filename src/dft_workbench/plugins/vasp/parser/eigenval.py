@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from .electronic_common import (
     finite_number,
     invalid,
     positive_integer,
-    verify_block,
+    verify_blocks,
 )
 
 
@@ -30,8 +31,7 @@ def _kpoint_line(text: str) -> tuple[list[float], float]:
     return values[:3], values[3]
 
 
-def _band_line(text: str, *, spin_count: int) -> tuple[int, list[float], list[float]]:
-    tokens = text.split()
+def _band_line_tokens(tokens: list[str], *, spin_count: int) -> tuple[int, list[float], list[float]]:
     expected = 3 if spin_count == 1 else 5
     if len(tokens) != expected:
         raise invalid("unsupported_layout", "EIGENVAL band row has an unsupported column count.")
@@ -40,6 +40,10 @@ def _band_line(text: str, *, spin_count: int) -> tuple[int, list[float], list[fl
     if spin_count == 1:
         return band, [values[0]], [values[1]]
     return band, values[:2], values[2:]
+
+
+def _band_line(text: str, *, spin_count: int) -> tuple[int, list[float], list[float]]:
+    return _band_line_tokens(text.split(), spin_count=spin_count)
 
 
 def _rows_for_band(
@@ -123,7 +127,8 @@ def scan_eigenval(
                 band_offset, band_raw, band_text = reader.require_line()
                 if not band_text.strip():
                     raise invalid("shape_mismatch", "EIGENVAL band block is truncated.")
-                token_count = len(band_text.split())
+                tokens = band_text.split()
+                token_count = len(tokens)
                 row_spin = 1 if token_count == 3 else 2 if token_count == 5 else 0
                 if row_spin == 0:
                     raise invalid("unsupported_layout", "EIGENVAL band row has unsupported spin columns.")
@@ -137,22 +142,23 @@ def scan_eigenval(
                         raise invalid("record_limit")
                 elif found_spin != row_spin:
                     raise invalid("unsupported_layout", "EIGENVAL mixes spin layouts.")
-                band, energies, occupations = _band_line(band_text, spin_count=found_spin)
+                band, energies, occupations = _band_line_tokens(tokens, spin_count=found_spin)
                 if band != expected_band:
                     raise invalid("shape_mismatch", "EIGENVAL band indices are missing, duplicated, or out of order.")
                 reader.count_numbers(token_count)
                 block_hash.update(band_raw)
-                output = _rows_for_band(k_index, coordinates, weight, band, energies, occupations)
-                for row in output:
-                    if offset <= total_rows < offset + limit:
-                        page.append(row)
-                    total_rows += 1
+                if total_rows < offset + limit and total_rows + found_spin > offset:
+                    output = _rows_for_band(k_index, coordinates, weight, band, energies, occupations)
+                    for row_idx, row in enumerate(output, start=total_rows):
+                        if offset <= row_idx < offset + limit:
+                            page.append(row)
+                total_rows += found_spin
             blocks.append(
                 {
                     "start_row": row_start,
                     "end_row": total_rows,
                     "start_offset": start_offset,
-                    "end_offset": reader.handle.tell(),
+                    "end_offset": reader.byte_count,
                     "sha256": block_hash.hexdigest(),
                     "k_index": k_index,
                     "coordinates": coordinates,
@@ -212,12 +218,18 @@ def read_eigenval_page(index: dict[str, Any], *, offset: int, limit: int) -> lis
     page_end = offset + limit
     rows: list[dict[str, Any]] = []
     summary = index["summary"]
-    for block in index["blocks"]:
-        if block["end_row"] <= offset or block["start_row"] >= page_end:
-            continue
+    blocks = index["blocks"]
+    start_idx = bisect_right(blocks, offset, key=lambda block: block["end_row"])
+    selected_blocks: list[dict[str, Any]] = []
+    for block in blocks[start_idx:]:
+        if block["start_row"] >= page_end:
+            break
+        selected_blocks.append(block)
+    raw_blocks = verify_blocks(Path(index["path"]), selected_blocks)
+    for block, raw_block in zip(selected_blocks, raw_blocks, strict=True):
         output = _rows_from_block(
             block,
-            verify_block(Path(index["path"]), block),
+            raw_block,
             spin_count=summary["ispin"],
             nbands=summary["nbands"],
         )

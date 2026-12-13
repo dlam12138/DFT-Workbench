@@ -103,13 +103,32 @@ def _latin_tokens(text: str) -> list[str]:
     return tokens
 
 
+_CJK_BUCKET_CACHE: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = {}
+
+
+def _cjk_buckets(vocabulary_terms: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    cached = _CJK_BUCKET_CACHE.get(vocabulary_terms)
+    if cached is not None:
+        return cached
+    grouped: dict[str, list[str]] = {}
+    for candidate in vocabulary_terms:
+        if candidate:
+            grouped.setdefault(candidate[0], []).append(candidate)
+    buckets = {first: tuple(items) for first, items in grouped.items()}
+    if len(_CJK_BUCKET_CACHE) >= 32:
+        _CJK_BUCKET_CACHE.clear()
+    _CJK_BUCKET_CACHE[vocabulary_terms] = buckets
+    return buckets
+
+
 def _cjk_tokens(run: str, vocabulary_terms: tuple[str, ...]) -> list[str]:
     tokens: list[str] = []
+    buckets = _cjk_buckets(vocabulary_terms) if vocabulary_terms else {}
     index = 0
     length = len(run)
     while index < length:
         matched = ""
-        for candidate in vocabulary_terms:
+        for candidate in buckets.get(run[index], ()):
             if run.startswith(candidate, index):
                 matched = candidate
                 break
@@ -163,8 +182,8 @@ def match_expression(ascii_terms: list[str], cjk_terms: list[str], *, mode: str 
 
     In the default ``and`` mode ASCII identifiers are ANDed (a query for
     ``ENCUT ISMEAR`` should require both), while CJK bigrams are ORed because a
-    single Chinese phrase yields overlapping bigrams. ``or`` mode is used by the
-    cross-language expansion pass, where any expanded term may match.
+    single Chinese phrase yields overlapping bigrams. ``or`` mode gathers candidates for
+    explicit fallback rules. Vocabulary expansions use complete alias groups.
     """
     if mode == "or":
         terms = [*ascii_terms, *cjk_terms]
@@ -232,11 +251,14 @@ class Vocabulary:
                 for value in (term.canonical, *term.en, *term.zh):
                     if value and value.casefold() not in lowered and value not in extra:
                         extra.append(value)
+        detected_parameters = set(self.detect_parameters(text)) if self.parameters else set()
         for parameter in self.parameters:
-            if parameter.name in self.detect_parameters(text):
+            if parameter.name in detected_parameters:
                 for value in (parameter.name, *parameter.aliases):
                     if value and value not in extra:
                         extra.append(value)
+                        if len(extra) >= 32:
+                            return extra
         return extra[:32]
 
 

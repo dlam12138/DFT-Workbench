@@ -20,5 +20,14 @@ ADR 记录决定及其范围；当前产品实现/验收仍只看 [P0_STATUS](..
 | [0014](0014-windows-host-only.md) | 本机宿主仅支持原生 Windows；远端 POSIX 协议与安全发布保留 | 接受。入口/build 拒绝非 Windows；标准 wheel 带 Windows 平台标签。边界见 [P0_STATUS](../P0_STATUS.md) |
 | [0015](0015-electronic-structure-phase3.md) | Phase 3 分层、VASP 原生电子结构读取、调用期临时索引、安全分页、电子分析与严格导出 | Accepted；PR 1 reader/context 与 PR 2 分析/导出边界按本 ADR 实施；真实数据和交付接受范围见 P0_STATUS |
 | [0016](0016-user-workspace.md) | 面向用户的三分区隔离工作区（原件 `inbox` 与派生 `runs`/`deliverables` 物理分根、只增不覆盖收集） | Accepted；v0.2 实施，保留 `WorkspaceRegistry`、`sumo` 隔离与 ADR 0012 发布契约 |
+| [0017](0017-structure-analysis.md) | 单文件结构页与几何分析 | Accepted。周期镜像、位点顺序及直接坐标约束检查 |
+| [0018](0018-static-chemistry.md) | 中性静态能量审计和表面反应配平 | Accepted。按共有元素核对势证据，单独检查化学计量与候选能垒 |
+| [0019](0019-vibration-thermochemistry.md) | OUTCAR 振动模式与热力学校正 | Accepted。保留虚频和零值，按显式选择及质量加权投影核查刚性自由度 |
+| [0020](0020-xdatcar.md) | 轨迹页和按保存帧计算的内部位移 | Accepted。完整读取、逐帧晶格、共享周期搜索预算，保留采样与解包限制 |
+| [0021](0021-bader-tables.md) | 既有 Bader 表和有条件的位点归属 | Accepted。显式密度类型与单位，核对打印精度、位置和体积，保留积分语义 |
+| [0022](0022-qe-pwscf.md) | Quantum ESPRESSO PWSCF 独立文本引擎 | Accepted。单文件自洽轮、原子力和带目标压力的变胞终态核对 |
+| [0023](0023-scientific-table-export.md) | 科学数据表的受限导出与独立回读 | Accepted。固定页与列、调用内复用、V2 表证据和独立语义核对 |
+| [0024](0024-archive-fingerprints.md) | 扫描时识别重复归档 | Accepted。显式读取已观察的 P0 文件，按字节摘要分组并保留跳过原因 |
+| [0025](0025-relaxation-site-order.md) | 同元素松弛位点顺序核查 | Accepted。显式比较最小均方位移配对，保留原始约束及歧义 |
 
 追加决定用下一个空闲编号，避免多人/Agent 同时占号。写明状态（Proposed/Accepted/Superseded/Deprecated 或其明确中文）、日期、背景、决定、备选、理由、后果、替代关系。修订或替代现有决定时保留旧文和指向新决定的说明，不重写历史；普通 Bug、临时测试结果不建 ADR。

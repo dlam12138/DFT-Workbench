@@ -15,6 +15,35 @@ from importlib import resources
 from pathlib import Path
 
 
+def smoke_pwscf(root: Path) -> None:
+    """Check second-engine dispatch independently of all VASP plugins."""
+    from dft_workbench import Workbench
+    from dft_workbench.core.config import Config
+
+    home = root / "pw-home"
+    calculation = root / "pw-calc"
+    calculation.mkdir()
+    (calculation / "pw.out").write_text(
+        "Program PWSCF v.7.3.1 starts on 12Dec2026\nnumber of atoms/cell = 1\n"
+        "number of atomic types = 1\nSelf-consistent Calculation\niteration # 1 ecut=40 Ry beta=0.7\n"
+        "End of self-consistent calculation\n! total energy = -1.25 Ry\n"
+        "convergence has been achieved in 1 iteration\nJOB DONE.\n", encoding="utf-8",
+    )
+    config = Config.load(home=home, config_path=home / "config.toml")
+    config.set_enabled_plugins(["qe"])
+    workbench = Workbench(config)
+    workbench.runtime.workspaces.add(name="synthetic", workspace_id="synthetic", path=calculation)
+    assert {entry["name"] for entry in workbench.runtime.list_tools()} == {
+        "core_echo", "qe_inspect_calculation", "qe_read_scf", "qe_read_forces",
+    }
+    result = workbench.call("qe.inspect_calculation", workspace_id="synthetic")
+    assert result.status.value == "ok" and result.data["final_scf_energy_Ry"] == -1.25
+    page = workbench.call("qe.read_scf", workspace_id="synthetic", view="iterations")
+    assert page.status.value == "ok" and page.data["rows"][0]["marked_total"] is True
+    forces = workbench.call("qe.read_forces", workspace_id="synthetic")
+    assert forces.status.value == "unknown" and forces.data["rows"] == []
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", type=Path, required=True)
@@ -29,6 +58,8 @@ def main() -> None:
     from dft_workbench import Workbench
     from dft_workbench.starter import RESOURCE_PATHS, load_resources
 
+    version = importlib.metadata.version("dft-workbench")
+    assert dft_workbench.__version__ == version
     module = Path(dft_workbench.__file__).resolve()
     assert module.is_relative_to(Path(sys.prefix).resolve()), (module, sys.prefix)
     assert not module.is_relative_to(args.repo.resolve())
@@ -39,7 +70,7 @@ def main() -> None:
         assert dependency.__file__ and Path(dependency.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     assert "include-system-site-packages = false" in (Path(sys.prefix) / "pyvenv.cfg").read_text().lower()
     package = resources.files("dft_workbench")
-    for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "sumo", "knowledge", "compute_jobs"):
+    for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs"):
         for filename in ("plugin.toml", "tools.toml", "agent.md"):
             assert package.joinpath(f"plugins/{plugin}/{filename}").is_file()
     assert package.joinpath("core/tools.toml").is_file()
@@ -58,6 +89,7 @@ def main() -> None:
     from dft_workbench.core.config import Config
     with tempfile.TemporaryDirectory(prefix="dftw-electronic-smoke-") as electronic_temp:
         isolated_root = Path(electronic_temp)
+        smoke_pwscf(isolated_root)
         electronic_home = isolated_root / "home"
         calculation = isolated_root / "calc"
         calculation.mkdir()
@@ -70,9 +102,13 @@ def main() -> None:
             encoding="utf-8",
         )
         electronic_config = Config.load(home=electronic_home, config_path=electronic_home / "config.toml")
-        electronic_config.set_enabled_plugins(["vasp", "electronic_structure", "convergence"])
+        electronic_config.set_enabled_plugins(["vasp", "electronic_structure", "convergence", "structure_analysis"])
         electronic = Workbench(electronic_config)
         electronic.runtime.workspaces.add(name="synthetic", workspace_id="synthetic", path=calculation)
+        # The smoke environment has no optional structure parser. Verify
+        # dispatch through the public VASP reader before any parser import.
+        geometry = electronic.call("structure_analysis.relaxation", workspace_id="synthetic")
+        assert geometry.status.value == "invalid" and geometry.errors[0].details["reason"] == "source_missing"
         analysis = electronic.call(
             "electronic_structure.dos", workspace_id="synthetic", energy_reference="file", limit=2,
         )
@@ -97,7 +133,8 @@ def main() -> None:
         return json.loads(called.stdout)
 
     assert cli("starter", "init")["resource_count"] == 8
-    assert cli("doctor")["ok"]
+    doctor = cli("doctor")
+    assert doctor["ok"] and doctor["workbench_version"] == version
     assert cli("call", "core.echo", "--params", '{"message":"clean-cli"}')["data"]["message"] == "clean-cli"
     fetched = cli("knowledge", "fetch")
     assert fetched["status"] == "ok", fetched
@@ -193,10 +230,10 @@ def main() -> None:
     args.report.write_text(json.dumps({
         "ok": True, "python": sys.version, "executable": sys.executable,
         "prefix": sys.prefix, "module_path": str(module), "isolated": True,
-        "mcp_version": importlib.metadata.version("mcp"), "tool_names": sorted(names),
+        "workbench_version": version, "mcp_version": importlib.metadata.version("mcp"), "tool_names": sorted(names),
         "resource_count": len(RESOURCE_PATHS), "console_path": str(console),
         "cli": ["console_entrypoint", "init", "doctor", "echo", "local_fetch", "search", "citation_readback", "unknown_version_partial"],
-        "python_api": ["echo", "search", "citation_readback", "convergence_incomplete_coverage"],
+        "python_api": ["echo", "search", "citation_readback", "convergence_incomplete_coverage", "structure_missing_source"],
         "mcp": ["initialize", "tools/list", "echo", "search", "citation_readback", "clean_exit"],
         "sumo_worker": "isolated probe loaded the installed modules and reported sumo_distribution_missing",
         "scope": "Core + MCP + offline authored starter + synthetic electronic analysis. Optional backends excluded.",

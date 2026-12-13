@@ -30,6 +30,8 @@ Phase 3 分两个 PR：PR 1 增加只读原生读取器、受限上下文和安�
 
 ### PR 1 原生读取范围
 
+2026-12-03 增补 `site_magnetization` 视图。OUTCAR x/y/z 三表属于此只读上下文的固定布局。使用原生 reader 的同一行、离子数、分页和来源身份约束。按运行、迭代和磁矩组边界读取，分量保留 VASP spinor 基底下的原始 `tot` 值。[字段契约](../DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+
 - 增加 `vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval`、`vasp.read_procar` 四个只读命令。
 - DOSCAR 将总 DOS 与按位点 DOSCAR 投影分开表示；EIGENVAL 保留 `occupation_raw`；PROCAR 权重无量纲，并用 `row_kind=ion/block_total` 区分离子行与块汇总行。打印的汇总行仅用于核对，不能再次加到离子或轨道和中。
 - 支持有执行证据的 ISPIN=1 spin-summed 与 ISPIN=2 共线 up/down；INCAR 的 ISPIN 只是请求值，不能单独授权数值行视图。所有 DOSCAR total/site、EIGENVAL states 和 PROCAR weights 数值行视图都要求 OUTCAR 或 vasprun.xml 报告 ISPIN=1/2；单通道必须与执行 ISPIN=1 对应，双通道必须与执行 ISPIN=2 对应。EIGENVAL 首行第 4 字段仍必须与执行 ISPIN 及能带行列一致。缺少执行 ISPIN 时数值视图拒绝；summary 允许解析文件，并在 `spin_evidence` 返回 `incar_requested_ispin`、`execution_ispin`、`execution_ispin_sources`、`file_ispin_observed` 和 `file_evidence`，未知执行证据为 null/空列表。请求 ISPIN 与执行 ISPIN 冲突、多个执行来源冲突、执行 ISPIN 与文件布局冲突，以及任一 INCAR/OUTCAR/XML 指示的不支持模式，均拒绝为 `CALCULATION_INVALID/unsupported_layout`。支持 LORBIT=10 的 s/p/d、LORBIT=11 的 lm 顺序和实际列能证明的 s、sp 子集。PROCAR 规范已知别名（包括 `x2-y2`），同时保留打印标签映射。f、相位、四分量磁化/SOC、非共线、hybrid 特殊路径及未知布局拒绝。
@@ -89,4 +91,14 @@ Phase 3 分两个 PR：PR 1 增加只读原生读取器、受限上下文和安�
 | `modeling/calculation/dos/total/array` | 2 |
 | `modeling/calculation/dos/partial/array` | 3 |
 
-扫描持续到文件末尾，逐字节计算 SHA-256，并在读取后复核文件身份。解析器对所有节点检查 XML 语法和深度，继续提取数组之后的版本、执行参数、费米能和收敛标志。数组行的数值文本只供 XML 解析器读取。DOSCAR、EIGENVAL 和 PROCAR 各自校验实际返回的数值记录。
+扫描持续到文件末尾，逐字节计算 SHA-256，并在读取后复核文件身份。解析器对所有节点检查 XML 语法和深度，继续提取数组之后的版本、执行参数、费米能和收敛标志。summary 跳过数组数值。DOSCAR、EIGENVAL 和 PROCAR 各自校验实际返回的数值记录。
+
+### Spinor 轨道投影
+
+`read_electronic_context(view="spinor_projections")` 复用上述 XML 流式检查，要求单个 `calculation`、执行 `LNONCOLLINEAR=T`、明确 SOC 状态、`LHFCALC=F`、`LORBIT=11` 和有限非零 `SAXIS`。主投影数组须有 ion/band/kpoint/spin 四个维度、完整的九个 s/p/d 轨道列与 `spin1` 至 `spin4` 四组。每组逐行核对 k 点、带和离子计数，校验全部数值，并仅保留请求页内的投影记录。每页附原始 `SAXIS` 和 spinor 基底。多次计算、杂化、`KPOINTS_OPT` 和其他投影布局继续按不支持处理。科学覆盖以真实样本记录为准。[字段契约](../DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+
+## 2026-12-12 补记
+
+[ADR 0023](0023-scientific-table-export.md) 把同一调用内的私有缓存、行预算和验证协议扩展到结构、轨迹、
+Bader、振动与 PWSCF 的固定表。新表以 `table.*` 标识，清单与电子分析的 `analysis` 字段互斥。
+四种电子数据集的选择、列和数值语义保持不变。

@@ -4,7 +4,7 @@
 
 ## 职责与调用边界
 
-- `dos.py`、`bands.py` 是纯数值/行变换模块；`services.py` 校验参数、调用 VASP 公共工具、组合来源与分析元数据并分页；`plugin.py` 仅注册四条只读命令。所有工具参数唯一声明在本插件 `tools.toml`。
+- `dos.py`、`bands.py` 是纯数值/行变换模块；`reference.py`、`dos_analysis.py`、`band_analysis.py` 分别承载费米/SCF 参考门禁、DOS/PDOS/d 带中心与能带/带隙/PROCAR 投影编排；`services.py` 保持公共 `ElectronicStructureService` 入口、分页与缓存；`plugin.py` 仅注册四条只读命令。所有工具参数唯一声明在本插件 `tools.toml`。
 - 只能通过 `PluginContext.call("vasp.read_doscar")`、`read_eigenval`、`read_procar`、`read_electronic_context` 读取数据。不得 import VASP 内部模块、直接读写文件、访问网络或修改 calculation。`electronic_structure` 只硬依赖 `vasp`。
 - 一次顶层调用中的分页必须校验 command、选择参数、`dataset_id`、连续 offset、页数和来源身份一致；利用 Runtime 调用期缓存，不能在插件间复制 reader、保存整份数组或把游标/结果跨请求持久化。
 - 缺失、unknown、partial、unsupported layout 保持不同语义。有限参数不能替代深层数据的 NaN/Inf、维度、索引、重叠选择和预算检查；错误返回固定稳定码/原因，不回显正文或 traceback。

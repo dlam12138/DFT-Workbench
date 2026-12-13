@@ -95,6 +95,7 @@ def test_workspace_rejects_relative_path(config: Config) -> None:
     assert caught.value.code == ErrorCode.WORKSPACE_INVALID
 
 
+@pytest.mark.subprocess
 def test_symlink_escape_rejected(config: Config, tmp_path: Path) -> None:
     root = tmp_path / "project"
     outside = tmp_path / "outside"
@@ -153,6 +154,7 @@ def test_collect_slurm_rejects_unsafe_task_names(config: Config, task_name: str)
     assert caught.value.code == ErrorCode.PATH_INVALID
 
 
+@pytest.mark.subprocess
 def test_user_workspace_rejects_link_like_inbox_root(config: Config, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()

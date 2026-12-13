@@ -132,11 +132,31 @@ def _string_list(value: object, name: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value if item.strip())
 
 
+_CATALOG_CACHE_MAX = 16
+_CATALOG_CACHE: dict[tuple[str, str], Catalog] = {}
+_VOCABULARY_CACHE: dict[tuple[str, str], Vocabulary] = {}
+
+
 def load_catalog(path: Path) -> Catalog:
     try:
         snapshot = path.read_bytes()
+    except OSError:
+        raise WorkbenchError(ErrorCode.KNOWLEDGE_CATALOG_INVALID, "The knowledge catalog is unreadable.") from None
+    fingerprint = hashlib.sha256(snapshot).hexdigest()
+    cache_key = (str(path), fingerprint)
+    cached = _CATALOG_CACHE.get(cache_key)
+    if cached is not None:
+        return Catalog(
+            path=cached.path,
+            catalog_version=cached.catalog_version,
+            fingerprint=cached.fingerprint,
+            collections=dict(cached.collections),
+            sources=dict(cached.sources),
+            documents=dict(cached.documents),
+        )
+    try:
         payload = tomllib.loads(snapshot.decode("utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+    except (UnicodeError, tomllib.TOMLDecodeError):
         raise WorkbenchError(ErrorCode.KNOWLEDGE_CATALOG_INVALID, "The knowledge catalog is unreadable.") from None
     if payload.get("schema_version") != "1.0":
         raise _fail("unsupported schema_version")
@@ -252,14 +272,33 @@ def load_catalog(path: Path) -> Catalog:
         )
     if not catalog.documents:
         raise _fail("at least one document is required")
-    catalog.fingerprint = hashlib.sha256(snapshot).hexdigest()
+    catalog.fingerprint = fingerprint
+    if len(_CATALOG_CACHE) >= _CATALOG_CACHE_MAX:
+        _CATALOG_CACHE.clear()
+    _CATALOG_CACHE[cache_key] = Catalog(
+        path=catalog.path,
+        catalog_version=catalog.catalog_version,
+        fingerprint=catalog.fingerprint,
+        collections=dict(catalog.collections),
+        sources=dict(catalog.sources),
+        documents=dict(catalog.documents),
+    )
     return catalog
 
 
 def load_vocabulary_file(path: Path) -> Vocabulary:
     try:
-        payload = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        snapshot = path.read_bytes()
+    except OSError:
+        raise WorkbenchError(ErrorCode.KNOWLEDGE_CATALOG_INVALID, "The knowledge vocabulary is unreadable.") from None
+    digest = hashlib.sha256(snapshot).hexdigest()
+    cache_key = (str(path), digest)
+    cached = _VOCABULARY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        payload = tomllib.loads(snapshot.decode("utf-8"))
+    except (UnicodeError, tomllib.TOMLDecodeError):
         raise WorkbenchError(ErrorCode.KNOWLEDGE_CATALOG_INVALID, "The knowledge vocabulary is unreadable.") from None
     if payload.get("schema_version") != "1.0":
         raise _fail("unsupported vocabulary schema_version")
@@ -272,6 +311,9 @@ def load_vocabulary_file(path: Path) -> Vocabulary:
             ErrorCode.KNOWLEDGE_CATALOG_INVALID,
             "The vocabulary strategy version does not match the implemented tokenizer.",
         )
+    if len(_VOCABULARY_CACHE) >= _CATALOG_CACHE_MAX:
+        _VOCABULARY_CACHE.clear()
+    _VOCABULARY_CACHE[cache_key] = vocabulary
     return vocabulary
 
 

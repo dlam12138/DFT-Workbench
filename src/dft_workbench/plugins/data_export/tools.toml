@@ -167,3 +167,113 @@ type = "integer"
 description = "Optional last one-based band index in a closed range."
 minimum = 1
 maximum = 8192
+
+[tools."data_export.export_table"]
+title = "Export a scientific table"
+description = "Export one selected structure, relaxation, trajectory, Bader, vibration or PWSCF table to CSV or JSON with a verified adjacent manifest. Reads public plugin pages. Does not overwrite."
+read_only = false
+required = ["workspace_id", "dataset", "format"]
+
+[tools."data_export.export_table".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."data_export.export_table".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."data_export.export_table".parameters.dataset]
+type = "string"
+description = "Table to publish. Enable structure_analysis for relaxation, trajectory and bader_sites. Enable qe for PWSCF tables."
+enum = ["structure", "relaxation", "xdatcar", "trajectory", "bader", "bader_sites", "vibrations", "qe_cycles", "qe_iterations", "qe_forces"]
+
+[tools."data_export.export_table".parameters.format]
+type = "string"
+description = "CSV with an explicit header or JSON with typed columns and rows."
+enum = ["csv", "json"]
+
+[tools."data_export.export_table".parameters.output_path]
+type = "string"
+description = "Optional path relative to security.output_root. Defaults to exports/<workspace>/<calculation>/<dataset>.<format>."
+min_length = 1
+max_length = 512
+
+[tools."data_export.export_table".parameters.source]
+type = "string"
+description = "For structure (default POSCAR) or bader_sites (required) select POSCAR or CONTCAR. For a qe table select an explicit PWSCF output (default pw.out)."
+enum = ["POSCAR", "CONTCAR", "pw.out", "pwscf.out", "qe.out", "aiida.out", "scf.out", "relax.out", "vc-relax.out"]
+
+[tools."data_export.export_table".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice axes for relaxation, trajectory, or bader_sites. Defaults to abc."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+
+[tools."data_export.export_table".parameters.constraint_tolerance]
+type = "number"
+description = "Relaxation only. Absolute direct-coordinate tolerance for fixed components, default 1e-6."
+minimum = 0
+maximum = 0.1
+
+[tools."data_export.export_table".parameters.start_frame]
+type = "integer"
+description = "First saved XDATCAR frame (1-based) for xdatcar or trajectory, default 1."
+minimum = 1
+maximum = 16384
+
+[tools."data_export.export_table".parameters.end_frame]
+type = "integer"
+description = "Last saved XDATCAR frame (inclusive) for xdatcar or trajectory."
+minimum = 1
+maximum = 16384
+
+[tools."data_export.export_table".parameters.stride]
+type = "integer"
+description = "Saved frame interval for xdatcar positions only, default 1."
+minimum = 1
+maximum = 16384
+
+[tools."data_export.export_table".parameters.site_indices]
+type = "array"
+description = "Distinct ordered 1-based sites for xdatcar or trajectory. Omit to select all."
+min_items = 1
+max_items = 128
+items = {type = "integer", minimum = 1, maximum = 4096}
+
+[tools."data_export.export_table".parameters.pair]
+type = "array"
+description = "Trajectory only. Two distinct selected 1-based sites for a distance per frame."
+min_items = 2
+max_items = 2
+items = {type = "integer", minimum = 1, maximum = 4096}
+
+[tools."data_export.export_table".parameters.length_unit]
+type = "string"
+description = "Required for bader_sites. Confirm the ACF.dat coordinate unit independently."
+enum = ["angstrom", "bohr"]
+
+[tools."data_export.export_table".parameters.density_kind]
+type = "string"
+description = "Required for bader_sites. Confirm the integrated field independently."
+enum = ["electron_density", "spin_density"]
+
+[tools."data_export.export_table".parameters.assume_default_masses]
+type = "boolean"
+description = "Vibrations only. Explicitly allow the engine's conditional potential mass fallback, default false."
+
+[tools."data_export.export_table".parameters.target_pressure_kbar]
+type = "number"
+description = "PWSCF tables only, when a BFGS cell criterion is present. Known input target in kbar. Never implied."
+minimum = -1000000
+maximum = 1000000
+
+[tools."data_export.export_table".parameters.cycle_index]
+type = "integer"
+description = "qe_forces only. Select a 1-based SCF cycle, defaulting to the last observed one."
+minimum = 1
+maximum = 8192

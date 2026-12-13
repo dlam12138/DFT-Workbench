@@ -88,7 +88,8 @@ def test_failed_publish_keeps_previous_configuration(tmp_path: Path, monkeypatch
     assert list(tmp_path.glob(".compute-*.tmp")) == []
 
 
-def test_check_rejects_changed_config_before_creating_an_adapter(tmp_path: Path) -> None:
+@pytest.mark.parametrize("input_id", [None, "static"])
+def test_check_rejects_changed_config_before_creating_an_adapter(tmp_path: Path, input_id: str | None) -> None:
     values = {**_profile_values(tmp_path), "input_sets": {"static": "/inputs"}}
     config = ComputeConfig(profiles={"site": ComputeProfile.model_validate(values)})
     snapshot = save_compute_config(tmp_path, config, expected_revision=None)
@@ -103,20 +104,45 @@ def test_check_rejects_changed_config_before_creating_an_adapter(tmp_path: Path)
         adapter_factory=unexpected_adapter,
     )
     with pytest.raises(WorkbenchError) as exc:
-        service.check("site", "static", expected_revision=snapshot.revision)
+        service.check("site", input_id, expected_revision=snapshot.revision)
     assert exc.value.code == ErrorCode.OUTPUT_EXISTS
 
 
-def test_native_form_creates_edits_and_checks_a_saved_station(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(scope="module")
+def tk_root():
+    # Reinitializing Tcl/Tk between cases can fail on Windows even with a desktop.
     tk = pytest.importorskip("tkinter")
-    from dft_workbench.interfaces import compute_settings
-
     try:
         root = tk.Tk()
     except tk.TclError:
-        pytest.skip("Tk needs a graphical display.")
-    root.withdraw()
+        pytest.skip("Tk could not initialize in this environment.")
     try:
+        root.withdraw()
+        yield root
+    finally:
+        root.destroy()
+
+
+@pytest.mark.parametrize(
+    ("input_ids", "selected", "expected_input"),
+    [((), None, None), (("static",), None, "static"), (("static", "relax"), "relax", "relax")],
+)
+def test_native_form_creates_edits_and_checks_a_saved_station(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tk_root,
+    input_ids: tuple[str, ...],
+    selected: str | None,
+    expected_input: str | None,
+) -> None:
+    from tkinter import Toplevel
+
+    from dft_workbench.interfaces import compute_settings
+
+    # Keep widgets, bindings and the saved profile private to each case.
+    root = Toplevel(tk_root)
+    try:
+        root.withdraw()
         app = compute_settings._ComputeSettings(root, Config.load(home=tmp_path, config_path=tmp_path / "config.toml"))
         path = tmp_path / "compute.toml"
         assert not path.exists()
@@ -130,10 +156,12 @@ def test_native_form_creates_edits_and_checks_a_saved_station(tmp_path: Path, mo
         known_hosts.touch()
         monkeypatch.setattr(compute_settings.filedialog, "askopenfilename", lambda **_: str(known_hosts))
         app._browse("known_hosts")
-        app.inputs.insert("", "end", iid="static", values=("static", "/inputs/static"))
+        inputs = {name: f"/inputs/{name}" for name in input_ids}
+        for name, path_value in inputs.items():
+            app.inputs.insert("", "end", iid=name, values=(name, path_value))
         app.save_button.invoke()
         assert app.profile_id == "site"
-        assert load_compute_config(tmp_path).profiles["site"].input_sets == {"static": "/inputs/static"}
+        assert load_compute_config(tmp_path).profiles["site"].input_sets == inputs
 
         app.variables["port"].set("2222")
         app.check_button.invoke()
@@ -149,7 +177,7 @@ def test_native_form_creates_edits_and_checks_a_saved_station(tmp_path: Path, mo
         def adapter_factory(profile: ComputeProfile):
             assert profile.port == 2222
 
-            def check(input_dir: str, executable: str, partition: str) -> dict[str, str]:
+            def check(input_dir: str | None, executable: str, partition: str) -> dict[str, str]:
                 calls.append((input_dir, executable, partition))
                 return {"queue_query": "ok", "accounting_query": "failed"}
 
@@ -157,14 +185,19 @@ def test_native_form_creates_edits_and_checks_a_saved_station(tmp_path: Path, mo
 
         monkeypatch.setattr(compute_service, "default_adapter_factory", adapter_factory)
         monkeypatch.setattr(compute_settings.messagebox, "showwarning", lambda _title, text, **_: reports.append(text))
+        if selected is not None:
+            app.inputs.selection_set(selected)
         app.check_button.invoke()
+        scope = expected_input or "仅站点"
+        assert scope in app.status.cget("text")
         deadline = monotonic() + 5
         while app.poll_id is not None and monotonic() < deadline:
             root.update()
             sleep(0.01)
         assert app.poll_id is None
-        assert calls == [("/inputs/static", "/opt/vasp/bin/vasp_std", "compute")]
-        assert len(reports) == 1 and "1/2 项通过" in reports[0] and "未通过" in reports[0]
+        assert calls == [(inputs.get(expected_input) if expected_input else None, "/opt/vasp/bin/vasp_std", "compute")]
+        (report,) = reports
+        assert f"site / {scope} · 1/2 项通过" in report and "未通过" in report
         assert not (tmp_path / "compute_jobs").exists()
     finally:
         root.destroy()

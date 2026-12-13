@@ -357,6 +357,10 @@ def _compute_checks(home: Path, profile_id: str | None) -> list[dict[str, str]]:
             )
         else:
             checks.append(_identity_check(f"{prefix}.identity_file", identity_path))
+        if not profile.input_sets:
+            checks.append(
+                _check(f"{prefix}.input_sets", "compute", "warn", "no_input_sets_configured", "register_input_set")
+            )
     return checks
 
 

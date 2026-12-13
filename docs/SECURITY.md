@@ -44,6 +44,10 @@ dftw workspace list
    对每个 P0 文件单独调用该守卫，而不是只校验计算目录。
 6. 输出路径额外检查 `output_root` 和默认不覆盖。
 
+P0 解析 vasprun.xml 的参数向量时，禁用 pymatgen 按同目录文件名搜索 INCAR 的恢复路径。无法解析的向量不能从输入文件补成 XML 报告值。INCAR 请求仍由受守卫的独立入口提供。
+对 pymatgen 的未收敛提示，传入的路径对象仅在文件操作时提供已检查的路径，格式化时使用固定名称
+`vasprun.xml`。保留警告类别及电子、离子收敛证据，不修改进程全局警告过滤器。
+
 `vasp.extract_series` 对 `scf_energy`/`ionic_energy` 的 OSZICAR 元数据检查或读取遇到权限拒绝时，
 返回固定消息 `FILE_UNREADABLE` 和 Runtime `event_id`，不返回 OS 异常文本、路径或 traceback。
 若 OSZICAR 缺失、在打开时已消失或可读但没有记录，SCF 仍为 unknown/null，ionic energy 仍按 OUTCAR、再到 `vasprun.xml` 回退。
@@ -64,15 +68,71 @@ max_workspace_depth = 5
 max_scan_results = 500
 ```
 
-- `max_workspace_depth` 限制扫描深度。
+- `max_workspace_depth` 限制从选定目录起算的扫描深度。请求的 `max_depth` 只能收窄范围。递归时不进入符号链接或目录联接，子目录重新经过 WorkspaceRegistry。
+- 默认扫描不打开计算文件。显式[归档指纹](adr/0024-archive-fingerprints.md)仅为含非空运行输出的目录读取实际存在的七种规范 P0 文件，逐文件检查注册路径与大小。拒绝硬链接、重解析点和非普通候选项，不打开 POTCAR、波函数、电荷或其他文件。文件名与长度也进入组摘要，摘要可关联内容相同的目录。
+- 每次指纹调用按返回路径顺序最多读 512 MiB，分块至多 1 MiB。预算不足时整组跳过，读取后复查失败仍计入用量。比较文件设备、文件号、长度、修改时间和文件集合，并核对句柄身份。这些检查不能提供跨文件原子快照，也无法保证发现恶意替换后还原。宜扫描写入已经停止的归档。
 - `max_scan_results` 防止一次扫描返回过多目录。
 - `max_file_size_mb` 在读取前检查；旧 P0 读取器的实际流式边界按其各自契约记录。Phase 3 PR 1 DOSCAR/EIGENVAL/PROCAR 使用二进制 `readline(16384+1)`、单行 16 KiB、每文件 2,000,000 行、最多 2,000,000 个规范记录/视图和每顶层调用 32,000,000 个数值；唯一输入总计最多 512 MiB。ions/NEDOS/k/bands 在分配前分别限制为 4096/200,000/50,000/8192，临时稀疏索引不超过 32 MiB。
-- 原生电子读取器仅以固定 basename 逐个调用 WorkspaceRegistry 守卫；上下文窄读 POSCAR、INCAR、KPOINTS、OUTCAR 与必要的 vasprun.xml 元数据，DOSCAR/EIGENVAL/PROCAR reader 还会读取允许的 INCAR 请求及存在的 OUTCAR/vasprun.xml 执行参数。数值视图要求 OUTCAR 或 XML 实际报告 ISPIN；不能用当前 INCAR 请求或 EIGENVAL 文件头替代，缺失时仅允许 summary 返回独立的请求/执行/文件观察。所有实际读取的证据文件均加入 `source_files` 和 `dataset_id`。该入口不枚举计算目录，不打开、读取、散列或搜索 POTCAR、WAVECAR、CHG、CHGCAR、LOCPOT，也不调用可能检查 POTCAR 的 `VaspService.inspect`。
+- 原生电子读取器仅以固定 basename 逐个调用 WorkspaceRegistry 守卫。上下文 summary 窄读 POSCAR、INCAR、KPOINTS、OUTCAR 与必要的 vasprun.xml 元数据，DOSCAR/EIGENVAL/PROCAR reader 还会读取允许的 INCAR 请求及存在的 OUTCAR/vasprun.xml 执行参数。这三个原生文件的数值视图要求 OUTCAR 或 XML 实际报告 ISPIN。只有 INCAR 请求或 EIGENVAL 文件头时，summary 可返回独立的请求、执行与文件观察。所有实际读取的证据文件均加入 `source_files` 和 `dataset_id`。该入口不枚举计算目录，不打开、读取、散列或搜索 POTCAR、WAVECAR、CHG、CHGCAR、LOCPOT，也不调用可能检查 POTCAR 的 `VaspService.inspect`。
 - 原生电子读取器流式检查完整 `vasprun.xml` 的语法和文件身份，拒绝 DTD、实体声明和外部引用。每个 XML 最多 64 层、200 万个已知电子数组行元素和 100 万个其他元素。选取的证据文本每项最多 4,096 个字符，XML 计入单文件和顶层调用的字节预算。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
+- `spinor_projections` 仅打开工作区守卫解析的 `vasprun.xml`，逐页校验完整四组投影和文件身份。投影数值计入每次调用的数值预算，内存仅保留本页投影记录。续页由完整文件 SHA-256 绑定。[受支持布局](adr/0015-electronic-structure-phase3.md#spinor-轨道投影)
 - `electronic_structure` 只消费上述 VASP 公共只读页及其受限上下文；不自行访问文件或网络，不静态 import VASP 私有模块。跨计算参考与分析页继续继承 reader 的 workspace guard、源身份和调用期缓存边界。电子收敛为 `not_converged/unknown` 或 MD 预测本征值会阻断可信带隙/d-band-center 结论；raw pages 保持只读可用。
 - 电子分析/导出预算独立限制输出：最多 50,000 行、数据文件 ≤`min(16 MiB, max_file_size_bytes)`、manifest ≤`min(192 KiB, max_file_size_bytes)`；`band_gap` 最终标量响应也 ≤192 KiB。输入续页、输出行、manifest 元数据和磁盘 validate 均在扩展/读取前检查限额。
 - `vasp.check_stage_handoff` 仅按固定 basename allowlist 读取 CONTCAR、POSCAR、INCAR、KPOINTS、OUTCAR、OSZICAR 与 vasprun.xml，每个文件继续受 WorkspaceRegistry 的单文件大小限制；不会读取 POTCAR、WAVECAR、CHG、CHGCAR 或其他大文件。字节相同只证明文件内容相同，不证明结构等价。
 - Slurm `result_set=band` 的九文件集合为七个基础文件加 EIGENVAL、PROCAR。取回仍受每文件 512 MiB 限制和站点配置的总量上限约束；模型不能扩展文件名集合。
+
+### 只读 PWSCF 文本
+
+`qe` 对已登记工作区中的相对目录和[固定名称](API.md#quantum-espresso)走 `WorkspaceRegistry`。
+仅打开所选文件。核对打开前、句柄读取前后、关闭后的常规文件身份、大小和修改时间，
+重新核对工作区解析结果并对完整字节计算 SHA256。没有目录搜索、旁读 XML 或输入、赝势访问、
+外部进程、网络或输出写入。正文、路径标题和异常文本不进入结果和日志。文件检查不提供对抗恶意
+并发写者的原子快照，请使用稳定归档。
+
+文件上限为配置与 64 MiB 的较小值，最多 200 万行，每行含换行最多 16 KiB。
+限 4096 个原子、8192 轮、65536 个电子步、131072 条总力位点记录。每轮最多六组已知分解项。
+页最多 256 条，响应限制 192 KiB，超限按整行缩页。只按需构造选中页的 SCF 行。
+
+### 只读静态能量审计
+
+`vasp.read_vibrations` 只打开已注册工作区内的固定 OUTCAR。单次读取上限为配置限额与 128 MiB 中较小者，
+每行最多 16 KiB，最多 200 万行、1024 个原子、3072 个模式。仅回传有界数值与固定诊断，
+无标题、原始文本或逐原子特征向量。每页最多 192 KiB。调用内复用的紧凑模式表检查文件身份，
+跨调用按完整 SHA-256 和选择重新验证。缓存和续页均隔离默认质量假设。仅从 OUTCAR 提取受限的质量数值和每种原子计数，不访问 POTCAR，不返回势头原文。热力学插件不读取工作区文件。
+
+`vasp.audit_static_terms` 逐文件使用阶段交接的固定七文件守卫，不探查或散列 POTCAR、
+WAVECAR、CHG、CHGCAR、LOCPOT。每次 2–8 个同工作区的不同目录，按配置限单文件，
+总输入不超过 256 MiB。静态输入限直接、单链接的普通文件。在解析第一项前记录整组文件与 SHA-256，
+逐项复核，全部解析后再检查白名单文件的增删、身份、大小、修改时间和内容摘要。
+这些检查能发现读取期间持续存在的差异，不能提供跨文件的原子快照。静态 XML 禁用错误截断恢复。
+按元素匹配重复结构的搜索共用 250,000 次工作预算，耗尽后保留缺证据状态。
+只发布受限的参数、结构和数值摘要，XML 参数回显仅在内部比较。静态审计与催化结果各限 192 KiB。
+`catalysis` 仅调用公开审计，不访问源文件，也不接受外部传入的能量或可比性结论。
+
+### 只读结构分析
+
+`vasp.read_structure` 经目录与逐文件守卫只打开指定的 POSCAR 或 CONTCAR。每文件最多
+min(2 MiB, 配置上限)、16,384 行、每行 16 KiB、4,096 个位点。完整文件参与散列。
+支持单一非零缩放因子、单行计数、Direct 或 Cartesian、可选的三个大写 T/F 标记。
+几何解析排除标题和末尾速度块，不搜索 POTCAR。没有可靠标签时拒绝分析。
+
+XDATCAR 通过相同的固定文件守卫。限制为 min(64 MiB, 配置上限)、每行 16 KiB、200 万行、
+4096 位点、16384 帧和 512000 条原子位置。坐标用连续双精度数组存储，按需生成最多 128 位点的块。
+调用内检查源身份并复用数组，跨调用重新读完整文件，元数据与全部结果页使用完整 SHA-256 绑定。
+不返回标题，不尝试发现配套文件。轨迹几何最多处理 131072 条选中位置，全部帧共用镜像枚举预算。
+
+ACF.dat 经固定文件守卫读取，限制为 min(4 MiB, 配置上限)、每行 16 KiB、8192 行和 4096 位点。
+只接受指定列和汇总项，拒绝未知尾部、缺列、非有限值及精度丢失。禁止访问相邻密度文件、
+POTCAR 和外部 Bader 可执行程序。匹配仅使用同目录 ACF.dat 和显式选定的结构页。
+坐标候选最多核对 100 万对，另共用周期镜像搜索预算。
+
+`structure_analysis` 只消费上述公开结构、轨迹和 Bader 页。单个结构最多取 64 页，核对来源、布局、位点连续性和总量。
+晶格和分数坐标各分量的绝对值须 ≤ 10⁶，拒绝近奇异晶胞。一次几何搜索至多检查 100 万个候选镜像，
+近邻最多 16,384 条。分页响应上限为 192 KiB，续页绑定参数、命令、布局和来源，MCP 完整帧另受传输限制。
+可选 `check_site_order` 在创建距离矩阵前检查每种元素至多 128 个位点，所有元素的位点数平方之和
+不超过 32,768。逐元素求解，沿用当次最短镜像搜索的剩余预算。超限返回
+`CALCULATION_INVALID/site_match_limit` 或 `CALCULATION_INVALID/image_limit`，不返回部分配对。
+所有几何工具均不写文件、不连接网络。
 
 ## 5. 输出
 
@@ -84,13 +144,21 @@ max_scan_results = 500
   后回读数值；通过同卷 hard-link no-replace 先发布数据、再发布 manifest。manifest 是
   commit 点，两个文件之间不具备原子性；最终文件失败后不自动删除，恢复线索只在
   recovery JSONL 中，不提供自动 resume/overwrite。
-- 两种 `data_export` 导出都只能写在 `security.output_root` 内，发布前检查规范目标及已登记工作区中的祖先链，拒绝落入
-  原始 VASP 计算目录（包括仅有 OSZICAR 等不完整目录及链接/联接别名）；位于原始计算目录之外的派生兄弟目录仍可用。
+- 三种 `data_export` 导出都只能写在 `security.output_root` 内，发布前检查规范目标及已登记工作区中的祖先链，拒绝落入
+  原始计算目录，覆盖只有 OSZICAR、ACF.dat 或任一[固定 PWSCF 输出名](API.md#quantum-espresso)
+  的目录及链接/联接别名。检查只用名称，不读取标记内容。位于原始计算目录之外的派生兄弟目录仍可用。
   检查在创建父目录和 staging 前执行。电子导出从可选分析插件取数，分析插件不可用时在 staging 前失败。电子数据使用相同
   no-replace 发布协议和独立严格 V2 校验；validate 只打开 manifest 一次，在该句柄上 fstat
   文件类型和全局大小，并分块读入有界缓冲。超 192 KiB 时，对同一缓冲做有界流式 JSON 扫描，
   拒绝重复键并按顶层 dataset_kind 分类；json.loads 也解析同一缓冲。读取前后校验文件身份和
   大小，增长超限立即拒绝。旧 P0/V1/V2 清单继续受全局限额约束。V1 目标文件的哈希也按全局限额读取，超限目标会令验证失败。
+  V2 的相邻数据文件同样先检查限额，在一次有界读取上同时计算哈希和解析表格，解析后复查路径和文件身份。
+  P0 发布也在写入每个暂存文件前核对全局大小限制。超限返回 `FILE_TOO_LARGE`，不发布最终文件。
+- 科学表导出只允许从固定工具页投影受限标量列。来源必须符合相同计算目录、固定角色和选择。
+  同一次调用内复用解析结果时仍解析当前路径、核对文件身份。暂存前和发布前重新核对来源摘要。三个导出入口均按已声明字节数与配置大小取小值，额外最多读一个字节探测增长，并核对句柄身份和最终路径。
+  清单禁止重复键以及溢出或下溢到零的非零浮点数。表内摘要能发现文件之间的意外偏差，
+  无法防止同时伪造两份自洽的文件。独立回读不重新打开原始工作区。
+  [行数、文件和字段范围](DATA_SCHEMA.md#科学数据表)
 - 不允许插件写回原始计算目录。
 
 ### 冷启动 Setup 检查
@@ -125,8 +193,7 @@ max_scan_results = 500
 - 模型可用入口只有 `knowledge.search` / `knowledge.read`，声明为 `read_only=true`，
   参数在 `tools.toml` 中唯一声明：查询串、集合、主题、来源类型、目标版本、分页游标、
   `chunk_id` 与有界 `offset`/`max_chars`。没有 URL、SQL、正则、路径、脚本或代码参数。
-- 抓取只发生在本地维护命令中，且只读取 `knowledge/catalog/sources.toml` 已登记的
-  条目。目录文件属于仓库内容，模型不能新增条目或集合。
+- 抓取只发生在本地维护命令中，且只读取本机配置的 catalog 已登记的条目，完整来源目录为 `knowledge/catalog/sources.toml`。目录文件属于仓库内容，模型不能新增条目或集合。
 - 所有写入都经过 `security.output_root` 守卫；规范化路径、快照、SQLite、job 与报告
   都位于 `output_root/knowledge`，默认被 Git 忽略。原始 VASP 目录只读，不写回。
 - 本地私有教程/案例以 `access=local_private`、`redistribution=local_only` 记录；
@@ -137,6 +204,7 @@ max_scan_results = 500
   自动失效，长任务不会被抢；仅提供显式 `knowledge unlock --reason --older-than` 恢复。
   构建使用 WAL，发布前 checkpoint 并切换回 rollback journal，已发布的 generation 文件
   不被重命名或覆盖。
+- 本地 `knowledge.verify` 只读打开已发布的 SQLite。FTS5 的完整性检查需要执行 INSERT，因而在输出根下 `knowledge/staging/verify-*` 的私有副本运行，结束时清除副本。按索引修订限定原件与规范化文件路径，拒绝链接、目录联接和超出 `security.max_file_size_mb` 的单个受检材料文件。报告不含正文或底层异常。核验不解除当前目录和 tombstone 的禁读状态。
 - `knowledge` 插件的 `plugin.toml` 声明 `network=true`，仅用于本地维护抓取；MCP 查询
   路径不联网。禁用插件后两个工具同时从 `tools/list` 消失。
 - OCR 是固定 worker：父进程渲染页面后，把图片路径交给配置的本地解释器；worker 只加载
@@ -182,7 +250,7 @@ max_scan_results = 500
 - 每个 run 都是新建目录，所有文件复制到 run 内 `.inputs` 快照后才调用固定 `worker.py`；计算文件保持只读。`BSVasprun`、`Vasprun`、`Poscar` 可能执行的 POTCAR 自动发现被隔离快照中缺少 POTCAR 的结构阻断。POTCAR、WAVECAR、CHG/CHGCAR、LOCPOT 一律拒绝。
 - 可见参数来自 `tools.toml` 固定 schema。调用模型不能指定任意 Python/CLI/模块、输出目录/prefix、Matplotlib 对象、文件样式、网络资源或外部 JSON object loader。路径型 sidecar 都使用 WorkspaceRegistry；所有上游 cwd 和写入目标属于当前新 run。
 - XML gzip、文件数量/大小、解压体积、数值表行数、JSON/YAML 深度与节点数、HDF5 dataset/外部链接、图尺寸/DPI、绘图 artist 数与输出大小均有界。YAML 使用安全解析并拒绝 aliases/anchors/MSON 标签；JSON overlay 只允许固定 Pymatgen MSON class 列表；HDF5 拒绝 external/soft link、external storage 与 virtual dataset。
-- Questaal、CASTEP 与 split VASP 的隐式文件通过已知精确名称收集，不运行用户目录脚本。Questaal 压缩 DOS 只在快照中解压。kgen 固定 `make_folders=false`，产物只写入输出 run。
+- Questaal、CASTEP 与 split VASP 的隐式文件通过已知精确名称收集，不运行用户目录脚本。VASP `KPOINTS_OPT` 使用 XML 同目录的精确名称，独立路径的轨道权重来自同一 XML 快照。压缩配套文件与 Questaal 压缩 DOS 都只在快照中解压。kgen 固定 `make_folders=false`，产物只写入输出 run。
 - Worker stdout/stderr 不回传；错误结果只包含固定错误码/原因码。请求读取/解析或 `.result.json` 落盘失败时 worker 静默非零退出，父调用通常以固定 `PLOT_BACKEND_FAILED` 失败并写入关联审计事件；worker 不输出异常文本/路径，结果仍以独占创建避免覆盖。若 `.result.json` 被持久目录阻挡，父级清理该路径会失败，Runtime 将返回固定 `INTERNAL_ERROR` 和 `event_id`；清理不会删除该阻挡对象。`sumo.capabilities` 的 probe 加载、调用或序列化故障输出固定安全诊断。Worker 与父级只接受自有固定错误/原因码；未知第三方异常和伪造结果映射为固定失败。manifest 记录 source/output hashes 与后端版本。`verified`、`numeric_readback`、`scientific_status`、`visual_reviewed` 的语义独立；数值文件完整并不表示科学或视觉接受。
 
 当前实现/验证矩阵唯一在 [P0_STATUS](P0_STATUS.md)；阶段 3 构建/干净安装结果不能从阶段 2 宿主验收推断。
@@ -205,7 +273,7 @@ Sumo 接手修复补充：gzip 的压缩总量和展开总量分别计费，快�
 
 - `compute_jobs` 的模型命令接受登记的站点和输入别名、有界资源字段、固定取回集合选项以及本地 `run_id`。模型可读配置摘要与本地状态，并在 `security.output_root` 生成待审阅脚本。配置、SSH 认证及网络操作通过受信本机入口管理。
 - 服务器设置窗口在本机打开。它保存 `compute.toml` 中的站点字段和 SSH 文件路径。保存使用 Windows `msvcrt.LK_NBLCK` 字节锁保护读改写，并核对 revision 以检测外部修改；没有 POSIX `fcntl` 后备。用户点击预检后才发起 SSH，预检绑定窗口已载入的保存版本。
-- `dftw compute check` 根据已登记别名使用相同的 SSH 认证和超时限制，执行固定的只读路径、权限和调度查询。仅返回逐项状态，输入文件检查限于元数据，远端诊断及查询内容不进入结果。
+- `dftw compute check` 根据已登记站点别名使用相同的 SSH 认证和超时限制，执行固定的只读路径、权限和调度查询。提供输入集合别名时，才额外检查对应路径与文件元数据。结果包含别名和逐项状态，远端诊断及查询内容不进入结果。
 - 用户用本机交互批准指定计划。批准绑定当前脚本和配置摘要，提交按本地作业号原子认领。SSH 回执缺失时，只查询已有回执并保留根据站点核对的机会。同一 OS 账号下可执行任意命令的进程属于受信本机边界。
 - `dftw compute sync` 按保存的回执限定集群和作业号，同时匹配账号和完整作业名。排队摘要限于预置原因码和可解析的 UTC 时间，节点明细在站端过滤。确认终态需匹配 `sacct` 的主作业记录。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
 - `dftw compute watch` 在受信本机 CLI 内按间隔复用 `sync`。一批最多包含 20 个显式指定的 Workbench 作业号，CLI 在查询前检查作业号格式和重复项，并依序处理。每个作业的自动取回沿用各自的终态、计划、回执和批准校验。等待 SSH 客户端期间按 Ctrl+C 会触发本机进程清理。[作业跟踪](COMPUTE_JOBS.md#长时间排队)

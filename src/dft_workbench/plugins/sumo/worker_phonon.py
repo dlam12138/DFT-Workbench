@@ -63,6 +63,7 @@ def _normalize_phonon_inputs(main, overlays, units):
         conversions.append({"role": "yaml", "input_unit": source, "output_unit": units, "factor": factor, "unit_source": "declared" if source != "THz" else "Phonopy THz convention or explicit marker"})
     for index, overlay in enumerate(overlays):
         data = _safe_json(Path(overlay), mson=True)
+        declared_unit = "dftw_frequency_unit" in data
         source = data.get("dftw_frequency_unit", "THz")
         factor = _phonon_unit_factor(source, units)
         values = np.asarray(data.get("bands"), dtype=float)
@@ -74,7 +75,7 @@ def _normalize_phonon_inputs(main, overlays, units):
         target = Path(overlay).with_name(Path(overlay).stem + ".units.json")
         target.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
         normalized.append(str(target))
-        conversions.append({"role": "json", "index": index, "input_unit": source, "output_unit": units, "factor": factor, "unit_source": "declared" if "dftw_frequency_unit" in _safe_json(Path(overlay), mson=True) else "legacy Pymatgen/Phonopy THz convention"})
+        conversions.append({"role": "json", "index": index, "input_unit": source, "output_unit": units, "factor": factor, "unit_source": "declared" if declared_unit else "legacy Pymatgen/Phonopy THz convention"})
     return main, normalized, conversions
 
 

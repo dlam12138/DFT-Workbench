@@ -915,10 +915,22 @@ def test_preflight_conflicts_never_create_or_change_counterpart(
     data_path = output_root / relative
     manifest_path = output_root / f"{relative}.manifest.json"
     data_path.parent.mkdir(parents=True, exist_ok=True)
+    params = {
+        "workspace_id": "project",
+        "calculation_path": "calc-001",
+        "series_name": "ionic_energy",
+        "format": "csv",
+        "output_path": relative,
+    }
 
-    if existing in {"data", "both"}:
+    if existing == "both":
+        published = workbench.call("data_export.export", **params)
+        assert published.status == Status.OK
+        assert data_path.is_file()
+        assert manifest_path.is_file()
+    if existing == "data":
         data_path.write_bytes(b"prior data")
-    if existing in {"manifest", "both"}:
+    if existing == "manifest":
         manifest_path.write_bytes(b"prior manifest")
     if existing == "directory":
         data_path.mkdir()
@@ -930,20 +942,13 @@ def test_preflight_conflicts_never_create_or_change_counterpart(
         str(path): path.read_bytes() if path.is_file() else None
         for path in (data_path, manifest_path)
     }
-    request_path = "conflicts/target.csv"
-    result = workbench.call(
-        "data_export.export",
-        workspace_id="project",
-        calculation_path="calc-001",
-        series_name="ionic_energy",
-        format="csv",
-        output_path=request_path,
-    )
+    result = workbench.call("data_export.export", **params)
     assert result.status in {Status.INVALID, Status.ERROR}
     assert result.errors
     if existing == "directory":
         assert result.errors[0].code in {ErrorCode.PATH_NOT_FILE, ErrorCode.OUTPUT_EXISTS}
     else:
+        assert result.status == Status.INVALID
         assert result.errors[0].code == ErrorCode.OUTPUT_EXISTS
     for path in (data_path, manifest_path):
         if str(path) in before and before[str(path)] is not None:
@@ -973,6 +978,7 @@ def test_preflight_rejects_escape_and_windows_alias_components(config: Config, t
         assert result.errors[0].code == ErrorCode.PATH_INVALID
 
 
+@pytest.mark.subprocess
 def test_preflight_rejects_output_symlink_parent_when_host_allows_it(config: Config, tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -1539,6 +1545,7 @@ def test_cleanup_failure_retains_verified_pair_and_retry_does_not_rewrite_it(
     assert before == after
 
 
+@pytest.mark.subprocess
 def test_two_independent_windows_processes_compete_for_one_target(
     config: Config, tmp_path: Path
 ) -> None:
@@ -1592,6 +1599,7 @@ def test_two_independent_windows_processes_compete_for_one_target(
     }, indent=2), encoding="utf-8")
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("stop_after", [1, 2])
 def test_test_owned_child_termination_leaves_inspectable_disk_state(
     config: Config, tmp_path: Path, stop_after: int
@@ -1702,6 +1710,7 @@ def test_test_owned_child_termination_leaves_inspectable_disk_state(
     assert process.returncode != 0
 
 
+@pytest.mark.subprocess
 def test_python_cli_and_response_first_mcp_parity_with_audit(
     config: Config, tmp_path: Path
 ) -> None:

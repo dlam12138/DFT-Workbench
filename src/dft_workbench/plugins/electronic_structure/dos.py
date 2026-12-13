@@ -67,7 +67,8 @@ def piecewise_linear_moments(
         or e_min >= e_max
         or len(energies) != len(densities)
         or len(energies) < 2
-        or any(not finite_number(value) for value in energies + densities)
+        or any(not finite_number(value) for value in energies)
+        or any(not finite_number(value) for value in densities)
         or any(right <= left for left, right in zip(energies, energies[1:], strict=False))
         or e_min < energies[0]
         or e_max > energies[-1]
@@ -75,9 +76,6 @@ def piecewise_linear_moments(
         raise ValueError("invalid integration window or spectrum")
 
     inside = [index for index, energy in enumerate(energies) if e_min <= energy <= e_max]
-    knots_x = [e_min, *(energies[index] for index in inside if energies[index] > e_min)]
-    if knots_x[-1] != e_max:
-        knots_x.append(e_max)
 
     def interpolate(x: float) -> float:
         lo = 0
@@ -96,7 +94,21 @@ def piecewise_linear_moments(
         ratio = (x - energies[lo]) / width
         return float(densities[lo] + ratio * (densities[hi] - densities[lo]))
 
-    knots_y = [interpolate(x) for x in knots_x]
+    knots_x: list[float] = []
+    knots_y: list[float] = []
+    if not inside:
+        knots_x = [e_min, e_max]
+        knots_y = [interpolate(e_min), interpolate(e_max)]
+    else:
+        if energies[inside[0]] > e_min:
+            knots_x.append(e_min)
+            knots_y.append(interpolate(e_min))
+        for index in inside:
+            knots_x.append(energies[index])
+            knots_y.append(float(densities[index]))
+        if energies[inside[-1]] < e_max:
+            knots_x.append(e_max)
+            knots_y.append(interpolate(e_max))
     if any(not math.isfinite(value) for value in knots_y):
         raise ValueError("non-finite interpolation")
     if any(value < 0.0 for value in knots_y):

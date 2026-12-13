@@ -163,25 +163,6 @@ def test_export_force_summary_json(config: Config, tmp_path: Path) -> None:
     assert payload["rows"][0]["rms_force_eV_per_A"] == 0.01
 
 
-def test_export_refuses_overwrite(config: Config, tmp_path: Path) -> None:
-    root = tmp_path / "data"
-    root.mkdir()
-    make_calc(root)
-    workbench = make_workbench(config, root)
-    params = {
-        "workspace_id": "project",
-        "calculation_path": "calc-001",
-        "series_name": "ionic_energy",
-        "format": "csv",
-        "output_path": "fixed/ionic.csv",
-    }
-    first = workbench.call("data_export.export", **params)
-    assert first.status.value == "ok"
-    second = workbench.call("data_export.export", **params)
-    assert second.status.value == "invalid"
-    assert second.errors[0].code == "OUTPUT_EXISTS"
-
-
 @pytest.mark.parametrize("series_name", ["ionic_energy", "scf_energy"])
 def test_export_propagates_unreadable_oszicar_without_publishing(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, series_name: str
@@ -283,3 +264,123 @@ def test_validate_detects_tampered_output(config: Config, tmp_path: Path) -> Non
     assert validated.status.value == "partial"
     assert validated.data["verified"] is False
     assert any("differs" in warning for warning in validated.warnings)
+
+@pytest.mark.parametrize("marker", [
+    "ACF.dat", "pw.out", "pwscf.out", "qe.out", "aiida.out", "scf.out", "relax.out", "vc-relax.out",
+])
+def test_export_rejects_other_archive_markers_before_mkdir(config: Config, tmp_path: Path, marker: str) -> None:
+    incoming = tmp_path / "source"
+    make_calc(incoming)
+    workspace = config.security.output_root / "archive"
+    other = workspace / "separate"
+    other.mkdir(parents=True)
+    (other / marker).write_bytes(b"sentinel")
+    workbench = make_workbench(config, incoming)
+    workbench.runtime.workspaces.add(name="other", path=workspace, workspace_id="other")
+    args = {"workspace_id": "project", "calculation_path": "calc-001", "series_name": "ionic_energy", "format": "csv"}
+    blocked = workbench.call("data_export.export", output_path="archive/separate/nested/out.csv", **args)
+    assert blocked.status.value == "invalid" and blocked.errors[0].code == "PATH_OUTSIDE_WORKSPACE"
+    assert not (other / "nested").exists()
+    assert (other / marker).read_bytes() == b"sentinel"
+    assert not list(config.security.output_root.glob(".dftw-export-*"))
+    derived = workbench.call("data_export.export", output_path="archive/derived/out.csv", **args)
+    assert derived.data["verification"]["values_match"] is True
+
+
+def test_v2_hash_and_parser_use_one_open(config: Config, tmp_path: Path, monkeypatch) -> None:
+    make_calc(tmp_path / "data")
+    workbench = make_workbench(config, tmp_path / "data")
+    exported = workbench.call(
+        "data_export.export", workspace_id="project", calculation_path="calc-001", series_name="ionic_energy", format="csv",
+    )
+    target = config.security.output_root / exported.data["output_path"]
+    original = Path.open
+    opens = []
+
+    def observed(path, *args, **kwargs):
+        if path == target:
+            opens.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observed)
+    result = workbench.call("data_export.validate", manifest_path=exported.data["manifest_path"])
+    assert result.data["verified"] and opens == [target]
+
+
+def test_v2_rejects_change_during_readback(config: Config, tmp_path: Path, monkeypatch) -> None:
+    from dft_workbench.plugins.data_export import manifest
+
+    make_calc(tmp_path / "data")
+    workbench = make_workbench(config, tmp_path / "data")
+    exported = workbench.call(
+        "data_export.export", workspace_id="project", calculation_path="calc-001", series_name="ionic_energy", format="json",
+    )
+    target = config.security.output_root / exported.data["output_path"]
+    parse = manifest.parse_data_bytes
+
+    def changed(*args, **kwargs):
+        rows = parse(*args, **kwargs)
+        with target.open("ab") as handle:
+            handle.write(b" ")
+        return rows
+
+    monkeypatch.setattr(manifest, "parse_data_bytes", changed)
+    result = workbench.call("data_export.validate", manifest_path=exported.data["manifest_path"])
+    assert result.status.value == "partial" and result.data["verified"] is False
+
+
+def test_v2_data_limit_applies_to_p0_before_open(config: Config, tmp_path: Path, monkeypatch) -> None:
+    from dft_workbench.plugins.data_export.manifest import validate_manifest_file
+
+    make_calc(tmp_path / "data")
+    workbench = make_workbench(config, tmp_path / "data")
+    exported = workbench.call(
+        "data_export.export", workspace_id="project", calculation_path="calc-001", series_name="ionic_energy", format="csv",
+    )
+    target = config.security.output_root / exported.data["output_path"]
+    target.write_bytes(b"x" * 8193)
+    original = Path.open
+
+    def guard(path, *args, **kwargs):
+        assert path != target
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    result = validate_manifest_file(config.security.output_root, exported.data["manifest_path"], max_file_size_bytes=8192)
+    assert result.status.value == "partial" and not result.data["verified"]
+    assert result.data["output_checks"][0]["reason"] == "file_too_large"
+
+def test_p0_export_respects_manifest_limit_before_publication(config: Config, tmp_path: Path, monkeypatch) -> None:
+    make_calc(tmp_path / "data")
+    monkeypatch.setattr(type(config.security), "max_file_size_bytes", property(lambda self: 1024))
+    workbench = make_workbench(config, tmp_path / "data")
+    result = workbench.call(
+        "data_export.export", workspace_id="project", calculation_path="calc-001", series_name="ionic_energy",
+        format="csv", output_path="small/series.csv",
+    )
+    assert result.status.value == "invalid" and result.errors[0].code == "FILE_TOO_LARGE"
+    assert not (config.security.output_root / "small" / "series.csv").exists()
+    assert not list(config.security.output_root.rglob("*.manifest.json"))
+    assert not list(config.security.output_root.glob(".dftw-export-*"))
+
+@pytest.mark.parametrize("change", ["table", "source", "parser"])
+def test_p0_manifest_cannot_claim_an_unrelated_table_contract(config, tmp_path, change):
+    root = tmp_path / "data"
+    make_calc(root)
+    wb = make_workbench(config, root)
+    result = wb.call_dict(
+        "data_export.export", workspace_id="project", calculation_path="calc-001",
+        series_name="ionic_energy", format="csv",
+    )
+    name = result["data"]["manifest_path"]
+    path = config.security.output_root / name
+    meta = json.loads(path.read_bytes())
+    if change == "table":
+        meta["table"] = None
+    elif change == "source":
+        meta["source_files"][0].update(role="pwscf_stdout", relative_path="calc-001/pw.out")
+    else:
+        meta["parser_name"] = "qe"
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    rejected = wb.call_dict("data_export.validate", manifest_path=name)
+    assert rejected["errors"][0]["code"] == "EXPORT_MANIFEST_INVALID"

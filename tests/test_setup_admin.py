@@ -217,6 +217,39 @@ def test_known_hosts_hit_reports_only_fixed_reason(tmp_path: Path, monkeypatch: 
     assert "cluster.example.test" not in json.dumps(result)
 
 
+def test_compute_setup_warns_only_for_profiles_without_input_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    hosts = tmp_path / "known_hosts"
+    hosts.touch()
+    path = _write_compute_config(
+        home,
+        {
+            "empty": _profile(hosts),
+            "ready": {**_profile(hosts), "input_sets": {"static": "/scratch/researcher/static"}},
+        },
+    )
+    original = path.read_bytes()
+    calls = _fake_ssh_result(monkeypatch)
+
+    all_sites = run_setup_check(home=home, component="compute")
+    assert all_sites["exit_code"] == 1
+    checks = _checks(all_sites)
+    assert checks["compute.profile.1.input_sets"] == {
+        "id": "compute.profile.1.input_sets",
+        "component": "compute",
+        "status": "warn",
+        "reason": "no_input_sets_configured",
+        "action": "register_input_set",
+    }
+    assert "compute.profile.2.input_sets" not in checks
+
+    ready = run_setup_check(home=home, component="compute", profile_id="ready")
+    assert ready["exit_code"] == 0 and ready["ok"] is True
+    assert path.read_bytes() == original
+    assert list(home.iterdir()) == [path]
+    assert [call["argv"][0] for call in calls] == ["ssh-keygen"] * 3
+
+
 def test_missing_ssh_keygen_is_reported_without_exception_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -269,7 +302,9 @@ def test_sumo_unconfigured_is_optional_only_for_all(
     _write_main_config(home)
     hosts = tmp_path / "known_hosts"
     hosts.write_text("", encoding="utf-8")
-    _write_compute_config(home, {"site": _profile(hosts)})
+    _write_compute_config(
+        home, {"site": {**_profile(hosts), "input_sets": {"static": "/scratch/researcher/static"}}}
+    )
     _fake_ssh_result(monkeypatch, returncode=0)
 
     all_result = run_setup_check(home=home, component="all")

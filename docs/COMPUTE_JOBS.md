@@ -35,8 +35,8 @@ dftw compute settings
 ```
 
 1. 在「SSH 连接」填写站点别名、地址、端口和用户名，用「浏览」选择本机主机公钥文件及 SSH 身份文件。登录使用 SSH 公钥认证。
-2. 在「作业与输入」填写 Slurm 分区、远端目录和 VASP 程序路径，添加已准备的输入集合。「资源限额」预填 Workbench 的默认值，可以按站点额度调整。
-3. 点击「保存站点」。已有站点可在上方下拉列表中选择。选择输入集合后，点「只读预检」查看该站点的检查结果。
+2. 在「作业与输入」填写 Slurm 分区、远端目录和 VASP 程序路径。已有准备好的输入时，可添加输入集合。「资源限额」预填 Workbench 的默认值，可以按站点额度调整。
+3. 点击「保存站点」。已有站点可在上方下拉列表中选择。点击「只读预检」查看站点状态。选中某项输入集合时，结果也包含该集合的检查。站点只有一项输入集合时，预检会自动包含该集合。
 
 图形窗口需要 Python 的 Tk 支持和桌面会话。无桌面环境时，可用 `dftw compute init` 创建模板并编辑 `[profiles.<别名>]` 和 `[profiles.<别名>.input_sets]`。两种方式都使用 Workbench home 中的 `compute.toml`。同一个 home 由 `--home`、`DFTW_HOME` 或 Windows 默认目录（`%APPDATA%\dft-workbench`）选择。保存使用 `msvcrt` 字节锁并在同一锁文件上核对设置 revision；检测到外部修改时要求重新载入，不静默覆盖。用设置窗口保存时，TOML 会重新排版，手写注释会省略。
 
@@ -56,15 +56,16 @@ dftw compute settings
 
 ## 2. 检查站点并请 Agent 准备作业
 
-填写配置后，可从本机终端检查指定站点和输入集合。将 `example` 和 `static` 替换为 `compute.toml` 中的别名。
-
-若只需检查本机配置和 SSH 预检条件，可运行 `dftw setup check --component compute --profile example`。它使用本地 `ssh-keygen -F` 查找已登记的 known_hosts 项，不连接计算站点；完整站点状态仍由下方 `dftw compute check` 经 SSH 查询。
+填写配置后，可从本机终端经 SSH 检查指定站点。第一个命令可在登记输入集合前运行，返回九项站点检查。第二个命令额外检查指定输入集合。将 `example` 和 `static` 替换为 `compute.toml` 中的别名。
 
 ```powershell
+dftw --json compute check example
 dftw --json compute check example static
 ```
 
 检查使用已配置的 SSH 主机密钥与非交互认证。一次连接返回登录节点的观察结果。可在准备计划和启用插件前运行，无需作业号。
+
+本机离线诊断使用 `dftw setup check --component compute --profile example`。它通过本地 `ssh-keygen -F` 查找已登记的 known_hosts 项。站点没有已登记输入时，离线诊断返回 `no_input_sets_configured` 警告。
 
 | 检查项 | `ok` 的含义 |
 |---|---|

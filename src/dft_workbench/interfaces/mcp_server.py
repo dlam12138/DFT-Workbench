@@ -45,9 +45,10 @@ def _tool_types(runtime: Runtime) -> list[types.Tool]:
 
 async def run(runtime: Runtime) -> None:
     executor = WorkerExecutor(runtime)
+    cached_tools = _tool_types(runtime)
 
     async def on_list_tools(_context: Any, _params: Any) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=_tool_types(runtime))
+        return types.ListToolsResult(tools=cached_tools)
 
     async def on_call_tool(_context: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         payload = await executor.call(params.name, params.arguments or {})

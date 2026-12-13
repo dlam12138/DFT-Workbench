@@ -35,6 +35,7 @@ def _write_export_fixture(config: Config, tmp_path: Path, dataset: str) -> tuple
     return _workbench(config, calc), calc
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize("dataset", ["dos", "pdos", "bands", "d_band_center_summary"])
 @pytest.mark.parametrize("fmt", ["csv", "json"])
 def test_electronic_export_round_trips_and_has_strict_v2_metadata(
@@ -77,6 +78,22 @@ def test_electronic_export_round_trips_and_has_strict_v2_metadata(
         )
         assert child.returncode == 0, (child.stdout, child.stderr)
         assert json.loads(child.stdout)["status"] == "ok"
+
+
+def test_pdos_export_rejects_placeholder_elements_before_publication(config: Config, tmp_path: Path) -> None:
+    calc = _write_calculation(tmp_path)
+    # A single coordinate label cannot establish the element of every site.
+    (calc / "POSCAR").write_text(
+        "GaAs\n1\n3 0 0\n0 3 0\n0 0 3\n1 1\nDirect\n0 0 0 Ga\n.5 .5 .5\n", encoding="utf-8"
+    )
+    result = _workbench(config, calc).call(
+        "data_export.export_electronic", workspace_id="synthetic", dataset="pdos", format="csv",
+        output_path="should-not-exist/pdos.csv", energy_reference="file", elements=["H"], group_by="element",
+    )
+    assert result.status.value == "invalid"
+    assert result.errors[0].code == "CALCULATION_INVALID"
+    assert result.errors[0].details["reason"] == "unsupported_layout"
+    assert not list(config.security.output_root.rglob("*"))
 
 
 def test_electronic_export_fails_before_staging_when_analysis_plugin_is_disabled(
@@ -161,6 +178,7 @@ def test_electronic_export_protects_oszicar_only_directory_and_allows_derived_si
     assert (workspace / derived.data["output_path"]).is_file()
 
 
+@pytest.mark.subprocess
 def test_electronic_export_blocks_directory_alias_to_another_raw_calculation(
     config: Config, tmp_path: Path,
 ) -> None:

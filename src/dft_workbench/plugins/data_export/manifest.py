@@ -27,14 +27,17 @@ from pydantic import (
 
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import DatasetColumn, DatasetManifest, Status
-from ...core.security import canonical_path, resolve_within, safe_relative_path, sha256_file
+from ...core.security import canonical_path, resolve_within, safe_relative_path
 from .dataset_format import ABS_TOL, REL_TOL, parse_data_bytes, validate_columns
 from .electronic import ELECTRONIC_COLUMNS, ELECTRONIC_SOURCE_ROLES, ElectronicAnalysisV2, validate_electronic_semantics
+from .table_columns import MAX_BYTES, MAX_MANIFEST, TABLE_COLUMNS, finite_float
+from .table_contract import TABLE_ROLES, TableEvidence, check_sources, valid_source_name
+from .table_validation import validate_table
 
 PROTOCOL = "manifest-last-no-replace-v1"
 
 
-_ELECTRONIC_MANIFEST_LIMIT = 192 * 1024
+_BOUNDED_KINDS = ("electronic_structure.", "table.")
 _DEFAULT_MAX_FILE_SIZE_BYTES = 512 * 1024 * 1024
 _MANIFEST_READ_CHUNK = 64 * 1024
 _JSON_NUMBER_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
@@ -55,7 +58,10 @@ class _ColumnV2(_StrictModel):
 
 class _SourceV2(_StrictModel):
     relative_path: StrictStr = Field(min_length=1, max_length=512)
-    role: Literal["OUTCAR", "OSZICAR", "vasprun.xml", "DOSCAR", "EIGENVAL", "PROCAR", "KPOINTS", "POSCAR", "INCAR"]
+    role: Literal[
+        "OUTCAR", "OSZICAR", "vasprun.xml", "DOSCAR", "EIGENVAL", "PROCAR", "KPOINTS", "POSCAR", "INCAR",
+        "CONTCAR", "XDATCAR", "ACF.dat", "pwscf_stdout",
+    ]
     size_bytes: StrictInt = Field(ge=0)
     sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -72,7 +78,7 @@ class _SourceV2(_StrictModel):
 
     @model_validator(mode="after")
     def _role_matches_name(self) -> _SourceV2:
-        if Path(self.relative_path.replace("\\", "/")).name.casefold() != self.role.casefold():
+        if not valid_source_name(self.role, Path(self.relative_path.replace("\\", "/")).name):
             raise ValueError("source role does not match filename")
         return self
 
@@ -106,12 +112,14 @@ class DatasetManifestV2(_StrictModel):
     created_at: StrictStr = Field(min_length=20, max_length=64)
     plugin_name: Literal["data_export"]
     plugin_version: Literal["0.1.0"]
-    parser_name: Literal["vasp"]
+    parser_name: Literal["vasp", "qe"]
     parser_version: Literal["0.1.0", "vasp-electronic-native-v1"]
     dataset_kind: Literal[
         "vasp.ionic_energy", "vasp.scf_energy", "vasp.force_summary",
         "electronic_structure.dos", "electronic_structure.pdos",
         "electronic_structure.bands", "electronic_structure.d_band_center_summary",
+        "table.structure", "table.relaxation", "table.xdatcar", "table.trajectory", "table.bader",
+        "table.bader_sites", "table.vibrations", "table.qe_cycles", "table.qe_iterations", "table.qe_forces",
     ]
     status: Literal["ok", "partial"]
     columns: list[_ColumnV2] = Field(min_length=1, max_length=16)
@@ -125,6 +133,7 @@ class DatasetManifestV2(_StrictModel):
     format: Literal["csv", "json"]
     staged_numeric_readback: _StagedReadbackV2
     analysis: ElectronicAnalysisV2 | None = None
+    table: TableEvidence | None = None
 
     @field_validator("created_at")
     @classmethod
@@ -146,6 +155,20 @@ class DatasetManifestV2(_StrictModel):
             raise ValueError("readback columns or format differ")
         if facts.size_bytes != output.size_bytes or facts.sha256 != output.sha256:
             raise ValueError("readback digest differs from output")
+        if self.dataset_kind in TABLE_COLUMNS:
+            table = self.table
+            if (table is None or "analysis" in self.model_fields_set or self.parser_version != "0.1.0"
+                    or "table." + table.dataset != self.dataset_kind or self.status != table.scientific_status
+                    or self.parser_name != ("qe" if table.dataset.startswith("qe_") else "vasp")
+                    or facts.row_count != table.row_count
+                    or not validate_columns([item.model_dump() for item in self.columns], self.dataset_kind)):
+                raise ValueError("Scientific table metadata or column schema differs.")
+            if self.status == "ok" and self.warnings:
+                raise ValueError("Scientific warnings require partial status.")
+            check_sources(table.dataset, table.selection, [s.model_dump() for s in self.source_files])
+            return self
+        if "table" in self.model_fields_set or self.parser_name != "vasp":
+            raise ValueError("Unexpected metadata for a VASP series.")
         if self.dataset_kind.startswith("electronic_structure."):
             if self.parser_version != "vasp-electronic-native-v1" or self.analysis is None:
                 raise ValueError("electronic manifest lacks strict analysis metadata")
@@ -202,7 +225,8 @@ class ValidationOutcome:
     warnings: list[str]
 
 
-def validate_source_records(value: Any) -> list[SourceRecord]:
+def validate_source_records(value: Any, *, table: bool = False) -> list[SourceRecord]:
+    allowed = TABLE_ROLES if table else _ALLOWED_SOURCE_ROLES
     if type(value) is not list or not value or len(value) > 32:
         raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Source-file metadata is missing or malformed.")
     records: list[SourceRecord] = []
@@ -216,7 +240,7 @@ def validate_source_records(value: Any) -> list[SourceRecord]:
         )
         if (
             type(relative) is not str or not relative or len(relative) > 512
-            or type(role) is not str or role not in _ALLOWED_SOURCE_ROLES
+            or type(role) is not str or role not in allowed
             or type(size) is not int or size < 0
             or type(digest) is not str or _SHA_RE.fullmatch(digest) is None
         ):
@@ -225,7 +249,7 @@ def validate_source_records(value: Any) -> list[SourceRecord]:
             safe = safe_relative_path(relative)
         except WorkbenchError:
             raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Source-file metadata is invalid.") from None
-        if safe.as_posix() != relative.replace("\\", "/") or safe.name.casefold() != role.casefold():
+        if safe.as_posix() != relative.replace("\\", "/") or not valid_source_name(role, safe.name):
             raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Source-file metadata is invalid.")
         folded = safe.as_posix().casefold()
         if folded in seen:
@@ -250,18 +274,20 @@ def build_manifest_v2(
     data_bytes: bytes,
     row_count: int,
     analysis: dict[str, Any] | None = None,
+    data_sha256: str | None = None,
 ) -> dict[str, Any]:
-    digest = hashlib.sha256(data_bytes).hexdigest()
+    digest = data_sha256 if data_sha256 is not None else hashlib.sha256(data_bytes).hexdigest()
     electronic = series_name in ELECTRONIC_COLUMNS
+    table = series_name in TABLE_COLUMNS
     payload = {
         "schema_version": "2.0",
         "workbench_version": workbench_version,
         "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
         "plugin_name": "data_export",
         "plugin_version": "0.1.0",
-        "parser_name": "vasp",
+        "parser_name": "qe" if series_name.startswith("table.qe_") else "vasp",
         "parser_version": "vasp-electronic-native-v1" if electronic else "0.1.0",
-        "dataset_kind": series_name if electronic else f"vasp.{series_name}",
+        "dataset_kind": series_name if electronic or table else f"vasp.{series_name}",
         "status": status.value,
         "columns": [column.model_dump(mode="json") for column in columns],
         "source_files": [item.model_dump() for item in sources],
@@ -286,6 +312,8 @@ def build_manifest_v2(
             "sha256": digest,
         },
     }
+    if table:
+        payload["table"] = analysis
     if electronic:
         if type(analysis) is not dict:
             raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "Electronic export analysis metadata is missing.")
@@ -310,17 +338,27 @@ def verify_v2_pair(
     try:
         target = resolve_within(output_root, entry.relative_path, must_exist=True, must_be_file=True)
         info = target.stat()
-        if manifest.dataset_kind.startswith("electronic_structure."):
-            data_limit = min(16 * 1024 * 1024, max_file_size_bytes or 16 * 1024 * 1024)
-            if info.st_size > data_limit:
-                return False, {"reason": "file_too_large", "size_bytes": info.st_size}
-        digest = sha256_file(target)
+        data_limit = max_file_size_bytes if max_file_size_bytes is not None else _DEFAULT_MAX_FILE_SIZE_BYTES
+        if manifest.dataset_kind.startswith(_BOUNDED_KINDS):
+            data_limit = min(MAX_BYTES, data_limit)
+        if info.st_size > data_limit:
+            return False, {"reason": "file_too_large", "size_bytes": info.st_size}
+        # Hash and parse one bounded read. A second open could see different bytes.
+        data, identity, _ = _read_snapshot(target, max_file_size_bytes=data_limit)
+        if identity != _snapshot_identity(info):
+            return False, {"reason": "data_changed"}
+        digest = hashlib.sha256(data).hexdigest()
         if info.st_size != entry.size_bytes or digest != entry.sha256:
             return False, {"reason": "digest_mismatch", "size_bytes": info.st_size, "sha256": digest}
         series_name = manifest.dataset_kind.removeprefix("vasp.")
-        rows = parse_data_bytes(target.read_bytes(), manifest.format, series_name, manifest.columns)
+        rows = parse_data_bytes(data, manifest.format, series_name, manifest.columns)
         if manifest.analysis is not None:
             rows = validate_electronic_semantics(manifest.dataset_kind, rows, manifest.analysis)
+        if manifest.table is not None:
+            validate_table(series_name, rows, manifest.table, [s.model_dump() for s in manifest.source_files], manifest.warnings)
+        _snapshot_path_matches(target, identity, data_limit)
+        if resolve_within(output_root, entry.relative_path, must_exist=True, must_be_file=True) != target:
+            return False, {"reason": "data_changed"}
         facts = manifest.staged_numeric_readback
         if (
             len(rows) != facts.row_count
@@ -335,7 +373,7 @@ def verify_v2_pair(
             "sha256": digest,
             "row_count": len(rows),
         }
-    except (WorkbenchError, OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError, csv.Error):
+    except (WorkbenchError, OSError, UnicodeError, ValueError, TypeError, RecursionError, ArithmeticError, csv.Error):
         return False, {"reason": "data_unreadable"}
 
 
@@ -558,22 +596,22 @@ def _unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _manifest_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+def _snapshot_identity(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _manifest_path_matches(path: Path, identity: tuple[int, int, int, int], size_limit: int) -> None:
+def _snapshot_path_matches(path: Path, identity: tuple[int, int, int, int], size_limit: int) -> None:
     try:
         info = path.stat()
     except OSError:
         raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest changed during validation.") from None
     if info.st_size > size_limit:
         raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The dataset manifest exceeds its file-size limit.")
-    if not stat.S_ISREG(info.st_mode) or _manifest_identity(info) != identity:
+    if not stat.S_ISREG(info.st_mode) or _snapshot_identity(info) != identity:
         raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest changed during validation.")
 
 
-def _read_manifest_snapshot(
+def _read_snapshot(
     path: Path,
     *,
     max_file_size_bytes: int | None,
@@ -601,18 +639,18 @@ def _read_manifest_snapshot(
     except OSError:
         raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest is unreadable or invalid.") from None
 
-    identity = _manifest_identity(after)
+    identity = _snapshot_identity(after)
     if (
         not stat.S_ISREG(after.st_mode)
         or after.st_size > size_limit
         or len(raw_bytes) != after.st_size
-        or _manifest_identity(before) != identity
+        or _snapshot_identity(before) != identity
     ):
         if after.st_size > size_limit or len(raw_bytes) > size_limit:
             raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The dataset manifest exceeds its file-size limit.")
         raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest changed during validation.")
-    _manifest_path_matches(path, identity, size_limit)
-    manifest_limit = min(_ELECTRONIC_MANIFEST_LIMIT, size_limit)
+    _snapshot_path_matches(path, identity, size_limit)
+    manifest_limit = min(MAX_MANIFEST, size_limit)
     return raw_bytes, identity, manifest_limit
 
 
@@ -620,27 +658,32 @@ def _legacy_output_identity(root: Path, relative_path: str, size_limit: int) -> 
     target = resolve_within(
         root, relative_path, must_exist=True, must_be_file=True, max_file_size_bytes=size_limit,
     )
+    return bounded_file_identity(target, size_limit)
+
+
+def bounded_file_identity(target: Path, size_limit: int) -> tuple[int, str]:
+    """Hash an already guarded source or legacy file, stopping at the first byte over budget."""
     digest = hashlib.sha256()
     size = 0
     with target.open("rb") as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode):
-            raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "The legacy output is not a regular file.")
+            raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "The file is not a regular file.")
         if before.st_size > size_limit:
-            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The legacy output exceeds its file-size limit.")
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The file exceeds its file-size limit.")
         while chunk := stream.read(min(_MANIFEST_READ_CHUNK, size_limit + 1 - size)):
             size += len(chunk)
             if size > size_limit:
-                raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The legacy output exceeds its file-size limit.")
+                raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The file exceeds its file-size limit.")
             digest.update(chunk)
         after = os.fstat(stream.fileno())
     current = target.stat()
     if after.st_size > size_limit or current.st_size > size_limit:
-        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The legacy output exceeds its file-size limit.")
-    if size != before.st_size or _manifest_identity(before) != _manifest_identity(after) or (
-        _manifest_identity(after) != _manifest_identity(current)
+        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The file exceeds its file-size limit.")
+    if size != before.st_size or _snapshot_identity(before) != _snapshot_identity(after) or (
+        _snapshot_identity(after) != _snapshot_identity(current)
     ):
-        raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "The legacy output changed during validation.")
+        raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "The file changed during validation.")
     return size, digest.hexdigest()
 
 
@@ -658,27 +701,28 @@ def validate_manifest_file(
         must_be_file=True,
         max_file_size_bytes=size_limit,
     )
-    raw_bytes, identity, manifest_limit = _read_manifest_snapshot(path, max_file_size_bytes=size_limit)
+    raw_bytes, identity, manifest_limit = _read_snapshot(path, max_file_size_bytes=size_limit)
     if len(raw_bytes) > manifest_limit:
         try:
             with io.TextIOWrapper(io.BytesIO(raw_bytes), encoding="utf-8", newline="") as handle:
                 dataset_kind = _ManifestJSONScanner(handle).manifest_kind()
         except (OSError, UnicodeError, ValueError, RecursionError):
             raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest is unreadable or invalid.") from None
-        if dataset_kind is not None and dataset_kind.startswith("electronic_structure."):
-            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The electronic manifest exceeds its size limit.")
+        if dataset_kind is not None and dataset_kind.startswith(_BOUNDED_KINDS):
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The dataset manifest exceeds its size limit.")
     try:
         raw = json.loads(
             raw_bytes,
             object_pairs_hook=_unique_object_pairs,
+            parse_float=finite_float,
             parse_constant=lambda _value: (_ for _ in ()).throw(ValueError("invalid JSON constant")),
         )
-    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+    except (OSError, UnicodeError, ValueError, RecursionError, OverflowError):
         raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "The dataset manifest is unreadable or invalid.") from None
     version, parsed = _manifest_payload(raw)
-    if parsed.dataset_kind.startswith("electronic_structure.") and len(raw_bytes) > manifest_limit:
-        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The electronic manifest exceeds its size limit.")
-    _manifest_path_matches(path, identity, size_limit)
+    if parsed.dataset_kind.startswith(_BOUNDED_KINDS) and len(raw_bytes) > manifest_limit:
+        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The dataset manifest exceeds its size limit.")
+    _snapshot_path_matches(path, identity, size_limit)
     if version == "1.0":
         manifest = parsed
         assert isinstance(manifest, DatasetManifest)
@@ -702,7 +746,7 @@ def validate_manifest_file(
                 warnings.append("Output file is missing or unreadable.")
             checks.append(check)
         ok = bool(checks) and all(item["ok"] for item in checks)
-        _manifest_path_matches(path, identity, size_limit)
+        _snapshot_path_matches(path, identity, size_limit)
         return ValidationOutcome(
             Status.OK if ok else Status.PARTIAL,
             {
@@ -726,7 +770,6 @@ def validate_manifest_file(
     expected = guarded_relative.removesuffix(".manifest.json")
     if (
         manifest.plugin_name != "data_export"
-        or manifest.parser_name != "vasp"
         or not validate_columns([item.model_dump() for item in manifest.columns], series_name)
         or expected == guarded_relative
         or manifest.output_files[0].relative_path != expected
@@ -736,7 +779,7 @@ def validate_manifest_file(
         output_root, guarded_relative, manifest, max_file_size_bytes=max_file_size_bytes,
     )
     warnings = [] if ok else ["Output file differs from the manifest or failed read-back."]
-    _manifest_path_matches(path, identity, size_limit)
+    _snapshot_path_matches(path, identity, size_limit)
     return ValidationOutcome(
         Status.OK if ok else Status.PARTIAL,
         {

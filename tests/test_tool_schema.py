@@ -62,6 +62,37 @@ def test_missing_required_argument() -> None:
     assert caught.value.code == ErrorCode.ARGUMENT_INVALID
 
 
+def test_finite_fractional_number_bounds_are_shared_with_mcp() -> None:
+    rule = {"type": "number", "minimum": 1e-6, "maximum": 0.1, "default": 1e-6}
+    spec = validate_declaration("x.test", {"description": "Test", "parameters": {"tolerance": rule}})
+    assert json_schema(spec)["properties"]["tolerance"] == rule
+    assert normalize_arguments(spec, {}) == {"tolerance": 1e-6}
+    assert normalize_arguments(spec, {"tolerance": 0.1}) == {"tolerance": 0.1}
+    for value in [0, 0.1001]:
+        with pytest.raises(WorkbenchError) as caught:
+            normalize_arguments(spec, {"tolerance": value})
+        assert caught.value.code == ErrorCode.ARGUMENT_INVALID
+
+
+@pytest.mark.parametrize("bound", [float("nan"), float("inf"), float("-inf"), True, "0.1"])
+@pytest.mark.parametrize("key", ["minimum", "maximum"])
+def test_nonfinite_or_nonnumeric_bounds_are_invalid(key: str, bound: object) -> None:
+    rule = {"type": "number", key: bound}
+    with pytest.raises(WorkbenchError) as caught:
+        validate_declaration("x.test", {"description": "Test", "parameters": {"value": rule}})
+    assert caught.value.code == ErrorCode.TOOL_DECLARATION_INVALID
+
+
+@pytest.mark.parametrize("kind,key", [("integer", "minimum"), ("string", "max_length"), ("array", "min_items")])
+def test_fractional_bounds_are_only_valid_for_numbers(kind: str, key: str) -> None:
+    rule = {"type": kind, key: 0.1}
+    if kind == "array":
+        rule["items"] = {"type": "integer"}
+    with pytest.raises(WorkbenchError) as caught:
+        validate_declaration("x.test", {"description": "Test", "parameters": {"value": rule}})
+    assert caught.value.code == ErrorCode.TOOL_DECLARATION_INVALID
+
+
 def test_mcp_name_collision() -> None:
     registry = CommandRegistry()
     registry.command("a.b_c", lambda ctx, params: None, owner="a")

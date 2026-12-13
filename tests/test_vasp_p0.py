@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -454,6 +455,152 @@ def test_p0_convergence_reports_conflicting_xml_and_outcar(config: Config, tmp_p
     assert result.data["convergence"]["electronic"] == "unknown"
     assert result.data["convergence"]["evidence_conflicts"] == ["electronic"]
     assert result.data["convergence"]["completed"] == "converged"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "reports_error"),
+    [
+        ("", False),
+        ("\n ERROR: electronic diagonalization failed", True),
+        (" ERROR: electronic diagonalization failed", True),
+    ],
+    ids=["correction-only", "separate-error", "same-line-error"],
+)
+def test_p0_distinguishes_eatom_correction_from_outcar_error(
+    config: Config, tmp_path: Path, suffix: str, reports_error: bool,
+) -> None:
+    calc = make_calc(tmp_path, "calc")
+    correction = " kinetic energy error for atom=    0.0007 (will be added to EATOM!!)"
+    (calc / "OUTCAR").write_text(
+        OUTCAR.replace(" NIONS = 2\n", f" NIONS = 2\n{correction}{suffix}\n"), encoding="utf-8",
+    )
+
+    with make_workbench(config, tmp_path) as workbench:
+        result = workbench.call("vasp.check_convergence", workspace_id="project", calculation_path="calc")
+
+    assert not result.errors
+    assert ("OUTCAR reports an error." in result.data["convergence"]["warnings"]) is reports_error
+
+
+def write_xml_stage_settings(calc: Path, *, nsw: int, ibrion: int) -> None:
+    xml = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+    xml = xml.replace('name="IBRION" type="int">0', f'name="IBRION" type="int">{ibrion}')
+    xml = xml.replace('<separator name="electronic">',
+                      f'<separator name="electronic"><i name="NSW" type="int">{nsw}</i>')
+    (calc / "vasprun.xml").write_text(xml, encoding="utf-8")
+
+
+@pytest.mark.parametrize("source", ["OUTCAR", "vasprun.xml"])
+def test_execution_defaults_determine_static_ionic_status(config: Config, tmp_path: Path, source: str) -> None:
+    calc = make_calc(tmp_path, "calc")
+    (calc / "INCAR").write_text("ENCUT = 400\n", encoding="utf-8")
+    if source == "OUTCAR":
+        headers = (
+            "INCAR:\n NSW = 15\n IBRION = 2\n"
+            " NSW = 0 number of steps for IOM\n IBRION = -1 ionic relax: 0-MD 1-quasi-New 2-CG\n"
+        )
+        (calc / "OUTCAR").write_text(OUTCAR.replace(" NIONS = 2\n", " NIONS = 2\n" + headers), encoding="utf-8")
+    else:
+        write_xml_stage_settings(calc, nsw=0, ibrion=-1)
+
+    workbench = make_workbench(config, tmp_path)
+    args = {"workspace_id": "project", "calculation_path": "calc"}
+    inspection = workbench.call("vasp.inspect_calculation", **args).data
+    context = workbench.call("vasp.read_electronic_context", **args).data
+    assert inspection["parameters_source"] == "INCAR"
+    assert "NSW" not in inspection["parameters"]
+    assert "NSW=0 from " + source + "." in inspection["convergence"]["evidence"]
+    assert context["parameters"]["reported"]["NSW"] == 0
+    assert inspection["convergence"]["ionic"] == context["convergence"]["ionic"] == "not_applicable"
+
+
+def test_conflicting_execution_stage_preserves_unknown(config: Config, tmp_path: Path) -> None:
+    calc = make_calc(tmp_path, "calc")
+    report = " NSW = 15 number of steps for IOM\n IBRION = 2 ionic relax: 0-MD 1-quasi-New 2-CG\n"
+    (calc / "OUTCAR").write_text(OUTCAR.replace(" NIONS = 2\n", " NIONS = 2\n" + report), encoding="utf-8")
+    write_xml_stage_settings(calc, nsw=0, ibrion=2)
+    workbench = make_workbench(config, tmp_path)
+    args = {"workspace_id": "project", "calculation_path": "calc"}
+    for command in ("vasp.check_convergence", "vasp.read_electronic_context"):
+        convergence = workbench.call(command, **args).data["convergence"]
+        assert convergence["evidence_conflicts"] == ["ionic"]
+        assert convergence["ionic"] == "unknown"
+
+
+def test_new_run_does_not_inherit_execution_stage(config: Config, tmp_path: Path) -> None:
+    calc = make_calc(tmp_path, "calc")
+    (calc / "INCAR").write_text("ENCUT = 400\n", encoding="utf-8")
+    earlier = OUTCAR.replace(" NIONS = 2\n", " NIONS = 2\n NSW = 0 number of steps for IOM\n")
+    (calc / "OUTCAR").write_text(earlier + " vasp.6.4.2\n Iteration 1( 1)\n", encoding="utf-8")
+    write_xml_stage_settings(calc, nsw=0, ibrion=-1)
+    workbench = make_workbench(config, tmp_path)
+    args = {"workspace_id": "project", "calculation_path": "calc"}
+    for command in ("vasp.check_convergence", "vasp.read_electronic_context"):
+        assert workbench.call(command, **args).data["convergence"]["ionic"] == "unknown"
+
+
+def test_legacy_build_token_is_observed_without_admitting_comparison(config: Config, tmp_path: Path) -> None:
+    calc = make_calc(tmp_path, "legacy")
+    make_calc(tmp_path, "reviewed")
+    token = "5.4.4.18Apr17-6-g0abcd123"
+    path = calc / "OUTCAR"
+    path.write_text(OUTCAR.replace("6.4.2 08Apr24", token), encoding="utf-8")
+    workbench = make_workbench(config, tmp_path)
+    args = {"workspace_id": "project", "calculation_path": "legacy"}
+    version = workbench.call("vasp.inspect_calculation", **args).data["version_evidence"]
+    assert version["status"] == "unsupported"
+    assert version["reported_versions"] == [token]
+    assert version["observations"][0]["sha256"] == sha256(path.read_bytes()).hexdigest()
+    context = workbench.call("vasp.read_electronic_context", **args).data["version_evidence"]
+    assert context["status"] == "unsupported"
+    assert context["reported_versions"] == [token]
+    comparison = workbench.call("vasp.compare_calculations", workspace_id="project", calculation_paths=["legacy", "reviewed"])
+    assert comparison.data["comparability"] == "not_comparable"
+    assert any(check["code"] == "version.mismatch" for check in comparison.data["checks"])
+
+    path.write_text(OUTCAR.replace("6.4.2 08Apr24", token + "-dirty"), encoding="utf-8")
+    version = workbench.call("vasp.inspect_calculation", **args).data["version_evidence"]
+    assert version["status"] == "unrecognized"
+    assert version["reported_versions"] == []
+
+
+def test_inspection_does_not_adopt_placeholder_species(config: Config, tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    calc = make_calc(root, "unlabelled")
+    unnamed = POSCAR.replace("Si\n2\n", "1 1\n")
+    for name in ("POSCAR", "CONTCAR"):
+        (calc / name).write_text(unnamed, encoding="utf-8")
+    workbench = make_workbench(config, root)
+    result = workbench.call("vasp.inspect_calculation", workspace_id="project", calculation_path="unlabelled")
+    assert result.status.value == "partial"
+    assert result.data["structure_initial"] is None
+    assert result.data["structure_final"] is None
+    for name in ("POSCAR", "CONTCAR"):
+        assert any(name in warning and "element labels" in warning for warning in result.warnings)
+    assert result.data["energies"]["free_energy_TOTEN_eV"] == -10.1
+
+    make_calc(root, "labelled")
+    comparison = workbench.call(
+        "vasp.compare_calculations", workspace_id="project", calculation_paths=["unlabelled", "labelled"]
+    )
+    assert comparison.data["calculations"][0]["formula"] is None
+    assert any(item["code"] == "composition" for item in comparison.data["unknowns"])
+    assert "Chemical composition differs." not in comparison.data["differences"]
+
+
+def test_unlabelled_structures_fall_back_to_identified_xml(config: Config, tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    calc = make_calc(root, "fallback")
+    for name in ("POSCAR", "CONTCAR"):
+        (calc / name).write_text(POSCAR.replace("Si\n2\n", "2\n"), encoding="utf-8")
+    (calc / "vasprun.xml").write_bytes(Path(__file__).with_name("vasprun_min.xml").read_bytes())
+    result = make_workbench(config, root).call(
+        "vasp.inspect_calculation", workspace_id="project", calculation_path="fallback"
+    )
+    assert result.status.value == "partial"
+    for key in ("structure_initial", "structure_final"):
+        assert result.data[key]["source_file"] == "vasprun.xml"
+        assert result.data[key]["species"] == ["Si", "Si"]
 
 
 def test_compare_different_composition_is_not_comparable(config: Config, tmp_path: Path) -> None:

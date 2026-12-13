@@ -108,7 +108,7 @@ enum = ["bandplot", "dosplot", "phonon_bandplot", "optplot", "bandstats", "kgen"
 
 [tools."sumo.bandplot"]
 title = "Plot bands and projections with Sumo"
-description = "Run the installed Sumo bandplot API for VASP, CASTEP or Questaal files. Inputs are explicit workspace files; VASP needs adjacent or supplied line-mode KPOINTS. Supports ordinary and projected bands, spin selection, DOS combination, safe plot styles and bounded image output."
+description = "Run the installed Sumo bandplot API for VASP, CASTEP or Questaal files. VASP needs matching KPOINTS. A separate XML band path also requires adjacent labeled reciprocal line-mode KPOINTS_OPT. Its orbital projections require VASP 6.5.0 or newer and a complete projected_kpoints_opt table. Hybrid VASP bands on the primary mesh require explicit reciprocal KPOINTS with a zero-weight path. Supports spin selection, DOS combination and bounded images."
 read_only = false
 required = ["workspace_id", "filenames"]
 
@@ -278,7 +278,7 @@ units = {type = "string", description = "Photon axis unit.", enum = ["eV", "nm"]
 
 [tools."sumo.bandstats"]
 title = "Analyze band edges and effective masses with Sumo"
-description = "Run Sumo bandstats on one or more VASP line-mode XML files. Returns gap and effective-mass fitting data with spin, band, k-point, energy, distance and model metadata. The upstream temperature option is not implemented and is not exposed."
+description = "Run Sumo bandstats on VASP band XML with matching KPOINTS. Separate XML band paths require adjacent labeled reciprocal line-mode KPOINTS_OPT. Hybrid bands on the primary mesh require explicit reciprocal KPOINTS with a zero-weight path. Returns sampled gap and effective-mass fitting data for a nonmetallic sampled path."
 read_only = false
 required = ["workspace_id", "filenames"]
 
@@ -286,7 +286,7 @@ required = ["workspace_id", "filenames"]
 workspace_id = {type = "string", description = "Registered workspace ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
 run_id = {type = "string", description = "Optional unique output run ID.", pattern = "^[a-z0-9][a-z0-9_-]{0,63}$", max_length = 64}
 filenames = {type = "array", description = "One or more VASP band vasprun.xml[.gz] files from a continuous or split path.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
-kpoints_files = {type = "array", description = "Optional one-per-file line-mode KPOINTS paths; otherwise exact adjacent KPOINTS names are guarded and staged.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
+kpoints_files = {type = "array", description = "Optional one-per-file matching KPOINTS paths, including explicit reciprocal zero-weight paths for hybrid bands. Otherwise exact adjacent KPOINTS names are guarded and staged.", min_items = 1, max_items = 16, items = {type = "string", min_length = 1, max_length = 512}}
 num_sample_points = {type = "integer", description = "Number of nearby k-points used by the upstream mass fit.", minimum = 2, maximum = 50, default = 3}
 degeneracy_tol = {type = "number", description = "Tolerance for band-edge degeneracy.", minimum = 0, maximum = 1, default = 0.0001}
 parabolic = {type = "boolean", description = "Use a parabolic fit; false requests Sumo's nonparabolic fit.", default = true}

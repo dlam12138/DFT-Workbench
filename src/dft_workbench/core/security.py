@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path, PureWindowsPath
 
 from .errors import ErrorCode, WorkbenchError
@@ -19,16 +20,32 @@ _WINDOWS_RESERVED = {
     *(f"lpt{i}" for i in range(1, 10)),
 }
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_SEP_RE = re.compile(r"[\\/]+")
+_REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_KERNEL32: ctypes.WinDLL | None = None
+
+
+def _get_kernel32() -> ctypes.WinDLL | None:
+    global _KERNEL32
+    if _KERNEL32 is None and os.name == "nt":
+        try:
+            _KERNEL32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        except AttributeError:
+            return None
+    return _KERNEL32
 
 
 def _windows_long_path(path: Path) -> Path:
     """Expand 8.3 short names for existing paths; otherwise return the input."""
-    if not path.exists():
+    text = str(path)
+    if "~" not in text or not path.exists():
         return path
     try:
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32 = _get_kernel32()
+        if kernel32 is None:
+            return path
         buffer = ctypes.create_unicode_buffer(32_768)
-        length = kernel32.GetLongPathNameW(str(path), buffer, len(buffer))
+        length = kernel32.GetLongPathNameW(text, buffer, len(buffer))
         if 0 < length < len(buffer):
             return Path(buffer.value)
     except (AttributeError, OSError, ValueError):
@@ -47,8 +64,7 @@ def canonical_path(path: Path | str) -> Path:
         return path.absolute()
 
 
-def _norm(path: Path | str) -> str:
-    normalized = os.path.realpath(str(path))
+def _strip_extended_normcase(normalized: str) -> str:
     if os.name == "nt":
         if normalized.casefold().startswith("\\\\?\\unc\\"):
             normalized = "\\\\" + normalized[8:]
@@ -57,9 +73,23 @@ def _norm(path: Path | str) -> str:
     return os.path.normcase(normalized)
 
 
+def _norm(path: Path | str) -> str:
+    return _strip_extended_normcase(os.path.realpath(str(path)))
+
+
 def is_within(root: Path | str, candidate: Path | str) -> bool:
     root_text = _norm(root)
     candidate_text = _norm(candidate)
+    try:
+        common = os.path.commonpath([root_text, candidate_text])
+    except ValueError:
+        return False
+    return common == root_text
+
+
+def _is_within_resolved(root_canonical: Path, resolved_canonical: Path) -> bool:
+    root_text = _strip_extended_normcase(str(root_canonical))
+    candidate_text = _strip_extended_normcase(str(resolved_canonical))
     try:
         common = os.path.commonpath([root_text, candidate_text])
     except ValueError:
@@ -90,12 +120,24 @@ def safe_relative_path(value: str, *, allow_root: bool = False) -> Path:
     win = PureWindowsPath(raw)
     if win.drive or raw.startswith(("/", "\\")):
         raise WorkbenchError(ErrorCode.PATH_INVALID, "Absolute paths are not accepted.")
-    parts = re.split(r"[\\/]+", raw)
+    parts = _SEP_RE.split(raw)
     if any(part in {"", ".", ".."} for part in parts):
         raise WorkbenchError(ErrorCode.PATH_INVALID, "Relative paths must not contain empty, '.' or '..' components.")
     for part in parts:
         _check_component(part)
     return Path(*parts)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt" and (getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR):
+        return bool(path.is_symlink() or getattr(path, "is_junction", lambda: False)())
+    return False
 
 
 def _check_symlink_chain(root: Path, candidate: Path) -> None:
@@ -106,7 +148,7 @@ def _check_symlink_chain(root: Path, candidate: Path) -> None:
     current = root
     for part in relative.parts:
         current = current / part
-        if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+        if _is_link_or_junction(current):
             raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Symbolic links and junctions are not accepted.")
 
 
@@ -122,29 +164,33 @@ def resolve_within(
     allow_root: bool = False,
 ) -> Path:
     root_canonical = canonical_path(root)
-    if not root_canonical.exists() or not root_canonical.is_dir():
+    try:
+        root_stat = root_canonical.stat()
+    except OSError:
+        raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "The workspace root is unavailable.") from None
+    if not stat.S_ISDIR(root_stat.st_mode):
         raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "The workspace root is unavailable.")
-    if not follow_symlinks and (root_canonical.is_symlink() or getattr(root_canonical, "is_junction", lambda: False)()):
+    if not follow_symlinks and _is_link_or_junction(root_canonical):
         raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "The workspace root is a link.")
     relative_path = safe_relative_path(relative, allow_root=allow_root)
     candidate = root_canonical / relative_path
     if not follow_symlinks:
         _check_symlink_chain(root_canonical, candidate)
     resolved = canonical_path(candidate)
-    if not is_within(root_canonical, resolved):
+    if not _is_within_resolved(root_canonical, resolved):
         raise WorkbenchError(ErrorCode.PATH_OUTSIDE_WORKSPACE, "Path escapes the registered workspace.")
-    if must_exist and not resolved.exists():
-        raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "Requested file does not exist.")
-    if must_be_dir and resolved.exists() and not resolved.is_dir():
+    try:
+        resolved_stat = resolved.stat()
+    except OSError:
+        if must_exist:
+            raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "Requested file does not exist.") from None
+        return resolved
+    if must_be_dir and not stat.S_ISDIR(resolved_stat.st_mode):
         raise WorkbenchError(ErrorCode.PATH_NOT_DIRECTORY, "Requested path is not a directory.")
-    if must_be_file and resolved.exists() and not resolved.is_file():
+    if must_be_file and not stat.S_ISREG(resolved_stat.st_mode):
         raise WorkbenchError(ErrorCode.PATH_NOT_FILE, "Requested path is not a regular file.")
-    if resolved.exists() and resolved.is_file() and max_file_size_bytes is not None:
-        try:
-            size = resolved.stat().st_size
-        except OSError:
-            raise WorkbenchError(ErrorCode.FILE_UNREADABLE, "Could not stat the requested file.") from None
-        if size > max_file_size_bytes:
+    if stat.S_ISREG(resolved_stat.st_mode) and max_file_size_bytes is not None:
+        if resolved_stat.st_size > max_file_size_bytes:
             raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "Requested file exceeds the configured size limit.")
     return resolved
 
@@ -155,14 +201,19 @@ def resolve_output_path(output_root: Path, relative: str, *, overwrite: bool = F
     relative_path = safe_relative_path(relative)
     candidate = root / relative_path
     resolved = canonical_path(candidate)
-    if not is_within(root, resolved):
+    if not _is_within_resolved(root, resolved):
         raise WorkbenchError(ErrorCode.PATH_OUTSIDE_WORKSPACE, "Output path escapes the configured output root.")
-    if resolved.exists() and not overwrite:
-        raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "Output file already exists and overwrite is disabled.")
-    if resolved.exists() and not resolved.is_file():
-        raise WorkbenchError(ErrorCode.PATH_NOT_FILE, "Output path exists and is not a regular file.")
+    try:
+        resolved_stat = resolved.stat()
+    except OSError:
+        resolved_stat = None
+    if resolved_stat is not None:
+        if not overwrite:
+            raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "Output file already exists and overwrite is disabled.")
+        if not stat.S_ISREG(resolved_stat.st_mode):
+            raise WorkbenchError(ErrorCode.PATH_NOT_FILE, "Output path exists and is not a regular file.")
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    if not is_within(root, canonical_path(resolved.parent)):
+    if not _is_within_resolved(root, canonical_path(resolved.parent)):
         raise WorkbenchError(ErrorCode.PATH_OUTSIDE_WORKSPACE, "Output directory escapes the configured output root.")
     return resolved
 

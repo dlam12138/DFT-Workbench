@@ -6,6 +6,7 @@ import json
 import shutil
 from pathlib import Path
 
+from .worker_bandstats import _fit_independent_path
 from .worker_electronic_inputs import _prepare_electronic
 from .worker_input_validation import OperationFailure, _finite_tree
 from .worker_parameters import _colours, _paths, _projection_selection, _spin, _split_selectors
@@ -48,7 +49,8 @@ def _run_bandplot(p, inputs, output):
     if p.get("code", "vasp") != "vasp" and p.get("projection_selection"):
         raise OperationFailure("CALCULATION_INVALID", "projected_bands_vasp_only")
     context = _prepare_electronic(operation, p, inputs)
-    plt = _plotting(p, axes=2 if _paths(inputs, "dos_file") else 1)
+    dos_file = (_paths(inputs, "dos_file") or [None])[0]
+    plt = _plotting(p, band_dos=dos_file is not None)
     selection = _projection_selection(p.get("projection_selection"))
     if selection and p.get("mode", "rgb") == "rgb" and len(selection) > 3:
         raise OperationFailure("CALCULATION_INVALID", "rgb_projection_limit")
@@ -67,7 +69,7 @@ def _run_bandplot(p, inputs, output):
         "color3": p.get("color3", "#00FF00"),
         "colorspace": p.get("colorspace", "lab"),
         "circle_size": p.get("circle_size", 150),
-        "dos_file": (_paths(inputs, "dos_file") or [None])[0],
+        "dos_file": dos_file,
         "cart_coords": p.get("cart_coords", False),
         "scissor": p.get("scissor"),
         "ylabel": p.get("ylabel", "Energy (eV)"),
@@ -180,27 +182,27 @@ def _run_dosplot(p, inputs, output):
 
 def _run_bandstats(p, inputs, output):
     operation = "bandstats"
-    from pymatgen.io.vasp.outputs import BSVasprun
-    from sumo.cli.bandstats import bandstats
-
     filenames = _paths(inputs, "filenames") or []
     if not filenames:
         raise OperationFailure("CALCULATION_INVALID", "band_files_required")
     context = _prepare_electronic(operation, p, inputs)
-    # Read the same staged inputs with POTCAR discovery disabled for the
-    # machine-readable gap record; the public Sumo operation then fits mass.
-    structures = [
-        BSVasprun(filename, parse_projected_eigen=False, parse_potcar_file=False).get_band_structure(
-            line_mode=True, efermi="smart"
-        )
-        for filename in filenames
-    ]
-    result = bandstats(
-        filenames=filenames,
+    structure = context["band_structure"]
+    if structure.is_metal():
+        raise OperationFailure("CALCULATION_INVALID", "bandstats_metallic_path")
+    fit_options = dict(
         num_sample_points=p.get("num_sample_points", 3),
         degeneracy_tol=p.get("degeneracy_tol", 0.0001),
         parabolic=p.get("parabolic", True),
     )
+    edge_reference = context.get("band_edge_reference")
+    if edge_reference is None:
+        from sumo.cli.bandstats import bandstats
+
+        result = bandstats(filenames=filenames, **fit_options)
+        api = "sumo.cli.bandstats.bandstats"
+    else:
+        result = _fit_independent_path(structure, **fit_options)
+        api = "sumo.electronic_structure.effective_mass.fit_effective_mass"
     masses = {}
 
     def kpoint_record(point):
@@ -229,15 +231,12 @@ def _run_bandstats(p, inputs, output):
                     "end_kpoint": kpoint_record(row.get("end_kpoint")),
                 }
             )
-    if len(structures) > 1:
-        from pymatgen.electronic_structure.bandstructure import get_reconstructed_band_structure
-
-        combined = get_reconstructed_band_structure(structures)
-    else:
-        combined = structures[0]
-    gap = combined.get_band_gap()
-    data = {"schema": "dftw.sumo.bandstats/1", "band_gap": gap, "effective_masses": masses, "upstream": "sumo.cli.bandstats.bandstats"}
+    data = {"schema": "dftw.sumo.bandstats/1", "band_gap": structure.get_band_gap(), "effective_masses": masses, "upstream": api}
+    metadata = {"api": api, "units": {"energy": "eV", "distance": "1/angstrom", "effective_mass": "m0"},
+                "energy_zero": context["energy_reference"], "compatibility": context["compatibility"], "warnings": context["warnings"]}
+    if edge_reference is not None:
+        data["band_edge_reference"] = metadata["band_edge_reference"] = edge_reference
     _finite_tree(data)
     with (output / "analysis.json").open("x", encoding="utf-8") as handle:
         json.dump(data, handle, allow_nan=False, indent=2)
-    return {"api": "sumo.cli.bandstats.bandstats", "units": {"energy": "eV", "distance": "1/angstrom", "effective_mass": "m0"}, "energy_zero": context["energy_reference"], "compatibility": context["compatibility"], "warnings": context["warnings"]}
+    return metadata

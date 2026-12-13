@@ -105,14 +105,18 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 |---|---|---|
 | Core | Always loaded | Runtime, configuration, workspace registry, shared result envelopes, path guards, provenance, CLI/Python/MCP interfaces, and `core.echo`. |
 | `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
-| `data_export` | Enabled by default | CSV/JSON exports, manifests, read-back verification, and `data_export.export_electronic`. |
+| `data_export` | Enabled by default | Verified CSV/JSON for VASP series, electronic analyses and ten structure, trajectory, Bader, vibration or PWSCF tables. |
 | `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
+| `thermodynamics` | Optional | Inspect [reported OUTCAR vibrations](docs/CLI.md#振动与热力学) and calculate harmonic or molecular ideal-gas corrections at a specified temperature. |
+| `catalysis` | Optional | Check [adsorption, balanced surface reactions and candidate barriers](docs/CLI.md#静态能量与催化分析) for neutral static PBE calculations. |
+| `qe` | Optional | [Inspect Quantum ESPRESSO PWSCF output](docs/CLI.md#quantum-espresso), page SCF cycles, iterations and forces, and check final pressure against an explicit target. Works without the VASP plugin. |
+| `structure_analysis` | Optional | Measure [site distances, coordination and displacements](docs/CLI.md#结构分析), check direct-coordinate constraints against CONTCAR, review possible same-element reordering with `check_site_order`, [track saved XDATCAR frames](docs/CLI.md#轨迹检查), and [check Bader integrals against site positions](docs/CLI.md#bader-积分). |
 | `convergence` | Optional | Compare energy across existing ENCUT, regular Γ mesh, and uniform lattice scans. |
 | `sumo` | Optional | Sumo 3.0.0 capability discovery, six typed operations, and compatible `sumo.plot` / `sumo.validate` tools. |
 | `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
 | `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
 
-With the default `vasp` and `data_export` plugins, the model tool catalog has **15 tools**. Enabling all seven built-in plugins exposes **34 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
+With the default `vasp` and `data_export` plugins, the model tool catalog has **21 tools**. Enabling all eleven built-in plugins exposes **53 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
 
 > [!IMPORTANT]
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
@@ -138,6 +142,9 @@ Run the self-contained synthetic Si workflow from the repository root. It demons
 $work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
 .\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
 ```
+
+Add `--with-mcp` in an environment with the MCP extra to export the Si coordinates through one local server
+and [verify the handoff](examples/si650/README.md#check-an-mcp-handoff) through a second server with no registered workspace.
 
 See the [demo instructions](examples/si650/README.md) and [expected results](examples/si650/expected.json).
 
@@ -241,6 +248,9 @@ dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","c
 dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
 ```
 
+To check a quiet archive for duplicate P0 file sets, add `"fingerprint":"p0_sha256"` to the scan parameters.
+Review skipped directories, missing files and truncation before interpreting [matching hashes](docs/DATA_SCHEMA.md#归档指纹).
+
 The local host requires Windows and CPython 3.13. Use a fresh diagnostic home for first-run checks if you do not want to touch an existing configuration.
 
 ### Optional Backends & Where They Live
@@ -269,9 +279,22 @@ dftw --json call data_export.export_electronic --params '{"workspace_id":"projec
 Native VASP readers expose bounded DOSCAR, EIGENVAL, PROCAR, and electronic-context records. The separate analysis plugin derives DOS/PDOS, bands, sampled-path band edges, and d-band centers. Layout and scientific coverage remain bounded by [P0_STATUS](docs/P0_STATUS.md).
 
 <a id="slurm-jobs"></a>
+### Export a scientific table
+
+With a registered workspace and a readable CONTCAR, the default plugins can export site coordinates.
+Use a fresh output name and keep the adjacent manifest with the data.
+
+```powershell
+dftw --json call data_export.export_table --params '{"workspace_id":"project","calculation_path":"relax","dataset":"structure","source":"CONTCAR","format":"csv","output_path":"tables/final.csv"}'
+dftw --json call data_export.validate --params '{"manifest_path":"tables/final.csv.manifest.json"}'
+```
+
+Check both `data.verified` and `data.status`. A verified file may still carry partial scientific evidence.
+[Choose a table and its options](docs/API.md#科学数据表导出). Optional providers are required only for the selected analysis or engine.
+
 ### VASP Jobs on Slurm
 
-On a desktop, `dftw compute settings` opens the site form. In a headless Windows session, `dftw compute init` creates a configuration template. Enable the optional `compute_jobs` plugin, replace `PROFILE` and `INPUT_SET` with your configured aliases, then check the site and input set, prepare a plan, review and approve the individual run, and use the local CLI for its lifecycle:
+On a desktop, `dftw compute settings` opens the site form. In a headless Windows session, `dftw compute init` creates a configuration template. Run `dftw compute check PROFILE` to check a saved site before registering an input set. When the inputs are ready, enable the optional `compute_jobs` plugin, replace `PROFILE` and `INPUT_SET` with your configured aliases, then check the site and input set, prepare a plan, review and approve the individual run, and use the local CLI for its lifecycle:
 
 ```powershell
 dftw plugins enable compute_jobs
@@ -295,6 +318,8 @@ Install and configure the optional Sumo backend, then use `sumo.capabilities` to
 ### Knowledge Corpus, PDF, OCR & MinerU
 
 Use `knowledge.search` and `knowledge.read` for bounded, cited retrieval. Trusted local maintenance commands handle catalog fetch, local-file ingestion, index rebuild, withdrawal, verification, and evaluation. There is no separate `knowledge.import` command.
+
+From a checkout, run `python -B knowledge/workflow_cards/evaluate.py` to try [12 workflow cards and 66 labelled or exploratory questions](knowledge/workflow_cards/README.md) without connecting to a service. Each run builds a separate local index, checks every citation and reports misses by language. The example is independent of the installed starter.
 
 The default PDF path and optional offline RapidOCR backend remain available. MinerU 4.2.3 is an optional local PDF worker for native text extraction and scanned-page OCR. OCR citations preserve page locations and require checking the source PDF; OCR prose cannot establish parameter values. See the [knowledge guide](docs/KNOWLEDGE.md) and [OCR backend guide](knowledge/OCR_BACKEND.md).
 
@@ -425,7 +450,7 @@ These public projects are scientific or architectural references, not DFT Workbe
 
 Workbench recognizes VASP **6.4.0–6.4.3 and 6.5.0** with exact version evidence. Cross-directory energy comparison requires matching versions. See the verification matrix for the real calculations and settings tested. [P0_STATUS](docs/P0_STATUS.md)
 
-Trajectory files, Parquet export, and raw CHGCAR readers are **not implemented**. Native readers do not read POTCAR body text, WAVECAR, CHG, or CHGCAR. Adapter fixtures and implementation presence do not by themselves establish scientific acceptance.
+Parquet export, raw CHGCAR readers, and multi-restart MD dynamics (physical time, diffusion, and RDF) are **not implemented**. Native readers do not read POTCAR body text, WAVECAR, CHG, or CHGCAR. Adapter fixtures and implementation presence do not by themselves establish scientific acceptance.
 
 README and documentation files are source-distribution (`sdist`) build inputs; they are not runtime wheel documentation. A documentation change therefore changes the sdist input and does not claim a new built or installed release.
 

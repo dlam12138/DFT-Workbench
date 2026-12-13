@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,11 @@ from .electronic_common import (
     finite_number,
     invalid,
     positive_integer,
-    verify_block,
+    verify_blocks,
 )
 
 _SPIN_NAMES = ("up", "down")
+_POS_INT_RE = re.compile(r"[+]?[0-9]+")
 
 
 def _header_numbers(text: str) -> tuple[float, float, int, float]:
@@ -54,9 +56,8 @@ def _printed_values_agree(left: float, left_token: str, right: float, right_toke
     return math.isclose(left, right, rel_tol=0.0, abs_tol=tolerance)
 
 
-def _is_projected_header(text: str, *, emax: float, emin: float, emax_token: str, emin_token: str) -> bool:
-    tokens = text.split()
-    if len(tokens) != 4 or re.fullmatch(r"[+]?[0-9]+", tokens[2]) is None:
+def _is_projected_header_tokens(tokens: list[str], *, emax: float, emin: float, emax_token: str, emin_token: str) -> bool:
+    if len(tokens) != 4 or _POS_INT_RE.fullmatch(tokens[2]) is None:
         return False
     candidate_emax = finite_number(tokens[0])
     candidate_emin = finite_number(tokens[1])
@@ -67,6 +68,10 @@ def _is_projected_header(text: str, *, emax: float, emin: float, emax_token: str
     return _printed_values_agree(candidate_emax, tokens[0], emax, emax_token) and _printed_values_agree(
         candidate_emin, tokens[1], emin, emin_token
     )
+
+
+def _is_projected_header(text: str, *, emax: float, emin: float, emax_token: str, emin_token: str) -> bool:
+    return _is_projected_header_tokens(text.split(), emax=emax, emin=emin, emax_token=emax_token, emin_token=emin_token)
 
 
 def _spin_count(columns: int, ispin: int | None, *, total: bool) -> int:
@@ -107,8 +112,7 @@ def _orbital_layout(value_count: int, *, ispin: int, lorbit: int | None) -> list
     return layouts[per_spin]
 
 
-def _parse_total_line(text: str, *, ispin: int) -> tuple[float, list[float]]:
-    tokens = text.split()
+def _parse_total_tokens(tokens: list[str], *, ispin: int) -> tuple[float, list[float]]:
     expected = 3 if ispin == 1 else 5
     if len(tokens) != expected:
         raise invalid("unsupported_layout", "DOSCAR total-DOS row has an unsupported column count.")
@@ -116,14 +120,13 @@ def _parse_total_line(text: str, *, ispin: int) -> tuple[float, list[float]]:
     return values[0], values[1:]
 
 
-def _parse_site_line(
-    text: str,
+def _parse_site_tokens(
+    tokens: list[str],
     *,
     ispin: int,
     lorbit: int | None,
     expected_orbitals: list[str] | None,
 ) -> tuple[float, list[float], list[str]]:
-    tokens = text.split()
     if len(tokens) < 2:
         raise invalid("shape_mismatch")
     values = [finite_number(token) for token in tokens]
@@ -162,16 +165,18 @@ def _site_rows(
     ispin: int,
 ) -> list[dict[str, Any]]:
     energy, channels, orbitals = parsed
+    spins = _spin_labels(ispin)
     rows: list[dict[str, Any]] = []
     for orbital_index, orbital in enumerate(orbitals):
-        for spin_index, spin in enumerate(_spin_labels(ispin)):
+        base_offset = orbital_index * ispin
+        for spin_index, spin in enumerate(spins):
             rows.append(
                 {
                     "energy_index": index,
                     "energy_raw_eV": energy,
                     "orbital": orbital,
                     "spin": spin,
-                    "pdos_states_per_eV": channels[orbital_index * ispin + spin_index],
+                    "pdos_states_per_eV": channels[base_offset + spin_index],
                 }
             )
     return rows
@@ -266,16 +271,17 @@ def scan_doscar(
             else:
                 current = reader.require_line()
             offset_bytes, raw, text = current
-            if row_index and _is_projected_header(
-                text, emax=emax, emin=emin, emax_token=range_tokens[0], emin_token=range_tokens[1]
+            tokens = text.split()
+            if row_index and _is_projected_header_tokens(
+                tokens, emax=emax, emin=emin, emax_token=range_tokens[0], emin_token=range_tokens[1]
             ):
                 raise invalid("shape_mismatch", "DOSCAR projected data begins before the declared total-DOS grid is complete.")
-            energy, values = _parse_total_line(text, ispin=detected_ispin)
-            reader.count_numbers(len(text.split()))
+            energy, values = _parse_total_tokens(tokens, ispin=detected_ispin)
+            reader.count_numbers(len(tokens))
             if energy_grid and energy <= energy_grid[-1]:
                 raise invalid("shape_mismatch", "DOSCAR energy grid is not strictly increasing.")
             energy_grid.append(energy)
-            energy_tokens.append(text.split()[0])
+            energy_tokens.append(tokens[0])
             if view == "total" and row_index % 64 == 0:
                 if chunk_start is not None:
                     _finish_chunk(blocks, first_record=first_record, last_record=total_rows, start_offset=chunk_start, end_offset=chunk_end, digest=chunk_digest)
@@ -312,8 +318,8 @@ def scan_doscar(
                 block_header = next_line
                 while not block_header[2].strip():
                     block_header = reader.require_line()
-                block_emax, block_emin, block_nedos, block_fermi = _header_numbers(block_header[2])
                 block_tokens = block_header[2].split()
+                block_emax, block_emin, block_nedos, block_fermi = _header_numbers(block_header[2])
                 if (
                     block_nedos != nedos
                     or not _printed_values_agree(block_emax, block_tokens[0], emax, range_tokens[0])
@@ -331,16 +337,17 @@ def scan_doscar(
                 for row_index in range(nedos):
                     current = reader.require_line()
                     line_offset, raw, text = current
-                    energy, channels, orbitals = _parse_site_line(
-                        text, ispin=detected_ispin, lorbit=lorbit, expected_orbitals=expected_orbitals
+                    tokens = text.split()
+                    energy, channels, orbitals = _parse_site_tokens(
+                        tokens, ispin=detected_ispin, lorbit=lorbit, expected_orbitals=expected_orbitals
                     )
                     if expected_orbitals is None:
                         expected_orbitals = orbitals
                         if view == "site" and nedos * len(orbitals) * detected_ispin > MAX_RECORDS:
                             raise invalid("record_limit")
-                    reader.count_numbers(len(text.split()))
+                    reader.count_numbers(len(tokens))
                     if not _printed_values_agree(
-                        energy, text.split()[0], energy_grid[row_index], energy_tokens[row_index]
+                        energy, tokens[0], energy_grid[row_index], energy_tokens[row_index]
                     ):
                         raise invalid("shape_mismatch", "DOSCAR site energy grid differs from total DOS.")
                     records_per_energy = len(orbitals) * detected_ispin
@@ -428,24 +435,26 @@ def read_doscar_page(index: dict[str, Any], *, offset: int, limit: int) -> list[
     stride = ispin if view == "total" else len(orbital_names) * ispin
     if not stride:
         raise invalid("unsupported_layout")
-    for block in index["blocks"]:
-        if block["end_row"] <= offset or block["start_row"] >= page_end:
-            continue
-        raw_block = verify_block(Path(index["path"]), block)
+    blocks = index["blocks"]
+    start_idx = bisect_right(blocks, offset, key=lambda block: block["end_row"])
+    selected_blocks: list[dict[str, Any]] = []
+    for block in blocks[start_idx:]:
+        if block["start_row"] >= page_end:
+            break
+        selected_blocks.append(block)
+    raw_blocks = verify_blocks(Path(index["path"]), selected_blocks)
+    for block, raw_block in zip(selected_blocks, raw_blocks, strict=True):
         try:
             lines = raw_block.decode("utf-8", errors="strict").splitlines()
         except UnicodeDecodeError:
             raise invalid("source_changed") from None
         for line_index, text in enumerate(lines):
             data_index = block["start_row"] // stride + line_index
+            values = [finite_number(token) for token in text.split()]
             if view == "total":
-                tokens = text.split()
-                values = [finite_number(token) for token in tokens]
                 parsed = (values[0], values[1:])
                 generated = _total_rows(data_index + 1, parsed, ispin)
             else:
-                tokens = text.split()
-                values = [finite_number(token) for token in tokens]
                 parsed = (values[0], values[1:], orbital_names)
                 generated = _site_rows(data_index + 1, parsed, ispin)
             global_start = block["start_row"] + line_index * stride

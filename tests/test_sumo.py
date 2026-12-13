@@ -291,6 +291,7 @@ raise SystemExit(worker.main())
 """
 
 
+@pytest.mark.subprocess
 def test_worker_request_and_result_io_failures_are_silent(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     canaries = ("SUMO_REQUEST_PATH_CANARY", "SUMO_TOKEN_CANARY", "SUMO_BODY_CANARY")
@@ -359,6 +360,7 @@ def test_worker_request_and_result_io_failures_are_silent(tmp_path: Path) -> Non
     assert all(value.encode() not in completed.stdout + completed.stderr for value in canaries)
 
 
+@pytest.mark.subprocess
 def test_worker_missing_optional_backend_writes_fixed_result(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     run = tmp_path / "valid-unavailable-backend"
@@ -390,6 +392,7 @@ def test_worker_missing_optional_backend_writes_fixed_result(tmp_path: Path) -> 
     }
 
 
+@pytest.mark.subprocess
 def test_parent_audits_result_write_failure_with_fixed_error(sumo_runtime, monkeypatch, tmp_path: Path) -> None:
     real_run = subprocess.run
     process_output: list[tuple[int, bytes, bytes]] = []
@@ -464,6 +467,31 @@ def test_validate_detects_tamper_missing_output_and_path_escape(sumo_runtime):
     )
 
 
+def test_legacy_worker_reads_xml_observations_before_checking_convergence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dft_workbench.plugins.sumo import worker
+
+    outputs = pytest.importorskip("pymatgen.io.vasp.outputs")
+    pytest.importorskip("matplotlib")
+    monkeypatch.setattr(outputs, "BSVasprun", lambda *a, **kw: SimpleNamespace(parameters={"NELM": 1}))
+    monkeypatch.setitem(sys.modules, "sumo.electronic_structure.dos", SimpleNamespace(get_pdos=None))
+    monkeypatch.setitem(sys.modules, "sumo.plotting.bs_plotter", SimpleNamespace(SBSPlotter=None))
+    monkeypatch.setitem(sys.modules, "sumo.plotting.dos_plotter", SimpleNamespace(SDOSPlotter=None))
+    band = tmp_path / "band"
+    band.mkdir()
+    (band / "vasprun.xml").write_text(
+        "<modeling><generator><i name='version'>6.5.0</i></generator>"
+        "<calculation><scstep/></calculation></modeling>", encoding="utf-8",
+    )
+    request = {"input_root": str(tmp_path), "output_root": str(tmp_path),
+               "parameters": {"plot_types": ["band"], "energy_min_ev": -2, "energy_max_ev": 2}}
+    with pytest.raises(worker.InvalidCalculation, match="Band electronic iteration limit reached"):
+        worker.render(request)
+
+
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @pytest.mark.skipif(
     not os.environ.get("DFTW_PRIVATE_GAAS_ROOT") or not os.environ.get("DFTW_SUMO_PYTHON"),
     reason="opt-in local GaAs/Sumo backend required",
@@ -528,6 +556,7 @@ def test_real_gaas_all_five_plots_and_original_zero(config):
     assert checked.data["verified"]
 
 
+@pytest.mark.subprocess
 def test_validation_interface_parity(config):
     config.set_enabled_plugins(["sumo"])
     runtime = Runtime(config)
@@ -568,6 +597,7 @@ def test_validation_interface_parity(config):
         return normalized
 
     assert without_event_ids(cli) == without_event_ids(api) == without_event_ids(mcp)
+@pytest.mark.subprocess
 def test_probe_child_load_call_and_serialization_failures_are_fixed(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     expected = {"available": False, "reason_code": "backend_probe_failed", "operations": {}}
@@ -613,6 +643,7 @@ def test_probe_does_not_swallow_keyboard_interrupt(monkeypatch) -> None:
         module._probe()
 
 
+@pytest.mark.subprocess
 def test_normal_probe_child_emits_bounded_json_without_traceback(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     completed = _run_sumo_probe(worker, tmp_path, tmp_path / "captures" / "normal")
@@ -651,6 +682,7 @@ raise SystemExit(worker.main())
 '''
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     ("mode", "expected_reason"),
     (("empty", "plot_data_missing"), ("invalid-json", "artifact_readback_failed")),
@@ -715,6 +747,7 @@ def test_actual_worker_preserves_validator_failure_reasons(
     )
 
 
+@pytest.mark.subprocess
 def test_worker_ignores_foreign_and_unapproved_reason_codes(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     expected = {"ok": False, "error": "PLOT_BACKEND_FAILED", "reason_code": "upstream_operation_failed"}

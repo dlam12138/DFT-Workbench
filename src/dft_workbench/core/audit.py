@@ -12,7 +12,22 @@ from typing import Any
 
 from .errors import ErrorCode
 
-_BUILTIN_PLUGINS = frozenset({"compute_jobs", "core", "data_export", "electronic_structure", "knowledge", "sumo", "vasp"})
+_BUILTIN_PLUGINS = frozenset(
+    {
+        "catalysis",
+        "compute_jobs",
+        "convergence",
+        "core",
+        "data_export",
+        "electronic_structure",
+        "knowledge",
+        "qe",
+        "structure_analysis",
+        "sumo",
+        "thermodynamics",
+        "vasp",
+    }
+)
 _UNREGISTERED = "unregistered"
 _STATUSES = frozenset({"ok", "partial", "unknown", "invalid", "error"})
 _ERROR_CODES = frozenset(str(item) for item in ErrorCode)
@@ -22,22 +37,19 @@ _PLUGIN_PHASE = "registration"
 _DIAGNOSTIC_EVENT = "plugin_diagnostic_omitted"
 _PLUGIN_FAILURE_EVENT = "plugin_initialization_failed"
 _REGISTERED_PLUGIN_EVENTS = {
-    ("vasp", "vasp_plugin_loaded"): "vasp_plugin_loaded",
-    ("data_export", "data_export_plugin_loaded"): "data_export_plugin_loaded",
-    ("electronic_structure", "electronic_structure_plugin_loaded"): "electronic_structure_plugin_loaded",
-}
-_EVENT_PHASES = {
-    "command": frozenset({_COMMAND_PHASE}),
-    _DIAGNOSTIC_EVENT: frozenset({_PLUGIN_PHASE}),
-    _PLUGIN_FAILURE_EVENT: frozenset({_PLUGIN_PHASE}),
-    "vasp_plugin_loaded": frozenset({_PLUGIN_PHASE}),
-    "data_export_plugin_loaded": frozenset({_PLUGIN_PHASE}),
-    "electronic_structure_plugin_loaded": frozenset({_PLUGIN_PHASE}),
+    (name, f"{name}_plugin_loaded"): f"{name}_plugin_loaded"
+    for name in sorted(_BUILTIN_PLUGINS - {"core"})
 }
 _COMMON_FIELDS = frozenset({"ts", "event", "phase", "event_id"})
 _COMMAND_REQUIRED_FIELDS = _COMMON_FIELDS | frozenset({"command", "status", "duration_ms"})
 _PLUGIN_EVENT_FIELDS = _COMMON_FIELDS | frozenset({"plugin", "status"})
 _PLUGIN_FAILURE_FIELDS = _PLUGIN_EVENT_FIELDS | frozenset({"error_code", "exception_category"})
+_EVENT_PHASES = {
+    "command": frozenset({_COMMAND_PHASE}),
+    _DIAGNOSTIC_EVENT: frozenset({_PLUGIN_PHASE}),
+    _PLUGIN_FAILURE_EVENT: frozenset({_PLUGIN_PHASE}),
+    **{event_name: frozenset({_PLUGIN_PHASE}) for event_name in _REGISTERED_PLUGIN_EVENTS.values()},
+}
 _EVENT_FIELDS = {
     "command": (
         _COMMAND_REQUIRED_FIELDS,
@@ -45,9 +57,7 @@ _EVENT_FIELDS = {
     ),
     _DIAGNOSTIC_EVENT: (_PLUGIN_EVENT_FIELDS, _PLUGIN_EVENT_FIELDS),
     _PLUGIN_FAILURE_EVENT: (_PLUGIN_FAILURE_FIELDS, _PLUGIN_FAILURE_FIELDS),
-    "vasp_plugin_loaded": (_PLUGIN_EVENT_FIELDS, _PLUGIN_EVENT_FIELDS),
-    "data_export_plugin_loaded": (_PLUGIN_EVENT_FIELDS, _PLUGIN_EVENT_FIELDS),
-    "electronic_structure_plugin_loaded": (_PLUGIN_EVENT_FIELDS, _PLUGIN_EVENT_FIELDS),
+    **{event_name: (_PLUGIN_EVENT_FIELDS, _PLUGIN_EVENT_FIELDS) for event_name in _REGISTERED_PLUGIN_EVENTS.values()},
 }
 _EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\+00:00")
@@ -60,6 +70,7 @@ class AuditLogger:
     def __init__(self, home: Path) -> None:
         self.path = home / "logs" / "workbench.jsonl"
         self._lock = threading.Lock()
+        self._dir_ready = False
         self._commands: frozenset[str] = frozenset()
         self._command_owners: dict[str, str] = {}
 
@@ -157,8 +168,15 @@ class AuditLogger:
         try:
             line = json.dumps(record, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             with self._lock:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+                if not self._dir_ready:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    self._dir_ready = True
+                try:
+                    handle = self.path.open("a", encoding="utf-8", newline="\n")
+                except FileNotFoundError:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    handle = self.path.open("a", encoding="utf-8", newline="\n")
+                with handle:
                     handle.write(line + "\n")
             return True
         except (OSError, TypeError, ValueError):

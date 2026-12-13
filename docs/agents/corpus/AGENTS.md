@@ -5,7 +5,8 @@
 ## 文件与使用者
 
 - `catalog/sources.toml` 是完整来源目录；`catalog/starter.toml` 是仅六张自有卡的本地子集；`vocabulary.toml` 参与同一建索引/查询策略。
-- `topics/*.md` 是六张人工知识卡；`cases/gaas-6.5.0-summary.md` 是限定材料/版本的脱敏案例；`evaluation/queries.toml` 与 `environment.md` 记录标注和评测范围。
+- `topics/*.md` 是六张入门卡，`topics/supplemental/` 和 `versions/` 是完整目录的补充专题和版本卡。`cases/gaas-6.5.0-summary.md` 是限定材料/版本的脱敏案例；`evaluation/queries.toml` 与 `environment.md` 记录标注和评测范围。
+- [workflow_cards](../../../knowledge/workflow_cards/README.md) 是源码示例，具有独立目录、词表、输入哈希和固定题集。用其 `evaluate.py` 与 `test_workflow_cards.py` 在隔离目录复验。变更输入时核对哈希和版本依据，分别保留原始与变更后的评分，避免混入日常库、历史题集或 starter。
 - `catalog/ocr-model.json` 与 `scripts/` 是可选 OCR 身份/安装核验资料，模型与安装 site 不进仓库。
 - 使用者是 knowledge 插件、研究 Skill 和 starter。starter 的八项源资源在 `starter.py` 与 pyproject 映射/构建白名单中交叉验证。
 

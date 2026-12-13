@@ -513,7 +513,7 @@ def read_meta(connection: sqlite3.Connection) -> dict[str, str]:
 def open_read_only(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise WorkbenchError(ErrorCode.KNOWLEDGE_INDEX_UNAVAILABLE, "No knowledge index is available.")
-    uri = f"file:{path.as_posix()}?mode=ro"
+    uri = path.absolute().as_uri() + "?mode=ro"
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=5.0)
     except sqlite3.Error:

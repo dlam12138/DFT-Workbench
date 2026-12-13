@@ -6,10 +6,20 @@ import gzip
 import math
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 
+from .worker_bandstats import _independent_path_reference
 from .worker_input_validation import OperationFailure, _finite_tree
 from .worker_parameters import _colours, _paths, _projection_selection, _spin, _split_selectors, kwargs_input_path
+
+_VASP_VERSION_TOKEN = re.compile(
+    r"(?:[0-9]+(?:\.[0-9]+)+|5\.4\.4\.18Apr17(?:-[0-9]+-g[0-9a-f]{7,40})?)", re.ASCII
+)
+_VASP_PROJECTION_ORBITALS = (
+    "s", "py", "pz", "px", "dxy", "dyz", "dz2", "dxz", "x2-y2",
+    "f-3", "f-2", "f-1", "f0", "f1", "f2", "f3",
+)
 
 
 def _input_structure(code, filename):
@@ -30,11 +40,12 @@ def _input_structure(code, filename):
     return None
 
 
-def _expanded_atoms(p, filename):
+def _expanded_atoms(p, filename, *, structure=None):
     parsed = _split_selectors(p.get("atoms"), kind="atoms")
     if parsed is None:
         return None
-    structure = _input_structure(p.get("code", "vasp"), filename)
+    if structure is None:
+        structure = _input_structure(p.get("code", "vasp"), filename)
     if structure is None:
         raise OperationFailure("CALCULATION_INVALID", "atoms_structure_required")
     from pymatgen.core import get_el_sp
@@ -53,9 +64,10 @@ def _ionic_convergence(parameters):
 
 
 def _vasp_xml_observations(filename):
-    """Read the top-level generator version and final electronic step count."""
+    """Read version, last electronic step count and the optional orbital columns."""
     last_steps = 0
     version = None
+    projection_fields = ()
     unresolved = False
     opener = gzip.open if str(filename).endswith(".gz") else open
     with opener(filename, "rb") as stream:
@@ -69,10 +81,15 @@ def _vasp_xml_observations(filename):
             if depth == 2:
                 if node.tag == "calculation":
                     last_steps = len(node.findall("scstep"))
+                    arrays = node.findall("projected_kpoints_opt/array")
+                    projection_fields = (
+                        tuple((field.text or "").strip() for field in arrays[0].findall("field"))
+                        if len(arrays) == 1 else ()
+                    )
                 elif root.tag == "modeling" and node.tag == "generator":
                     for entry in node.findall("i[@name='version']"):
                         token = (entry.text or "").strip(" \t\r\n")
-                        if len(entry) or len(token) > 64 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", token):
+                        if len(entry) or len(token) > 64 or _VASP_VERSION_TOKEN.fullmatch(token) is None:
                             unresolved = True
                         elif version is None:
                             version = token
@@ -80,26 +97,140 @@ def _vasp_xml_observations(filename):
                             unresolved = True
                 node.clear()
             depth -= 1
-    return last_steps, None if unresolved else version
+    return last_steps, None if unresolved else version, projection_fields
 
 
-def _vasp_record(filename, *, band=False, parse_projected=False):
+def _vasp_record(filename, *, band=False, parse_projected=False, parse_dos=False):
     from pymatgen.io.vasp.outputs import BSVasprun, Vasprun
     if band:
         parsed = BSVasprun(filename, parse_projected_eigen=parse_projected, parse_potcar_file=False)
     else:
-        parsed = Vasprun(filename, parse_dos=False, parse_eigen=False, parse_potcar_file=False)
-    last_steps, version = _vasp_xml_observations(filename)
-    limit = parsed.parameters.get("NELM")
+        parsed = Vasprun(filename, parse_dos=parse_dos, parse_eigen=False, parse_potcar_file=False)
+    last_steps, version, projection_fields = _vasp_xml_observations(filename)
+    parameters = parsed.parameters
+    cutoff = parameters.get("ENMAX")
+    if parameters.get("ENCUT") is None and type(cutoff) in (int, float) and 0 < cutoff < math.inf:
+        # VASP reports the effective cutoff as ENMAX in the executed XML parameters.
+        parameters = {**parameters, "ENCUT": cutoff}
+    limit = parameters.get("NELM")
     state = "unknown" if not last_steps or limit is None else "converged" if last_steps < int(limit) else "not_converged"
     if state == "not_converged":
         raise OperationFailure("CALCULATION_INVALID", "electronic_not_converged")
-    record = {"structure": parsed.final_structure, "parameters": parsed.parameters,
+    record = {"structure": parsed.final_structure, "parameters": parameters,
               "potcar_symbols": parsed.potcar_symbols, "efermi": parsed.efermi,
-              "vasp_version": version,
+              "vasp_version": version, "opt_projection_fields": projection_fields,
               "convergence": {"electronic": state, "last_electronic_steps": last_steps or None,
-                              "ionic": _ionic_convergence(parsed.parameters)}}
+                              "ionic": _ionic_convergence(parameters)}}
     return parsed, record
+
+
+def _validate_hybrid_band_path(parsed, filename):
+    """Require evidence for a hybrid path appended to the primary mesh."""
+    import numpy as np
+    from pymatgen.io.vasp.inputs import Kpoints
+
+    weights = np.asarray(parsed.actual_kpoints_weights, dtype=float)
+    if weights.ndim != 1:
+        raise OperationFailure("CALCULATION_INVALID", "hybrid_band_path_missing")
+    mesh_count = np.count_nonzero(weights > 0)
+    if (
+        not 0 < mesh_count < len(weights) - 1 or not np.all(np.isfinite(weights))
+        or not np.all(weights[:mesh_count] > 0) or not np.all(weights[mesh_count:] == 0)
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "hybrid_band_path_missing")
+
+    try:
+        companion = Kpoints.from_file(Path(filename).parent / "KPOINTS")
+    except (OSError, ValueError, IndexError):
+        raise OperationFailure("CALCULATION_INVALID", "hybrid_band_kpoints_mismatch") from None
+    coordinates = np.asarray(parsed.actual_kpoints, dtype=float)
+    kpoints = np.asarray(companion.kpts, dtype=float)
+    companion_weights = np.asarray(companion.kpts_weights, dtype=float)
+    if (
+        companion.style != Kpoints.supported_modes.Reciprocal or companion.num_kpts != len(weights)
+        or coordinates.shape != (len(weights), 3) or kpoints.shape != coordinates.shape
+        or not np.allclose(kpoints, coordinates, atol=1e-7, rtol=0)
+        or companion_weights.shape != weights.shape or not np.all(np.isfinite(companion_weights))
+        or not np.all(companion_weights[:mesh_count] > 0) or not np.all(companion_weights[mesh_count:] == 0)
+        or not np.allclose(companion_weights / companion_weights.sum(), weights, atol=1e-7, rtol=0)
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "hybrid_band_kpoints_mismatch")
+
+
+def _validate_kpoints_opt(parsed, filename):
+    """Bind the separate XML eigenvalues to the original reciprocal line path."""
+    import numpy as np
+    from pymatgen.io.vasp.inputs import Kpoints
+
+    try:
+        companion = Kpoints.from_file(Path(filename).parent / "KPOINTS_OPT")
+    except FileNotFoundError:
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_missing") from None
+    except (OSError, ValueError, IndexError):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_mismatch") from None
+
+    opt = parsed.kpoints_opt_props
+    coordinates = np.asarray(opt.actual_kpoints, dtype=float)
+    if (
+        coordinates.ndim != 2 or coordinates.shape[1] != 3 or len(coordinates) < 2
+        or not np.all(np.isfinite(coordinates)) or not opt.eigenvalues
+        or set(opt.eigenvalues) != set(parsed.eigenvalues or {})
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_data_invalid")
+    if len({rows.shape for rows in opt.eigenvalues.values()}) != 1:
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_data_invalid")
+    for rows in opt.eigenvalues.values():
+        if (
+            rows.ndim != 3 or rows.shape[0] != len(coordinates) or rows.shape[1] == 0
+            or rows.shape[2] not in {1, 2} or not np.all(np.isfinite(rows[..., 0]))
+        ):
+            raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_data_invalid")
+
+    endpoints = np.asarray(companion.kpts, dtype=float)
+    labels = companion.labels or []
+    if (
+        companion.style != Kpoints.supported_modes.Line_mode or companion.coord_type != "Reciprocal"
+        or endpoints.ndim != 2 or endpoints.shape[1] != 3 or len(endpoints) < 2 or len(endpoints) % 2
+        or not np.all(np.isfinite(endpoints)) or companion.num_kpts < 2
+        or len(endpoints) // 2 * companion.num_kpts != len(coordinates)
+        or len(labels) != len(endpoints) or not all(labels)
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_mismatch")
+    labelled_points = {}
+    for label, endpoint in zip(labels, endpoints, strict=True):
+        if not np.allclose(labelled_points.setdefault(label, endpoint), endpoint, atol=1e-7, rtol=0):
+            raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_mismatch")
+    expected = np.linspace(endpoints[::2], endpoints[1::2], companion.num_kpts, axis=1).reshape(-1, 3)
+    if not np.allclose(expected, coordinates, atol=1e-7, rtol=0):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_mismatch")
+
+
+def _validate_kpoints_opt_projections(parsed, record):
+    import numpy as np
+
+    # VASP 6.5.0 fixed XML projections for KPOINTS_OPT. Older files can
+    # contain plausible-looking weights from the wrong dataset.
+    version = record["vasp_version"]
+    if (
+        version is None or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None
+        or tuple(map(int, version.split("."))) < (6, 5, 0)
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_projection_unsupported")
+
+    fields = record["opt_projection_fields"]
+    opt = parsed.kpoints_opt_props
+    projections = opt.projected_eigenvalues
+    # The backend resolves orbital selectors by column position.
+    if (
+        len(fields) not in {9, 16} or fields != _VASP_PROJECTION_ORBITALS[:len(fields)]
+        or not projections or set(projections) != set(opt.eigenvalues)
+        or parsed.final_structure is None or not len(parsed.final_structure)
+    ):
+        raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_projection_invalid")
+    for spin, weights in projections.items():
+        shape = (*opt.eigenvalues[spin].shape[:2], len(parsed.final_structure), len(fields))
+        if weights.shape != shape or not np.all(np.isfinite(weights)) or np.any(weights < 0):
+            raise OperationFailure("CALCULATION_INVALID", "band_kpoints_opt_projection_invalid")
 
 
 def _compatible_records(records, *, roles):
@@ -110,12 +241,16 @@ def _compatible_records(records, *, roles):
         "LDAUL", "LDAUU", "LDAUJ", "NELECT", "ISPIN", "LSORBIT",
         "LNONCOLLINEAR", "SAXIS",
     )
+    parameters = [
+        record["parameters"] if isinstance(record.get("parameters"), Mapping) else {}
+        for record in records
+    ]
     unknown = set()
 
     def equal(left, right):
         if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
             return math.isclose(float(left), float(right), rel_tol=0.0, abs_tol=1e-8)
-        if isinstance(left, dict) and isinstance(right, dict):
+        if isinstance(left, Mapping) and isinstance(right, Mapping):
             return set(left) == set(right) and all(equal(left[key], right[key]) for key in left)
         if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
             return len(left) == len(right) and all(equal(a, b) for a, b in zip(left, right, strict=True))
@@ -146,10 +281,7 @@ def _compatible_records(records, *, roles):
             elif left_spins != right_spins:
                 raise OperationFailure("CALCULATION_INVALID", "electronic_spin_incompatible")
 
-            left_parameters = left_record.get("parameters")
-            right_parameters = right_record.get("parameters")
-            left_parameters = left_parameters if isinstance(left_parameters, dict) else {}
-            right_parameters = right_parameters if isinstance(right_parameters, dict) else {}
+            left_parameters, right_parameters = parameters[left_index], parameters[right_index]
             for key in settings:
                 a, b = left_parameters.get(key), right_parameters.get(key)
                 if a is None or b is None:
@@ -176,22 +308,26 @@ def _compatible_records(records, *, roles):
         "convergence": convergence,
         "tolerances": {"hamiltonian_absolute": 1e-8, "relative": 0, "lattice_angstrom": 1e-4, "fractional_coordinates": 1e-4},
         "hamiltonian_checked": [
-            key for key in settings if all(record.get("parameters", {}).get(key) is not None for record in records)
+            key for key in settings if all(record.get(key) is not None for record in parameters)
         ],
     }
 
 
-def _load_dos_readback(p, filename, *, combined=False):
+def _load_dos_readback(p, filename, *, combined=False, vasprun=None, structure=None):
     code = p.get("code", "vasp")
     elements = _split_selectors(p.get("elements"), kind="elements")
     orbitals = _split_selectors(p.get("lm_orbitals"), kind="lm_orbitals")
-    atoms = _expanded_atoms(p, filename)
+    common_structure = vasprun.final_structure if vasprun is not None else structure
+    atoms = _expanded_atoms(p, filename, structure=common_structure)
     common = {"elements": elements, "lm_orbitals": orbitals, "atoms": atoms,
               "gaussian": p.get("gaussian"), "total_only": p.get("total_only", False)}
     if code == "vasp":
         from pymatgen.io.vasp.outputs import Vasprun
         from sumo.electronic_structure.dos import load_dos
-        vr = Vasprun(filename, parse_potcar_file=False)
+        vr = vasprun if vasprun is not None else Vasprun(filename, parse_potcar_file=False)
+        if atoms is None and p.get("atoms") is not None:
+            atoms = _expanded_atoms(p, filename, structure=vr.final_structure)
+            common["atoms"] = atoms
         return (*load_dos(vr, **common, scissor=p.get("scissor") if combined else None), atoms)
     if code == "castep":
         from sumo.io.castep import read_dos
@@ -218,10 +354,26 @@ def _prepare_electronic(operation, p, inputs):
     code = p.get("code", "vasp")
     filenames = _paths(inputs, "filenames") if operation != "dosplot" else []
     records, roles, bands, series = [], [], [], []
+    band_edge_reference = None
     for index, filename in enumerate(filenames or []):
         if code == "vasp":
             parsed, record = _vasp_record(filename, band=True, parse_projected=bool(p.get("projection_selection")))
+            independent_path = getattr(parsed, "kpoints_opt_props", None) is not None
+            if independent_path:
+                _validate_kpoints_opt(parsed, filename)
+                if p.get("projection_selection"):
+                    _validate_kpoints_opt_projections(parsed, record)
+            elif parsed.parameters.get("LHFCALC") is True:
+                _validate_hybrid_band_path(parsed, filename)
             bs = parsed.get_band_structure(line_mode=True, efermi="smart")
+            if (
+                operation == "bandstats" and len(filenames) == 1 and independent_path
+                and record["vasp_version"] is not None and record["convergence"]["electronic"] == "converged"
+                and bs.is_metal()
+            ):
+                band_edge_reference = _independent_path_reference(parsed)
+                if band_edge_reference is not None:
+                    bs = parsed.get_band_structure(line_mode=True, efermi=band_edge_reference["value_eV"])
         elif code == "castep":
             from sumo.io.castep import band_structure
             bs = band_structure(filename, cell_file=str(Path(filename).with_suffix(".cell")))
@@ -249,15 +401,22 @@ def _prepare_electronic(operation, p, inputs):
     dos_file = kwargs_input_path(inputs, "filename" if operation == "dosplot" else "dos_file")
     dos = pdos = atoms = None
     if dos_file is not None and operation != "bandstats":
+        dos_parsed = None
         if code == "vasp":
-            _, record = _vasp_record(dos_file)
+            dos_parsed, record = _vasp_record(dos_file, parse_dos=not records)
         else:
             record = {"structure": _input_structure(code, dos_file)}
         # Reject known structural/Hamiltonian mismatch before expensive DOS
         # extraction, even when the mismatching file has incomplete DOS data.
         if records:
             _compatible_records([*records, record], roles=[*roles, "dos"])
-        dos, pdos, atoms = _load_dos_readback(p, dos_file, combined=operation == "bandplot")
+        dos, pdos, atoms = _load_dos_readback(
+            p,
+            dos_file,
+            combined=operation == "bandplot",
+            vasprun=dos_parsed if not records else None,
+            structure=record.get("structure"),
+        )
         record["spins"] = sorted(str(spin) for spin in dos.densities)
         records.append(record)
         roles.append("dos")
@@ -308,11 +467,23 @@ def _prepare_electronic(operation, p, inputs):
     for row in series:
         _finite_tree(row["points"])
     warnings = []
+    if band_edge_reference is not None:
+        warnings.append("Band statistics use the KPOINTS_OPT Fermi level after verifying the same occupied-band count in both datasets.")
     if compatibility["unknown"]:
         warnings.append("Electronic compatibility has unknown evidence: " + ", ".join(compatibility["unknown"]) + ".")
+    if code == "vasp" and p.get("projection_selection") and any(
+        record["spins"] == [str(Spin.up)]
+        and (record["parameters"].get("LSORBIT") is True or record["parameters"].get("LNONCOLLINEAR") is True)
+        for record in records[:len(bands)]
+    ):
+        warnings.append(
+            "VASP spinor band projections show spin-summed orbital weights. "
+            "The exported 'up' label identifies the single spinor channel."
+        )
     if code == "questaal" and dos is not None:
         warnings.append("Questaal DOS uses the upstream energy grid; VASP-style reference adjustment is not implemented by Sumo. The reader converts energy Ry to eV while retaining native density values; the density Jacobian and normalization are not independently established.")
     return {"energy_reference": reference, "compatibility": compatibility, "warnings": warnings, "series": series, "band_structure": bs if bands else None,
+            "band_edge_reference": band_edge_reference,
             "resolved_atoms": atoms, "dos": dos, "pdos": pdos, "render_series": _projected_render_series(plotter.bs, data, p, series) if bands and p.get("projection_selection") else None}
 
 

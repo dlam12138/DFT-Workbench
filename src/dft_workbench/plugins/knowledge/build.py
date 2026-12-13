@@ -626,7 +626,7 @@ class Builder:
         tombstones_override: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
-        manifests = self._manifest_index()
+        manifests, manifest_payloads = self._manifest_index_with_payloads()
         with self.data.writer_lock():
             previous = self.data.read_active()
             previous_generation = str(previous.get("generation_id", "")) if previous else ""
@@ -639,6 +639,7 @@ class Builder:
             reused: list[str] = []
             try:
                 create_schema(connection)
+                connection.execute("PRAGMA temp_store = MEMORY")
                 set_meta(
                     connection,
                     {
@@ -655,12 +656,18 @@ class Builder:
                     },
                 )
                 if incremental and previous_generation:
-                    reused = self._copy_unchanged(connection, previous_generation, manifests)
+                    reused = self._copy_unchanged(
+                        connection,
+                        previous_generation,
+                        manifests,
+                        manifest_payloads=manifest_payloads,
+                    )
                 self._load_normalized(
                     connection,
                     manifests,
                     skip=set(reused),
                     tombstones_override=tombstones_override,
+                    manifest_payloads=manifest_payloads,
                 )
                 self._mark_current(connection)
                 connection.commit()
@@ -756,8 +763,9 @@ class Builder:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
         return f"gen_{stamp}_{uuid.uuid4().hex[:6]}"
 
-    def _manifest_index(self) -> dict[str, Path]:
+    def _manifest_index_with_payloads(self) -> tuple[dict[str, Path], dict[str, dict[str, Any]]]:
         index: dict[str, Path] = {}
+        payloads: dict[str, dict[str, Any]] = {}
         for path in sorted(self.data.normalized_dir.glob("*/*/manifest.json")):
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
@@ -766,10 +774,21 @@ class Builder:
             revision_id = payload.get("revision_id")
             if isinstance(revision_id, str) and revision_id:
                 index[revision_id] = path
+                if isinstance(payload, dict):
+                    payloads[revision_id] = payload
+        return index, payloads
+
+    def _manifest_index(self) -> dict[str, Path]:
+        index, _ = self._manifest_index_with_payloads()
         return index
 
     def _copy_unchanged(
-        self, connection: sqlite3.Connection, previous_generation: str, manifests: dict[str, Path]
+        self,
+        connection: sqlite3.Connection,
+        previous_generation: str,
+        manifests: dict[str, Path],
+        *,
+        manifest_payloads: dict[str, dict[str, Any]] | None = None,
     ) -> list[str]:
         previous_path = self.data.generation_path(previous_generation) / "knowledge.sqlite"
         if not previous_path.is_file():
@@ -820,10 +839,12 @@ class Builder:
             manifest_path = manifests.get(revision_id)
             if manifest_path is None:
                 continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
+            manifest = manifest_payloads.get(revision_id) if manifest_payloads is not None else None
+            if manifest is None:
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
             if manifest.get("chunker", {}).get("version") != CHUNKER_VERSION:
                 continue
             if manifest.get("tokenizer", {}).get("version") != STRATEGY_VERSION:
@@ -878,17 +899,23 @@ class Builder:
         *,
         skip: set[str],
         tombstones_override: dict[str, str] | None = None,
+        manifest_payloads: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         catalog_documents = dict(self.catalog.documents)
         tombstones = self.data.read_tombstones() if tombstones_override is None else dict(tombstones_override)
+        segments = self.vocabulary.cjk_segments
         loaded = 0
         for revision_id, manifest_path in sorted(manifests.items()):
             if revision_id in skip:
                 continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
+            cached_manifest = manifest_payloads.get(revision_id) if manifest_payloads is not None else None
+            if cached_manifest is not None:
+                manifest = dict(cached_manifest)
+            else:
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
             if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
                 continue
             document_id = str(manifest.get("document_id", ""))
@@ -982,8 +1009,10 @@ class Builder:
             parameters = [str(value) for value in manifest.get("parameters", [])]
             for record in chunk_records:
                 search_text = " ".join(
-                    tokenize(record["heading"] + "\n" + record["text"], self.vocabulary.cjk_segments)
+                    tokenize(record["heading"] + "\n" + record["text"], segments)
                 )
+                extraction = record.get("extraction", {})
+                extraction_json = "{}" if extraction == {} else json.dumps(extraction, ensure_ascii=False)
                 cursor = connection.execute(
                     "INSERT INTO chunks(chunk_id, revision_id, document_id, collection_id, ordinal, heading, "
                     "section_path, body, search_text, char_start, char_end, page, char_count, body_sha256, extraction) "
@@ -1003,15 +1032,16 @@ class Builder:
                         record.get("page"),
                         int(record.get("char_count", len(record["text"]))),
                         record.get("sha256", ""),
-                        json.dumps(record.get("extraction", {}), ensure_ascii=False),
+                        extraction_json,
                     ),
                 )
                 rowid = cursor.lastrowid
                 connection.execute("INSERT INTO chunks_fts(rowid, search_text) VALUES(?, ?)", (rowid, search_text))
-                for name in parameters:
-                    connection.execute(
+                if parameters:
+                    chunk_id = record["chunk_id"]
+                    connection.executemany(
                         "INSERT OR IGNORE INTO chunk_parameters(chunk_id, name) VALUES(?, ?)",
-                        (record["chunk_id"], name),
+                        [(chunk_id, name) for name in parameters],
                     )
                 loaded += 1
         if loaded == 0 and not skip:

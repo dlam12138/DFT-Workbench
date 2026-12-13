@@ -248,38 +248,118 @@ class PluginManager:
                     f"Required plugin dependency failed to load: {', '.join(broken)}.",
                 )
                 continue
-            try:
-                module = importlib.import_module(f"dft_workbench.plugins.{name}.plugin")
-                register = getattr(module, "register", None)
-                if not callable(register):
-                    raise WorkbenchError(ErrorCode.PLUGIN_INIT_FAILED, "Plugin has no callable register entrypoint.")
-                context = PluginContext(
-                    plugin_name=name,
-                    config=self.config,
-                    workspaces=self.runtime.workspaces,
-                    runtime=self.runtime,
-                )
-                with self.registry.owner_scope(name):
-                    register(self.registry, context)
-                self._load_tools(descriptor)
-                commands = [command.name for command in self.registry.commands() if command.owner == name]
-                plugin_status = self.statuses[name]
-                plugin_status.status = "loaded"
-                plugin_status.commands = commands
+            if self._activate_plugin(descriptor):
                 loaded.append(name)
-            except WorkbenchError as exc:
-                self.registry.remove_owner(name)
-                self._fail(name, exc.code, exc.message)
-            except Exception:
-                self.registry.remove_owner(name)
-                self._fail(
-                    name,
-                    ErrorCode.PLUGIN_INIT_FAILED,
-                    "Plugin initialization failed.",
-                    exception_category="unexpected",
-                )
         self._propagate_dependency_failures(requested)
         return loaded
+
+    def _activate_plugin(self, descriptor: PluginDescriptor) -> bool:
+        name = descriptor.name
+        try:
+            module = importlib.import_module(f"dft_workbench.plugins.{name}.plugin")
+            register = getattr(module, "register", None)
+            if not callable(register):
+                raise WorkbenchError(ErrorCode.PLUGIN_INIT_FAILED, "Plugin has no callable register entrypoint.")
+            context = PluginContext(
+                plugin_name=name,
+                config=self.config,
+                workspaces=self.runtime.workspaces,
+                runtime=self.runtime,
+            )
+            with self.registry.owner_scope(name):
+                register(self.registry, context)
+            self._load_tools(descriptor)
+            commands = [command.name for command in self.registry.commands() if command.owner == name]
+            plugin_status = self.statuses[name]
+            plugin_status.status = "loaded"
+            plugin_status.commands = commands
+            return True
+        except WorkbenchError as exc:
+            self.registry.remove_owner(name)
+            self._fail(name, exc.code, exc.message)
+        except Exception:
+            self.registry.remove_owner(name)
+            self._fail(
+                name,
+                ErrorCode.PLUGIN_INIT_FAILED,
+                "Plugin initialization failed.",
+                exception_category="unexpected",
+            )
+        return False
+
+    def load_plugin(
+        self,
+        name: str,
+        *,
+        allowed: frozenset[str] | None = None,
+        _visiting: set[str] | None = None,
+    ) -> bool:
+        """Validate and load one allowed built-in plugin and its enabled dependencies."""
+        existing = self.statuses.get(name)
+        if existing is not None:
+            if existing.status == "loaded":
+                return True
+            if existing.status == "failed":
+                return False
+        if not isinstance(name, str) or name == "core" or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) is None:
+            return False
+        if allowed is not None and name not in allowed:
+            return False
+        visiting = _visiting if _visiting is not None else set()
+        if name in visiting:
+            self._fail(name, ErrorCode.PLUGIN_DEPENDENCY_MISSING, "Plugin dependency cycle detected.")
+            return False
+        if not self.plugin_root.is_dir():
+            self._fail(
+                name,
+                ErrorCode.PLUGIN_NOT_FOUND,
+                "Enabled plugin was not found in the built-in plugin directory.",
+            )
+            return False
+        plugin_dir = self.plugin_root / name
+        manifest_path = plugin_dir / "plugin.toml"
+        if not plugin_dir.is_dir() or plugin_dir.is_symlink() or not manifest_path.is_file():
+            self._fail(
+                name,
+                ErrorCode.PLUGIN_NOT_FOUND,
+                "Enabled plugin was not found in the built-in plugin directory.",
+            )
+            return False
+        try:
+            descriptor = self._read_manifest(name, manifest_path)
+        except WorkbenchError as exc:
+            self._fail(name, exc.code, exc.message)
+            return False
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            self._fail(name, ErrorCode.PLUGIN_MANIFEST_INVALID, "Plugin manifest is unreadable.")
+            return False
+        self.descriptors[name] = descriptor
+        self.statuses[name] = PluginStatus(
+            name=descriptor.name,
+            version=descriptor.version,
+            kind=descriptor.kind,
+            description=descriptor.description,
+        )
+        visiting.add(name)
+        try:
+            for dep in descriptor.depends:
+                if dep not in self.config.enabled_plugins or (allowed is not None and dep not in allowed):
+                    self._fail(
+                        name,
+                        ErrorCode.PLUGIN_DEPENDENCY_MISSING,
+                        f"Required plugin dependency is not enabled: {dep}.",
+                    )
+                    return False
+                if not self.load_plugin(dep, allowed=allowed, _visiting=visiting):
+                    self._fail(
+                        name,
+                        ErrorCode.PLUGIN_DEPENDENCY_MISSING,
+                        f"Required plugin dependency failed to load: {dep}.",
+                    )
+                    return False
+        finally:
+            visiting.discard(name)
+        return self._activate_plugin(descriptor)
 
     def _load_tools(self, descriptor: PluginDescriptor) -> None:
         tools_path = descriptor.plugin_dir / "tools.toml"

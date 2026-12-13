@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +16,14 @@ _WITHOUT_ENTROPY_RE = re.compile(
     r"energy\s+without entropy\s*=\s*(" + _FLOAT + r").*?energy\(sigma->0\)\s*=\s*(" + _FLOAT + r")",
     re.IGNORECASE | re.DOTALL,
 )
+_WITHOUT_ENTROPY_ONLY_RE = re.compile(r"energy\s+without entropy\s*=\s*(" + _FLOAT + r")", re.IGNORECASE)
+_SIGMA_ZERO_ONLY_RE = re.compile(r"energy\(sigma->0\)\s*=\s*(" + _FLOAT + r")", re.IGNORECASE)
 _ENERGY_RECORD_PATTERNS = {
     "free_energy_TOTEN_eV": re.compile(r"free\s+energy\s+TOTEN\s*=\s*(\S*)", re.IGNORECASE),
     "energy_without_entropy_eV": re.compile(r"energy\s+without entropy\s*=\s*(\S*)", re.IGNORECASE),
     "energy_sigma_to_zero_eV": re.compile(r"energy\s*\(sigma->0\)\s*=\s*(\S*)", re.IGNORECASE),
 }
+_ENERGY_PATTERN_ITEMS = tuple(_ENERGY_RECORD_PATTERNS.items())
 _ITERATION_SECTION_RE = re.compile(
     r"^[ \t-]*Iteration[ \t]+\d+[ \t]*\([ \t]*\d+[ \t]*\)[ \t-]*$", re.IGNORECASE
 )
@@ -32,7 +36,9 @@ _FREE_ENERGY_SECTION_RE = re.compile(
 _STRESS_RE = re.compile(r"in\s+kB\s+((?:" + _FLOAT + r"\s+){5}" + _FLOAT + r")")
 _VERSION_HEADER_RE = re.compile(r"^[ \t]*vasp\.", re.IGNORECASE)
 _VERSION_MARKER_TEXT_RE = re.compile(r"vasp\.", re.IGNORECASE)
-_VERSION_TOKEN_RE = re.compile(r"[0-9]+(?:\.[0-9]+)+", re.ASCII)
+_VERSION_TOKEN_RE = re.compile(
+    r"(?:[0-9]+(?:\.[0-9]+)+|5\.4\.4\.18Apr17(?:-[0-9]+-g[0-9a-f]{7,40})?)", re.ASCII
+)
 _VERSION_TOKEN_DELIMITERS = frozenset(" \t\r\n\v\f,;()[]{}<>")
 _MAX_VERSION_TOKEN_CHARS = 64
 _POTCAR_MARKER_RE = re.compile(r"^[ \t]*POTCAR[ \t]*:(.*)$", re.IGNORECASE)
@@ -46,10 +52,22 @@ _MAX_OUTCAR_POTCAR_BLOCKS = 32
 _MAX_OUTCAR_POTCAR_PREFIXES = 64
 _NIONS_RE = re.compile(r"NIONS\s*=\s*(\d+)")
 _ELAPSED_RE = re.compile(r"Elapsed time \(sec\):\s*(" + _FLOAT + r")")
-_NUMBER_ELECTRON_RE = re.compile(
-    r"number of electron\s+(" + _FLOAT + r")\s+magnetization\s+(" + _FLOAT + r")(?=\s|$)", re.IGNORECASE
+_MAGNETIZATION_RE = re.compile(
+    r"^[ \t]*(?:total magnetization[ \t]*=|"
+    r"number of electron[ \t]+(?P<electrons>\S+)[ \t]+magnetization(?=[ \t]|$))"
+    r"(?P<components>.*)$",
+    re.IGNORECASE | re.ASCII,
 )
-_TOTAL_MAG_RE = re.compile(r"total magnetization\s*=\s*(" + _FLOAT + r")", re.IGNORECASE)
+_SPINOR_MODE_RE = re.compile(
+    r"^[ \t]*(?:LSORBIT|LNONCOLLINEAR)[ \t]*=[ \t]*(?:T|TRUE|\.TRUE\.)(?=[ \t;]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+_MAGNETIC_NUMBER_RE = re.compile(_FLOAT, re.ASCII)
+_EATOM_CORRECTION_RE = re.compile(
+    rf"[ \t]*kinetic energy error for atom[ \t]*=[ \t]*{_FLOAT}"
+    r"[ \t]+\(will be added to EATOM!!\)[ \t]*",
+    re.IGNORECASE | re.ASCII,
+)
 _WARNING_PATTERNS = (
     (re.compile(r"\b(?:BRMIX|EDDDAV|ZHEGV)\b|sub-space-matrix", re.IGNORECASE),
      "OUTCAR reports an electronic minimization diagnostic (BRMIX, EDDDAV, ZHEGV or sub-space-matrix)."),
@@ -57,13 +75,23 @@ _WARNING_PATTERNS = (
     (re.compile(r"\bWARNING\b", re.IGNORECASE), "OUTCAR reports a warning."),
     (re.compile(r"\bERROR\b", re.IGNORECASE), "OUTCAR reports an error."),
 )
+_WARNING_GATE_RE = re.compile(r"brmix|edddav|zhegv|sub-space-matrix|zbrent|warning|error")
 _EDIFF_RE = re.compile(r"^[ \t-]*(?:aborting\s+loop\s+because\s+)?EDIFF\s+is\s+reached\b", re.IGNORECASE)
 _NELM_RE = re.compile(r"^[ \t-]*aborting\s+loop\s+because\s+NELM\s+was\s+reached\b", re.IGNORECASE)
 _FORCE_STRESS_INVALID = "stress and forces are not correct"
+_IONIC_REPORT_RE = re.compile(
+    r"^[ \t]*(?:NSW[ \t]*=[ \t]*([+-]?[0-9]{1,10})[ \t]+number of steps for IOM\b"
+    r"|IBRION[ \t]*=[ \t]*([+-]?[0-9]{1,10})[ \t]+ionic relax:)",
+    re.IGNORECASE | re.ASCII,
+)
+_ZVAL_LINE_RE = re.compile(r"^[ \t]*ZVAL[ \t]*=[ \t]*(.*)$", re.IGNORECASE)
+_IONS_PER_TYPE_RE = re.compile(r"^[ \t]*ions[ \t]+per[ \t]+type[ \t]*=[ \t]*(.*)$", re.IGNORECASE)
+_NEUTRAL_INT_RE = re.compile(r"[0-9]+", re.ASCII)
+_NEUTRAL_FLOAT_RE = re.compile(_FLOAT, re.ASCII)
 
 
 def is_safe_version_token(value: Any) -> bool:
-    """Check a complete, bounded numeric version token without prefix matching."""
+    """Check a complete, bounded numeric or recognized legacy version token."""
     return (
         type(value) is str
         and 0 < len(value) <= _MAX_VERSION_TOKEN_CHARS
@@ -106,6 +134,23 @@ def _version_markers(raw: bytes) -> tuple[list[str], int, int]:
 
 
 @dataclass
+class OutcarIonicSettings:
+    """Read the execution report, which can differ from the echoed INCAR."""
+
+    parameters: dict[str, int] = field(default_factory=dict)
+    conflicts: set[str] = field(default_factory=set)
+
+    def observe(self, line: str) -> None:
+        report = _IONIC_REPORT_RE.match(line)
+        if report is None:
+            return
+        name, value = ("NSW", int(report[1])) if report[1] is not None else ("IBRION", int(report[2]))
+        if name in self.parameters and self.parameters[name] != value:
+            self.conflicts.add(name)
+        self.parameters[name] = value
+
+
+@dataclass
 class OutcarConvergence:
     """Terminal observations in one physical OUTCAR run segment."""
 
@@ -132,346 +177,499 @@ class OutcarConvergence:
             self.ionic_accuracy = True
         elif normalized.startswith("general timing and accounting"):
             self.timing = True
-        elapsed = _ELAPSED_RE.search(line)
-        if elapsed is not None:
-            self.elapsed_sec = float(elapsed.group(1))
+        if "elapsed time" in normalized:
+            elapsed = _ELAPSED_RE.search(line)
+            if elapsed is not None:
+                self.elapsed_sec = float(elapsed.group(1))
 
     @property
     def unfinished_iteration(self) -> bool:
         return self.iteration_seen and self.electronic is None and not self.timing
 
 
-def _last_float(pattern: re.Pattern[str], text: str, group: int = 1) -> float | None:
-    matches = list(pattern.finditer(text))
-    if not matches:
+def _magnetic_number(token: str) -> float | None:
+    if len(token) > 64 or _MAGNETIC_NUMBER_RE.fullmatch(token) is None:
         return None
-    try:
-        return float(matches[-1].group(group))
-    except (TypeError, ValueError):
-        return None
+    value = float(token)
+    return value if math.isfinite(value) else None
 
 
-def _iter_lines_with_offsets(text: str) -> Iterator[tuple[int, str]]:
-    offset = 0
-    while offset < len(text):
-        newline = text.find("\n", offset)
-        end = len(text) if newline < 0 else newline + 1
-        yield offset, text[offset:end]
-        offset = end
+@dataclass
+class OutcarMagnetization:
+    """Track the cell moment reported in the latest run and iteration."""
 
+    number_of_electron: float | None = None
+    _explicit: list[float] = field(default_factory=list)
+    _electron_moment: list[float] = field(default_factory=list)
+    _spinor: bool = False
 
-def _energy_sections(text: str) -> list[int]:
-    """Index explicit sections and later energy-label groups in print order."""
-    section_offsets: list[int] = []
-    energy_patterns = tuple(_ENERGY_RECORD_PATTERNS.values())
-    previous_rank: int | None = None
-    for line_offset, line in _iter_lines_with_offsets(text):
-        if _FREE_ENERGY_SECTION_RE.match(line) or _ITERATION_SECTION_RE.match(line):
-            section_offsets.append(line_offset)
-            previous_rank = None
-        events = sorted(
-            (line_offset + match.start(), rank)
-            for rank, pattern in enumerate(energy_patterns)
-            for match in pattern.finditer(line)
-        )
-        for event_offset, rank in events:
-            if not section_offsets or (previous_rank is not None and rank <= previous_rank):
-                section_offsets.append(event_offset)
-            previous_rank = rank
-    return section_offsets
-
-
-def _energy_summary_sections(text: str) -> tuple[list[tuple[int, int | None]], int, bool]:
-    """Map explicit ionic energy summaries to physical-step ordinals."""
-    boundaries: list[tuple[int, int | None]] = []
-    reported_steps: list[int | None] = []
-    current_iteration: int | None = None
-    iteration_marker_seen = False
-    for line_offset, line in _iter_lines_with_offsets(text):
-        iteration = _ITERATION_STEP_RE.match(line)
-        if iteration:
-            iteration_marker_seen = True
-            try:
-                current_iteration = int(iteration.group(1))
-            except ValueError:
-                current_iteration = None
-            boundaries.append((line_offset, None))
-        if _FREE_ENERGY_SECTION_RE.match(line):
-            step_index = len(reported_steps) + 1
-            reported_steps.append(current_iteration)
-            boundaries.append((line_offset, step_index))
-
-    summary_count = len(reported_steps)
-    expected_steps = list(range(1, summary_count + 1))
-    if iteration_marker_seen:
-        sequence_complete = summary_count > 0 and reported_steps == expected_steps
-    else:
-        sequence_complete = summary_count > 0
-    return boundaries, summary_count, sequence_complete
-
-
-def _energy_records(
-    pattern: re.Pattern[str],
-    text: str,
-    selected_offsets: set[int],
-    section_offsets: list[int],
-    summary_boundaries: list[tuple[int, int | None]],
-    summary_count: int,
-    summary_steps_complete: bool,
-) -> list[dict[str, Any]]:
-    """Retain each labeled event and trace the legacy numeric selector without echoing tokens."""
-    records: list[dict[str, Any]] = []
-    section_cursor = 0
-    summary_cursor = 0
-    summary_step: int | None = None
-    for offset, line in _iter_lines_with_offsets(text):
-        for match in pattern.finditer(line):
-            match_offset = offset + match.start(1)
-            while section_cursor < len(section_offsets) and section_offsets[section_cursor] <= match_offset:
-                section_cursor += 1
-            while summary_cursor < len(summary_boundaries) and summary_boundaries[summary_cursor][0] <= match_offset:
-                summary_step = summary_boundaries[summary_cursor][1]
-                summary_cursor += 1
-            token = match.group(1)
-            try:
-                value = float(token)
-            except (TypeError, ValueError, OverflowError):
-                value = None
-            if value is not None and not math.isfinite(value):
-                value = None
-            records.append(
-                {
-                    "record_ordinal": len(records) + 1,
-                    "value_eV": value,
-                    "legacy_selected": match_offset in selected_offsets,
-                    "output_section_index": section_cursor or None,
-                    "ionic_step": summary_step if summary_steps_complete else None,
-                }
-            )
-    count = len(records)
-    summary_records = [record for record in records if type(record.get("ionic_step")) is int]
-    expected_steps = list(range(1, summary_count + 1))
-    sequence_complete = (
-        summary_steps_complete
-        and summary_count > 0
-        and [record["ionic_step"] for record in summary_records] == expected_steps
-        and all(record.get("value_eV") is not None for record in summary_records)
-    )
-    for record in records:
-        record["record_count"] = count
-        record["ionic_step_count"] = summary_count or None
-        record["ionic_step_sequence_complete"] = sequence_complete
-    return records
-
-
-def _outcar_potcar_metadata(text: str) -> dict[str, Any]:
-    """Extract only complete, bounded POTCAR-header metadata blocks from OUTCAR."""
-    blocks: list[dict[str, Any]] = []
-    prefixes: list[str] = []
-    current: dict[str, Any] | None = None
-    overflow = False
-
-    def finish_block() -> None:
-        nonlocal current, overflow
-        if current is not None and any(current[key] is not None for key in ("titel", "vrhfin", "enmax")):
-            if len(blocks) >= _MAX_OUTCAR_POTCAR_BLOCKS:
-                overflow = True
+    def observe(self, line: str) -> None:
+        if _VERSION_HEADER_RE.match(line):
+            self._spinor = False
+            self._clear_iteration()
+        elif _ITERATION_SECTION_RE.match(line):
+            self._clear_iteration()
+        elif _SPINOR_MODE_RE.match(line):
+            self._spinor = True
+        elif match := _MAGNETIZATION_RE.match(line):
+            tokens = match["components"].split(maxsplit=3)
+            self._spinor |= len(tokens) == 3
+            values = [_magnetic_number(token) for token in tokens] if len(tokens) in {1, 3} else []
+            components = [] if None in values else [value for value in values if value is not None]
+            if (electron_token := match["electrons"]) is None:
+                self._explicit = components
             else:
-                blocks.append(current)
-        current = None
+                self.number_of_electron = _magnetic_number(electron_token)
+                self._electron_moment = components if self.number_of_electron is not None else []
 
-    def new_block() -> dict[str, Any]:
-        return {"titel": None, "vrhfin": None, "enmax": None, "valid": True}
+    def _clear_iteration(self) -> None:
+        self.number_of_electron = None
+        self._explicit = []
+        self._electron_moment = []
 
-    for line in text.splitlines():
-        marker = _POTCAR_MARKER_RE.match(line)
-        if marker:
-            finish_block()
-            prefix = " ".join(marker.group(1).split())
-            if (
-                len(prefixes) >= _MAX_OUTCAR_POTCAR_PREFIXES
-                or not prefix
-                or len(prefix) > 256
-                or any(ord(char) < 32 or ord(char) == 127 for char in prefix)
-            ):
-                overflow = True
-            elif not overflow:
-                prefixes.append(prefix)
-            continue
-
-        if _POTCAR_VRHFIN_LINE_RE.match(line):
-            if current is not None and current["vrhfin"] is not None:
-                finish_block()
-            if current is None:
-                if len(blocks) >= _MAX_OUTCAR_POTCAR_BLOCKS:
-                    overflow = True
-                    continue
-                current = new_block()
-            vrhfin = _POTCAR_VRHFIN_RE.match(line)
-            if current["vrhfin"] is not None or vrhfin is None:
-                current["valid"] = False
-            else:
-                current["vrhfin"] = vrhfin.group(1)
-            continue
-
-        if _POTCAR_TITEL_LINE_RE.match(line):
-            titel = _POTCAR_TITEL_RE.match(line)
-            if current is None:
-                current = new_block()
-            if current is not None:
-                if current["titel"] is not None or titel is None:
-                    current["valid"] = False
-                else:
-                    value = " ".join(titel.group(1).split())
-                    current["titel"] = value if value and all(ord(char) >= 32 for char in value) else None
-                    current["valid"] = current["valid"] and current["titel"] is not None
-            continue
-
-        if _POTCAR_ENMAX_LINE_RE.match(line):
-            enmax = _POTCAR_ENMAX_RE.match(line)
-            if current is None:
-                current = new_block()
-            if current is not None:
-                if current["enmax"] is not None or enmax is None:
-                    current["valid"] = False
-                    continue
-                try:
-                    value = float(enmax.group(1))
-                except (ValueError, OverflowError):
-                    value = None
-                current["enmax"] = value if value is not None and math.isfinite(value) and value > 0 else None
-                current["valid"] = current["valid"] and current["enmax"] is not None
-
-    finish_block()
-
-    titles = [block["titel"] for block in blocks]
-    normalized_prefixes = [" ".join(prefix.split()) for prefix in prefixes]
-    prefixes_match = not prefixes or normalized_prefixes in (titles, titles * 2) or titles == normalized_prefixes * 2
-    if overflow or not blocks or not prefixes_match or any(
-        not block["valid"] or block["titel"] is None or block["vrhfin"] is None or block["enmax"] is None
-        for block in blocks
-    ):
-        return {"status": "unknown", "titel": [], "enmax": [], "vrhfin_elements": [], "max_enmax": None}
-    return {
-        "status": "ok",
-        "titel": titles,
-        "enmax": [block["enmax"] for block in blocks],
-        "vrhfin_elements": [block["vrhfin"] for block in blocks],
-        "max_enmax": max(block["enmax"] for block in blocks),
-    }
-
-
-def _force_blocks(text: str) -> list[dict[str, Any]]:
-    lines = text.splitlines()
-    blocks: list[dict[str, Any]] = []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if "POSITION" in line and "TOTAL-FORCE" in line:
-            index += 1
-            while index < len(lines) and not lines[index].lstrip().startswith("---"):
-                index += 1
-            forces: list[list[float]] = []
-            while index < len(lines):
-                current = lines[index].strip()
-                if current.startswith("---"):
-                    if forces:
-                        break
-                    index += 1
-                    continue
-                numbers = re.findall(_FLOAT, current)
-                if len(numbers) >= 6:
-                    try:
-                        forces.append([float(value) for value in numbers[3:6]])
-                    except ValueError:
-                        pass
-                index += 1
-            if forces:
-                norms = [math.sqrt(sum(component * component for component in force)) for force in forces]
-                blocks.append(
-                    {
-                        "block": len(blocks) + 1,
-                        "atom_count": len(forces),
-                        "max_force_eV_per_A": max(norms),
-                        "rms_force_eV_per_A": math.sqrt(sum(value * value for value in norms) / len(norms)),
-                        "forces_eV_per_A": forces,
-                    }
-                )
-        index += 1
-    return blocks
-
-
-def parse_outcar(path: Path) -> dict[str, Any]:
-    try:
-        raw = path.read_bytes()
-    except OSError:
+    def result(self) -> dict[str, Any] | None:
+        count = 3 if self._spinor else 1
+        components = next((values for values in (self._explicit, self._electron_moment) if len(values) == count), [])
+        if self.number_of_electron is None and not components:
+            return None
+        vector = components if len(components) == 3 else None
         return {
-            "status": "unreadable",
-            "warnings": ["OUTCAR could not be read."],
-            "force_blocks": [],
+            "number_of_electron": self.number_of_electron,
+            "total_magnetization_muB": components[0] if len(components) == 1 else None,
+            "total_magnetization_vector_muB": vector,
+            "magnetization_vector_basis": "vasp_spinor" if vector is not None else None,
         }
+
+
+def _parse_neutral_vector(rows: list[str], *, integer: bool = False) -> list[int | float] | None:
+    if len(rows) != 1:
+        return None
+    fields = rows[0].split()
+    if not 1 <= len(fields) <= _MAX_OUTCAR_POTCAR_BLOCKS:
+        return None
+    pattern = _NEUTRAL_INT_RE if integer else _NEUTRAL_FLOAT_RE
+    result: list[int | float] = []
+    for token in fields:
+        if len(token) > 24 or pattern.fullmatch(token) is None:
+            return None
+        value: int | float = int(token) if integer else float(token)
+        if not math.isfinite(value) or value <= 0:
+            return None
+        result.append(value)
+    return result
+
+
+def parse_outcar_with_identity(
+    path: Path, *, static_terms: bool = False
+) -> tuple[dict[str, Any], int | None, str | None]:
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return (
+            {
+                "status": "unreadable",
+                "warnings": ["OUTCAR could not be read."],
+                "force_blocks": [],
+            },
+            None,
+            None,
+        )
+
+    size_bytes = len(raw_bytes)
+    sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
 
     # Bind final observations to the last physical run, while retaining all
     # safe versions as evidence for the comparison policy.
-    raw = raw.removeprefix(b"\xef\xbb\xbf")
+    raw = raw_bytes.removeprefix(b"\xef\xbb\xbf")
     headers = list(_version_headers(raw))
     version_matches, version_marker_count, version_unrecognized_count = _summarize_versions(headers)
+    version_value = version_matches[0] if len(version_matches) == 1 and version_unrecognized_count == 0 else None
     latest = raw[headers[-1][0]:] if headers else raw
-    text = latest.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
-    free_matches = list(_ENERGY_RE.finditer(text))
-    without = list(_WITHOUT_ENTROPY_RE.finditer(text))
-    energy_without = float(without[-1].group(1)) if without else None
-    energy_sigma = float(without[-1].group(2)) if without else None
-    force_stress_valid = _FORCE_STRESS_INVALID not in text.lower()
-    stress_match = list(_STRESS_RE.finditer(text))
+
+    try:
+        strict_text = latest.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        text = latest.decode("utf-8", errors="ignore")
+        evidence_text = latest.decode("utf-8", errors="surrogateescape")
+    else:
+        text = strict_text
+        evidence_text = strict_text
+
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text_lines = text.split("\n")
+    if evidence_text is text:
+        evidence_lines = latest.splitlines()
+        same_decode = "\x0b" not in text and "\x0c" not in text
+        if same_decode:
+            raw_split_lines = text_lines[:-1] if text.endswith("\n") else text_lines
+            evidence_lines_str: list[str] = raw_split_lines
+        else:
+            evidence_lines_str = [item.decode("utf-8", errors="strict") for item in evidence_lines]
+    else:
+        evidence_lines_str = [item.decode("utf-8", errors="surrogateescape") for item in latest.splitlines()]
+        ignore_split_lines = [item.decode("utf-8", errors="ignore") for item in latest.splitlines()]
+    if evidence_text is text and len(evidence_lines_str) == len(text_lines) - (1 if text.endswith("\n") else 0):
+        obs_pairs: list[tuple[str, str]] | None = None
+    else:
+        if evidence_text is text:
+            ignore_split_lines = evidence_lines_str
+        obs_pairs = list(zip(ignore_split_lines, evidence_lines_str, strict=False))
+
+    # Single streaming pass over text_lines for energies, sections, summary steps,
+    # stress, force statistics, nions, POTCAR metadata, and convergence/warnings.
+    nions: int | None = None
+    free_energy_last: float | None = None
+    free_energy_selected_offset: int | None = None
+    without_selected: tuple[int, float, int, float] | None = None
+    pending_without: tuple[int, float] | None = None
+    force_stress_valid = True
+    last_stress_text: str | None = None
+
+    section_count = 0
+    previous_rank: int | None = None
+    summary_reported_steps: list[int | None] = []
+    current_iteration: int | None = None
+    iteration_marker_seen = False
+    summary_step: int | None = None
+
+    raw_records: dict[str, list[tuple[int, float | None, int | None, int | None]]] = {
+        key: [] for key in _ENERGY_RECORD_PATTERNS
+    }
+
+    force_blocks: list[dict[str, Any]] = []
+    force_state = 0  # 0=idle, 1=awaiting dashes, 2=reading force rows
+    force_atom_count = 0
+    force_max_sq = 0.0
+    force_sum_sq = 0.0
+
+    potcar_blocks: list[dict[str, Any]] = []
+    potcar_prefixes: list[str] = []
+    potcar_current: dict[str, Any] | None = None
+    potcar_overflow = False
+
+    def finish_potcar_block() -> None:
+        nonlocal potcar_current, potcar_overflow
+        if potcar_current is not None and any(
+            potcar_current[key] is not None for key in ("titel", "vrhfin", "enmax")
+        ):
+            if len(potcar_blocks) >= _MAX_OUTCAR_POTCAR_BLOCKS:
+                potcar_overflow = True
+            else:
+                potcar_blocks.append(potcar_current)
+        potcar_current = None
+
+    convergence = OutcarConvergence()
+    ionic_settings = OutcarIonicSettings()
+    magnetization = OutcarMagnetization()
+    warning_messages: set[str] = set()
+    zval_rows: list[str] = []
+    ions_per_type_rows: list[str] = []
+
+    def observe_evidence_pair(line: str, evidence_line: str) -> None:
+        ionic_settings.observe(evidence_line)
+        magnetization.observe(evidence_line)
+        convergence.observe(line)
+        if _VERSION_MARKER_TEXT_RE.search(line) or _EATOM_CORRECTION_RE.fullmatch(evidence_line):
+            return
+        if _WARNING_GATE_RE.search(line.lower()):
+            warning_messages.update(message for pattern, message in _WARNING_PATTERNS if pattern.search(line))
+        if static_terms:
+            low_ev = evidence_line.lower()
+            if "zval" in low_ev:
+                if match := _ZVAL_LINE_RE.match(evidence_line):
+                    zval_rows.append(match.group(1))
+            if "ions" in low_ev:
+                if match := _IONS_PER_TYPE_RE.match(evidence_line):
+                    ions_per_type_rows.append(match.group(1))
+
+    if obs_pairs is not None:
+        for line_item, ev_item in obs_pairs:
+            observe_evidence_pair(line_item, ev_item)
+
+    char_offset = 0
+    num_text_lines = len(text_lines)
+    trailing_empty = text.endswith("\n")
+    for line_idx, line in enumerate(text_lines):
+        line_start = char_offset
+        char_offset += len(line) + 1
+        low = line.lower()
+
+        if obs_pairs is None and not (trailing_empty and line_idx == num_text_lines - 1):
+            observe_evidence_pair(line, line)
+
+        if nions is None and "NIONS" in line:
+            nions_match = _NIONS_RE.search(line)
+            if nions_match is not None:
+                nions = int(nions_match.group(1))
+
+        if force_stress_valid and _FORCE_STRESS_INVALID in low:
+            force_stress_valid = False
+
+        if "kb" in low:
+            for stress_match in _STRESS_RE.finditer(line):
+                last_stress_text = stress_match.group(1)
+
+        if "iteration" in low:
+            iteration_match = _ITERATION_STEP_RE.match(line)
+            if iteration_match is not None:
+                iteration_marker_seen = True
+                try:
+                    current_iteration = int(iteration_match.group(1))
+                except ValueError:
+                    current_iteration = None
+                summary_step = None
+            if _ITERATION_SECTION_RE.match(line) is not None:
+                section_count += 1
+                previous_rank = None
+
+        if "free energie" in low and _FREE_ENERGY_SECTION_RE.match(line) is not None:
+            section_count += 1
+            previous_rank = None
+            step_index = len(summary_reported_steps) + 1
+            summary_reported_steps.append(current_iteration)
+            summary_step = step_index
+
+        has_toten = "toten" in low
+        has_without = "entropy" in low
+        has_sigma = "sigma->0" in low
+
+        if has_toten:
+            for match in _ENERGY_RE.finditer(line):
+                free_energy_last = float(match.group(1))
+                free_energy_selected_offset = line_start + match.start(1)
+
+        if has_without or has_sigma or pending_without is not None:
+            scan_pos = 0
+            if pending_without is not None and has_sigma:
+                sigma_match = _SIGMA_ZERO_ONLY_RE.search(line)
+                if sigma_match is not None:
+                    without_selected = (
+                        pending_without[0],
+                        pending_without[1],
+                        line_start + sigma_match.start(1),
+                        float(sigma_match.group(1)),
+                    )
+                    pending_without = None
+                    scan_pos = sigma_match.end()
+            if has_without or has_sigma:
+                for match in _WITHOUT_ENTROPY_RE.finditer(line, scan_pos):
+                    without_selected = (
+                        line_start + match.start(1),
+                        float(match.group(1)),
+                        line_start + match.start(2),
+                        float(match.group(2)),
+                    )
+                    scan_pos = match.end()
+            if pending_without is None and has_without:
+                tail_without = _WITHOUT_ENTROPY_ONLY_RE.search(line, scan_pos)
+                if tail_without is not None:
+                    pending_without = (line_start + tail_without.start(1), float(tail_without.group(1)))
+
+        if has_toten or has_without or has_sigma:
+            events: list[tuple[int, int, str, int, str]] = []
+            for rank, (key_name, pattern) in enumerate(_ENERGY_PATTERN_ITEMS):
+                if (rank == 0 and not has_toten) or (rank == 1 and not has_without) or (rank == 2 and not has_sigma):
+                    continue
+                for match in pattern.finditer(line):
+                    events.append((line_start + match.start(), rank, key_name, line_start + match.start(1), match.group(1)))
+            if len(events) > 1:
+                events.sort(key=lambda item: (item[0], item[1]))
+            for _event_offset, rank, key_name, match_offset, token in events:
+                if section_count == 0 or (previous_rank is not None and rank <= previous_rank):
+                    section_count += 1
+                previous_rank = rank
+                try:
+                    value = float(token)
+                except (TypeError, ValueError, OverflowError):
+                    value = None
+                if value is not None and not math.isfinite(value):
+                    value = None
+                raw_records[key_name].append((match_offset, value, section_count or None, summary_step))
+
+        # Force blocks tracking
+        if force_state == 0:
+            if "POSITION" in line and "TOTAL-FORCE" in line:
+                force_state = 1
+                force_atom_count = 0
+                force_max_sq = 0.0
+                force_sum_sq = 0.0
+        elif force_state == 1:
+            if line.lstrip().startswith("---"):
+                force_state = 2
+        else:
+            stripped = line.strip()
+            if stripped.startswith("---"):
+                if force_atom_count:
+                    force_blocks.append(
+                        {
+                            "block": len(force_blocks) + 1,
+                            "atom_count": force_atom_count,
+                            "max_force_eV_per_A": math.sqrt(force_max_sq),
+                            "rms_force_eV_per_A": math.sqrt(force_sum_sq / force_atom_count),
+                        }
+                    )
+                    force_state = 0
+            else:
+                numbers = _MAGNETIC_NUMBER_RE.findall(stripped)
+                if len(numbers) >= 6:
+                    try:
+                        fx = float(numbers[3])
+                        fy = float(numbers[4])
+                        fz = float(numbers[5])
+                    except ValueError:
+                        pass
+                    else:
+                        sq = fx * fx + fy * fy + fz * fz
+                        force_atom_count += 1
+                        if sq > force_max_sq:
+                            force_max_sq = sq
+                        force_sum_sq += sq
+
+        # POTCAR header metadata tracking
+        if "potcar" in low:
+            marker = _POTCAR_MARKER_RE.match(line)
+            if marker:
+                finish_potcar_block()
+                prefix = " ".join(marker.group(1).split())
+                if (
+                    len(potcar_prefixes) >= _MAX_OUTCAR_POTCAR_PREFIXES
+                    or not prefix
+                    or len(prefix) > 256
+                    or any(ord(char) < 32 or ord(char) == 127 for char in prefix)
+                ):
+                    potcar_overflow = True
+                elif not potcar_overflow:
+                    potcar_prefixes.append(prefix)
+                continue
+        if "vrhfin" in low and _POTCAR_VRHFIN_LINE_RE.match(line):
+            if potcar_current is not None and potcar_current["vrhfin"] is not None:
+                finish_potcar_block()
+            if potcar_current is None:
+                if len(potcar_blocks) >= _MAX_OUTCAR_POTCAR_BLOCKS:
+                    potcar_overflow = True
+                    continue
+                potcar_current = {"titel": None, "vrhfin": None, "enmax": None, "valid": True}
+            vrhfin = _POTCAR_VRHFIN_RE.match(line)
+            if potcar_current["vrhfin"] is not None or vrhfin is None:
+                potcar_current["valid"] = False
+            else:
+                potcar_current["vrhfin"] = vrhfin.group(1)
+            continue
+        if "titel" in low and _POTCAR_TITEL_LINE_RE.match(line):
+            titel = _POTCAR_TITEL_RE.match(line)
+            if potcar_current is None:
+                potcar_current = {"titel": None, "vrhfin": None, "enmax": None, "valid": True}
+            if potcar_current is not None:
+                if potcar_current["titel"] is not None or titel is None:
+                    potcar_current["valid"] = False
+                else:
+                    val = " ".join(titel.group(1).split())
+                    potcar_current["titel"] = val if val and all(ord(char) >= 32 for char in val) else None
+                    potcar_current["valid"] = potcar_current["valid"] and potcar_current["titel"] is not None
+            continue
+        if "enmax" in low and _POTCAR_ENMAX_LINE_RE.match(line):
+            enmax = _POTCAR_ENMAX_RE.match(line)
+            if potcar_current is None:
+                potcar_current = {"titel": None, "vrhfin": None, "enmax": None, "valid": True}
+            if potcar_current is not None:
+                if potcar_current["enmax"] is not None or enmax is None:
+                    potcar_current["valid"] = False
+                    continue
+                try:
+                    enmax_val: float | None = float(enmax.group(1))
+                except (ValueError, OverflowError):
+                    enmax_val = None
+                potcar_current["enmax"] = enmax_val if enmax_val is not None and math.isfinite(enmax_val) and enmax_val > 0 else None
+                potcar_current["valid"] = potcar_current["valid"] and potcar_current["enmax"] is not None
+
+    if force_state == 2 and force_atom_count:
+        force_blocks.append(
+            {
+                "block": len(force_blocks) + 1,
+                "atom_count": force_atom_count,
+                "max_force_eV_per_A": math.sqrt(force_max_sq),
+                "rms_force_eV_per_A": math.sqrt(force_sum_sq / force_atom_count),
+            }
+        )
+    if not force_stress_valid:
+        force_blocks = []
+
+    finish_potcar_block()
+    titles = [block["titel"] for block in potcar_blocks]
+    normalized_prefixes = [" ".join(prefix.split()) for prefix in potcar_prefixes]
+    prefixes_match = not potcar_prefixes or normalized_prefixes in (titles, titles * 2) or titles == normalized_prefixes * 2
+    if potcar_overflow or not potcar_blocks or not prefixes_match or any(
+        not block["valid"] or block["titel"] is None or block["vrhfin"] is None or block["enmax"] is None
+        for block in potcar_blocks
+    ):
+        potcar_metadata = {"status": "unknown", "titel": [], "enmax": [], "vrhfin_elements": [], "max_enmax": None}
+    else:
+        potcar_metadata = {
+            "status": "ok",
+            "titel": titles,
+            "enmax": [block["enmax"] for block in potcar_blocks],
+            "vrhfin_elements": [block["vrhfin"] for block in potcar_blocks],
+            "max_enmax": max(block["enmax"] for block in potcar_blocks),
+        }
+
+    energy_without = without_selected[1] if without_selected is not None else None
+    energy_sigma = without_selected[3] if without_selected is not None else None
     stress_kbar = None
-    if stress_match and force_stress_valid:
+    if last_stress_text is not None and force_stress_valid:
         try:
-            stress_kbar = [float(value) for value in stress_match[-1].group(1).split()]
+            stress_kbar = [float(value) for value in last_stress_text.split()]
         except ValueError:
             stress_kbar = None
 
-    version_value = version_matches[0] if len(version_matches) == 1 and version_unrecognized_count == 0 else None
-    energy_sections = _energy_sections(text)
-    summary_boundaries, summary_count, summary_steps_complete = _energy_summary_sections(text)
-    energy_records = {
-        "free_energy_TOTEN_eV": _energy_records(
-            _ENERGY_RECORD_PATTERNS["free_energy_TOTEN_eV"],
-            text,
-            {free_matches[-1].start(1)} if free_matches else set(),
-            energy_sections,
-            summary_boundaries,
-            summary_count,
-            summary_steps_complete,
-        ),
-        "energy_without_entropy_eV": _energy_records(
-            _ENERGY_RECORD_PATTERNS["energy_without_entropy_eV"],
-            text,
-            {without[-1].start(1)} if without else set(),
-            energy_sections,
-            summary_boundaries,
-            summary_count,
-            summary_steps_complete,
-        ),
-        "energy_sigma_to_zero_eV": _energy_records(
-            _ENERGY_RECORD_PATTERNS["energy_sigma_to_zero_eV"],
-            text,
-            {without[-1].start(2)} if without else set(),
-            energy_sections,
-            summary_boundaries,
-            summary_count,
-            summary_steps_complete,
-        ),
-    }
-    force_blocks = _force_blocks(text) if force_stress_valid else []
-    final_forces = force_blocks[-1] if force_blocks else None
+    summary_count = len(summary_reported_steps)
+    expected_steps = list(range(1, summary_count + 1))
+    summary_steps_complete = (
+        summary_count > 0 and summary_reported_steps == expected_steps
+        if iteration_marker_seen
+        else summary_count > 0
+    )
 
-    convergence = OutcarConvergence()
-    warning_messages: set[str] = set()
-    for line in text.splitlines():
-        convergence.observe(line)
-        if _VERSION_MARKER_TEXT_RE.search(line) is None:
-            warning_messages.update(message for pattern, message in _WARNING_PATTERNS if pattern.search(line))
+    selected_sets = {
+        "free_energy_TOTEN_eV": {free_energy_selected_offset} if free_energy_selected_offset is not None else set(),
+        "energy_without_entropy_eV": {without_selected[0]} if without_selected is not None else set(),
+        "energy_sigma_to_zero_eV": {without_selected[2]} if without_selected is not None else set(),
+    }
+
+    energy_records: dict[str, list[dict[str, Any]]] = {}
+    for key_name, items in raw_records.items():
+        count = len(items)
+        selected_offsets = selected_sets[key_name]
+        built: list[dict[str, Any]] = []
+        summary_vals: list[float | None] = []
+        summary_steps_found: list[int] = []
+        for idx, (match_offset, value, sec_idx, raw_step) in enumerate(items, start=1):
+            step = raw_step if summary_steps_complete else None
+            if type(step) is int:
+                summary_steps_found.append(step)
+                summary_vals.append(value)
+            built.append(
+                {
+                    "record_ordinal": idx,
+                    "value_eV": value,
+                    "legacy_selected": match_offset in selected_offsets,
+                    "output_section_index": sec_idx,
+                    "ionic_step": step,
+                }
+            )
+        seq_complete = (
+            summary_steps_complete
+            and summary_count > 0
+            and summary_steps_found == expected_steps
+            and all(val is not None for val in summary_vals)
+        )
+        for record in built:
+            record["record_count"] = count
+            record["ionic_step_count"] = summary_count or None
+            record["ionic_step_sequence_complete"] = seq_complete
+        energy_records[key_name] = built
+
+    final_forces = force_blocks[-1] if force_blocks else None
     warnings = [message for _, message in _WARNING_PATTERNS if message in warning_messages]
     if not force_stress_valid:
         warnings.insert(
@@ -480,50 +678,58 @@ def parse_outcar(path: Path) -> dict[str, Any]:
     if version_marker_count > 1:
         warnings.append("OUTCAR contains multiple run headers. Final observations come from the latest run.")
 
-    total_mag = _last_float(_TOTAL_MAG_RE, text)
-    number_electron = None
-    if _NUMBER_ELECTRON_RE.search(text):
-        match = list(_NUMBER_ELECTRON_RE.finditer(text))[-1]
-        number_electron = float(match.group(1))
-        total_mag = float(match.group(2)) if total_mag is None else total_mag
-
-    return {
-        "status": "ok" if any(value is not None for value in (energy_without, energy_sigma)) else "partial",
-        "vasp_version": version_value,
-        "vasp_versions": version_matches,
-        "vasp_version_marker_count": version_marker_count,
-        "vasp_version_unrecognized_count": version_unrecognized_count,
-        "nions": int(_NIONS_RE.search(text).group(1)) if _NIONS_RE.search(text) else None,
-        "free_energy_TOTEN_eV": _last_float(_ENERGY_RE, text),
-        "energy_without_entropy_eV": energy_without,
-        "energy_sigma_to_zero_eV": energy_sigma,
-        "energy_records": energy_records,
-        "energy_summary_block_count": summary_count,
-        "final_energy_output_section_index": len(energy_sections) or None,
-        "potcar_metadata": _outcar_potcar_metadata(text),
-        "stress_kbar": stress_kbar,
-        "stress_GPa": [value / 10.0 for value in stress_kbar] if stress_kbar else None,
-        "force_blocks": force_blocks,
-        "force_stress_valid": force_stress_valid,
-        "force_summary": {
-            "max_force_eV_per_A": final_forces["max_force_eV_per_A"],
-            "rms_force_eV_per_A": final_forces["rms_force_eV_per_A"],
-            "atom_count": final_forces["atom_count"],
-        }
-        if final_forces
-        else None,
-        "magnetization": {
-            "number_of_electron": number_electron,
-            "total_magnetization_muB": total_mag,
-        }
-        if number_electron is not None or total_mag is not None
-        else None,
-        "completion": {
-            "reached_required_accuracy": convergence.ionic_accuracy,
-            "general_timing_block": convergence.timing,
-            "elapsed_time_sec": convergence.elapsed_sec,
+    return (
+        {
+            "status": "ok" if any(value is not None for value in (energy_without, energy_sigma)) else "partial",
+            **(
+                {
+                    "neutral_cell": {
+                        "valence": _parse_neutral_vector(zval_rows),
+                        "counts": _parse_neutral_vector(ions_per_type_rows, integer=True),
+                    }
+                }
+                if static_terms
+                else {}
+            ),
+            "vasp_version": version_value,
+            "vasp_versions": version_matches,
+            "vasp_version_marker_count": version_marker_count,
+            "vasp_version_unrecognized_count": version_unrecognized_count,
+            "nions": nions,
+            "free_energy_TOTEN_eV": free_energy_last,
+            "energy_without_entropy_eV": energy_without,
+            "energy_sigma_to_zero_eV": energy_sigma,
+            "energy_records": energy_records,
+            "energy_summary_block_count": summary_count,
+            "final_energy_output_section_index": section_count or None,
+            "potcar_metadata": potcar_metadata,
+            "stress_kbar": stress_kbar,
+            "stress_GPa": [value / 10.0 for value in stress_kbar] if stress_kbar else None,
+            "force_blocks": force_blocks,
+            "force_stress_valid": force_stress_valid,
+            "force_summary": {
+                "max_force_eV_per_A": final_forces["max_force_eV_per_A"],
+                "rms_force_eV_per_A": final_forces["rms_force_eV_per_A"],
+                "atom_count": final_forces["atom_count"],
+            }
+            if final_forces
+            else None,
+            "magnetization": magnetization.result(),
+            "completion": {
+                "reached_required_accuracy": convergence.ionic_accuracy,
+                "general_timing_block": convergence.timing,
+                "elapsed_time_sec": convergence.elapsed_sec,
+            },
+            "unfinished_iteration": convergence.unfinished_iteration,
+            "electronic_converged": convergence.electronic,
+            "parameters": ionic_settings.parameters,
+            "parameter_conflicts": sorted(ionic_settings.conflicts),
+            "warnings": warnings,
         },
-        "unfinished_iteration": convergence.unfinished_iteration,
-        "electronic_converged": convergence.electronic,
-        "warnings": warnings,
-    }
+        size_bytes,
+        sha256_hex,
+    )
+
+
+def parse_outcar(path: Path, *, static_terms: bool = False) -> dict[str, Any]:
+    return parse_outcar_with_identity(path, static_terms=static_terms)[0]

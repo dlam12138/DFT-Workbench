@@ -49,6 +49,11 @@ def export_electronic(context: PluginContext, params: dict[str, Any]) -> ResultE
     )
 
 
+def export_table(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
+    service = DataExportService(context)
+    return _result("data_export.export_table", service.export_table(params))
+
+
 def validate_dataset(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
     service = DataExportService(context)
     return _result("data_export.validate", service.validate_manifest(params["manifest_path"]))
@@ -64,6 +69,11 @@ def register(registry: CommandRegistry, context: PluginContext) -> None:
         "data_export.export_electronic",
         export_electronic,
         description="Publish an electronic-analysis dataset with a strict manifest and read-back verification.",
+    )
+    registry.command(
+        "data_export.export_table",
+        export_table,
+        description="Publish a bounded scientific table with source selection, units and verified read-back.",
     )
     registry.command(
         "data_export.validate",

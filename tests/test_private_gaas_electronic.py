@@ -18,6 +18,8 @@ from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.core.workspace import WorkspaceRegistry
 
+pytestmark = pytest.mark.external_backend
+
 _PRIVATE_ROOT = os.environ.get("DFTW_PRIVATE_GAAS_ROOT")
 if not _PRIVATE_ROOT:
     pytest.skip("DFTW_PRIVATE_GAAS_ROOT is not configured", allow_module_level=True)

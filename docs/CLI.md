@@ -5,6 +5,8 @@
 > [!NOTE]
 > 本机宿主仅支持原生 Windows。CLI 在分派命令、读取配置或创建 home 前检查平台；其他操作系统以 `PLATFORM_UNSUPPORTED` 退出 2。`mcp serve` 入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr；普通 `--json` 命令的平台拒绝仍输出 JSON 错误对象。省略 `--home` 时依次使用 `DFTW_HOME`、`%APPDATA%\dft-workbench`、`Path.home()/AppData/Roaming/dft-workbench`。远端 Slurm 仍通过 Windows OpenSSH 使用 POSIX/Bash 脚本，不受本机平台限制影响。[ADR 0014](adr/0014-windows-host-only.md)
 
+从源码开始体验时，[公开 Si 演示](MCP.md#合成硅算例的交付验证)可选 `--with-mcp`，在两个独立服务间传递并核验坐标表。该选项属于示例脚本。
+
 ## 核心与工作区
 
 ```powershell
@@ -45,23 +47,172 @@ dftw setup check --component sumo
 dftw setup sumo --python-executable "D:\sumo-env\Scripts\python.exe" --output-root "D:\DFT\output" --timeout-seconds 30
 ```
 
-`setup check` 可在不存在或空 home 上先于 `starter init` 运行且零写入；退出码 `0` 表示就绪或允许跳过可选项，`1` 表示发现可修复问题，`2` 表示参数、平台或主配置错误。Sumo 检查使用隔离的临时配置；compute 检查在本地离线验证 SSH key，不连接站点。`setup sumo` 必须提供 `--python-executable PATH`，并可选传入 `--output-root PATH`、`--timeout-seconds INT` 或 `--no-probe`。
+`setup check` 可在不存在或空 home 上先于 `starter init` 运行且零写入；退出码 `0` 表示就绪或允许跳过可选项，`1` 表示发现可修复问题，`2` 表示参数、平台或主配置错误。Sumo 检查使用隔离的临时配置。compute 检查在本地离线核对 SSH 主机公钥记录和身份文件元数据，并提示缺少已登记输入集合的站点。`setup sumo` 必须提供 `--python-executable PATH`，并可选传入 `--output-root PATH`、`--timeout-seconds INT` 或 `--no-probe`。
 
 ## VASP 读取与比较
 
 ```powershell
 dftw --json call vasp.scan_workspace --params '{"workspace_id":"catalyst-project"}'
+dftw --json call vasp.scan_workspace --params '{"workspace_id":"catalyst-project","relative_path":"archive","fingerprint":"p0_sha256"}'
 dftw --json call vasp.compare_calculations --params '{"workspace_id":"catalyst-project","calculation_paths":["calc-001","calc-002"],"purpose":"encut_convergence"}'
 dftw --json call vasp.read_doscar --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001","view":"total","limit":64}'
 dftw --json call vasp.read_eigenval --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001","view":"states","limit":64}'
 dftw --json call vasp.check_stage_handoff --params '{"source_workspace_id":"catalyst-project","source_calculation_path":"relax","target_workspace_id":"catalyst-project","target_calculation_path":"static"}'
 ```
 
+第一条命令只查看目录、名称与大小。对已停止写入的归档，可用第二条命令检查重复的 P0 文件集。
+将 `archive` 换成工作区下的目录，或省略 `relative_path` 扫描整个登记目录内允许的深度。
+先检查 `truncated` 和 `fingerprints.skipped`。如果结果或 512 MiB 读取量超限，请缩小到子目录再查。
+`fingerprints.identical_p0_groups` 只列本次成功读取中重复的组，缺件和未比较的文件仍需另行核对。
+[指纹与跳过原因](DATA_SCHEMA.md#归档指纹)
+
 `vasp.check_stage_handoff` 比较松弛阶段 `CONTCAR` 与静态阶段 `POSCAR` 的受限交接证据，并报告收敛和参数差异；字节相同不证明几何等价。
 
 `vasp.compare_calculations` 默认使用 `settings_audit`，也可请求 `encut_convergence`、`kmesh_convergence`、`lattice_scan` 或 `energy_ranking`。能量定义和扫描协议以 Schema 声明值为准。命令记录证据和限制，不执行能量排序；公开 R1 的 `energy_ranking` 在缺少 execution-bound potential identity 时保持 `unknown`。完整输出和容差见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
 
 比较适用性要求行首 OUTCAR 运行头中的完整版本号，同时核对解析到的 XML 版本。支持精确的 `6.4.0`、`6.4.1`、`6.4.2`、`6.4.3` 和 `6.5.0`。存在无法识别的 header 时，适用性保持 `unknown`。同一目录内的版本冲突产生 `version.source_conflict`，两目录版本不同产生 `version.mismatch`。收敛扫描随即停在单点回读，跨点能量差与拟合保持空值。比较 active-U 数组还要求证明结构元素顺序与 TITEL 元数据行的对应关系，并逐个独立检查子数组。ENCUT 扫描点使用 XML 优先的比较值。能量来源只有在定义相同且末步可证明对齐时才比较。字段解释见 [API](API.md) 与 [DATA_SCHEMA](DATA_SCHEMA.md)。
+
+## 结构分析
+
+先用默认 VASP 插件的 `read_structure` 确认元素和位点序号。结构读取需要现有的 pymatgen 环境。
+以下示例在已登记的 `catalyst-project` 中检查 `relax` 目录。结构参数 `source` 默认是
+`POSCAR`。查看松弛后结构请明确选择 `CONTCAR`。位点从 1 开始。
+
+```powershell
+dftw --json call vasp.read_structure --params '{"workspace_id":"catalyst-project","calculation_path":"relax","source":"CONTCAR","limit":10}'
+dftw plugins enable structure_analysis
+dftw --json call structure_analysis.distance --params '{"workspace_id":"catalyst-project","calculation_path":"relax","source":"CONTCAR","site_a":1,"site_b":2}'
+dftw --json call structure_analysis.neighbors --params '{"workspace_id":"catalyst-project","calculation_path":"relax","source":"CONTCAR","site_index":1,"cutoff_a":3.0,"periodic_axes":"ab"}'
+dftw --json call structure_analysis.relaxation --params '{"workspace_id":"catalyst-project","calculation_path":"relax","constraint_tolerance":0.000001}'
+```
+
+例中的 3 Å 是几何截断示例，请按实际材料选择。薄层示例假设真空沿第三条晶格方向，故选
+`ab`。孤立分子可选 `none`，默认 `abc` 保留三个周期方向。比较松弛前后时先确认原子顺序未变。
+`constraints.violated_components` 按初始结构的直接坐标约束计数，独立检查收敛请用
+`vasp.check_convergence`。[几何定义](DATA_SCHEMA.md#结构几何与松弛)
+
+怀疑同种原子的编号变化时，可在原有松弛检查中开启位点顺序核查。
+
+```powershell
+dftw --json call structure_analysis.relaxation --params '{"workspace_id":"catalyst-project","calculation_path":"relax","periodic_axes":"ab","check_site_order":true}'
+```
+
+比较 `rms_displacement_A` 与 `site_order_check.minimum_rms_displacement_A`。
+例如两个 Si 的编号互换可能降低几何匹配后的位移。遇到 `lower_rms` 时按
+`site_index` 和 `geometric_final_site` 查对源文件及过程帧。遇到 `ambiguous` 时
+按 `ambiguous_elements` 核实，保留未知位点。约束和表格导出始终使用原始编号。
+规模超过限制时去掉 `check_site_order` 可单独检查原始位移和约束。
+
+## Quantum ESPRESSO
+
+已有 PWSCF 文本时，先在本机启用 `qe`。沿用已登记的工作区，例如 `project`。
+下面的静态算例位于 `scf/pw.out`。不需要安装或运行 Quantum ESPRESSO。
+
+```powershell
+dftw plugins enable qe
+dftw --json call qe.inspect_calculation --params '{"workspace_id":"project","calculation_path":"scf"}'
+dftw --json call qe.read_scf --params '{"workspace_id":"project","calculation_path":"scf","view":"iterations","limit":20}'
+dftw --json call qe.read_forces --params '{"workspace_id":"project","calculation_path":"scf","cycle_index":1}'
+```
+
+变胞例子使用 `cell/aiida.out`。仅在已确认输入目标为 0 kbar 时传入下例数值。
+不知道目标时省略该参数，仍可查看各轮的压力和能量记录。
+
+```powershell
+dftw --json call qe.inspect_calculation --params '{"workspace_id":"project","calculation_path":"cell","source":"aiida.out","target_pressure_kbar":0}'
+```
+
+核对 `optimization.geometry_checks` 中优化结束轮和复算轮的检查结果。若有 `force_mask_possible`，
+要查原计算的坐标约束。若末轮缺力，可通过 `qe.read_scf` 找到有力的轮次后显式选取。
+保留所选轮次，不能用较早的力代替末轮数据。跨计算比较前须另行核对赝势、组分和物理设置。
+[完整参数](API.md#quantum-espresso)
+
+## Bader 积分
+
+先读取已有的 ACF.dat。检查 `charge_balance`、`vacuum_charge` 和 `reported_total`。
+如果尚不清楚生成该表的密度和长度单位，请保留无归属的原始积分。
+
+```powershell
+dftw --json call vasp.read_bader --params '{"workspace_id":"project","calculation_path":"static"}'
+```
+
+以下示例假定已独立确认输入为电子密度，表中坐标单位为 Å，CONTCAR 是同一计算的有序结构。
+
+```powershell
+dftw plugins enable structure_analysis
+dftw --json call structure_analysis.bader_sites --params '{"workspace_id":"project","calculation_path":"static","source":"CONTCAR","density_kind":"electron_density","length_unit":"angstrom"}'
+```
+
+`element_integrals` 按元素汇总原子分区积分，真空项单列。若返回 `unknown`，先看 `blocking_reasons`。
+例如 `positions_mismatch` 时核对结构版本与原子次序，`volume_mismatch` 时核对单位、晶胞和真空体积。
+不可凭拟合成功倒推输入单位，也不可将积分直接作为原子净电荷。
+[参数](API.md#bader-积分) · [数据契约](DATA_SCHEMA.md#bader-积分)
+
+## 轨迹检查
+
+选择已有的 XDATCAR 目录。以下示例查看从第一帧起每隔十帧保存的第 1、2 号位点坐标，
+然后逐帧计算所有原子的位移并跟踪这两个位点的最短距离。
+
+```powershell
+dftw --json call vasp.read_xdatcar --params '{"workspace_id":"project","calculation_path":"md","site_indices":[1,2],"stride":10,"limit":20}'
+dftw plugins enable structure_analysis
+dftw --json call structure_analysis.trajectory --params '{"workspace_id":"project","calculation_path":"md","pair":[1,2],"periodic_axes":"abc"}'
+```
+
+先看 `frame_count` 和打印的 `configuration_number`。若只检查一段，传入从 1 开始的
+`start_frame`、`end_frame`。`site_indices` 也会改变位移统计的范围。
+`step.rms_A` 是相对上一保存帧的均方根位移，`pair.distance_A` 是当前帧的配对距离。
+检查晶胞变化、周期方向和采样密度。薄层若需忽略第三方向的周期性，传 `periodic_axes="ab"`。
+`trajectory_sequence` 表示编号发生重复或回退，应选择单个连续计算归档。
+[参数](API.md#轨迹检查) · [计算定义](DATA_SCHEMA.md#轨迹检查)
+
+## 振动与热力学
+
+首先检查 OUTCAR。确认计算结束、电子收敛、质量和 Hessian 覆盖，再选择模型。
+下面用受限位移的吸附物和气相双原子分子演示，目录名和刚性模式序号需按自己的计算替换。
+
+```powershell
+dftw --json call vasp.read_vibrations --params '{"workspace_id":"project","calculation_path":"ads-vib"}'
+dftw plugins enable thermodynamics
+dftw --json call thermodynamics.harmonic --params '{"workspace_id":"project","calculation_path":"ads-vib","temperature_k":298.15}'
+dftw --json call vasp.read_vibrations --params '{"workspace_id":"project","calculation_path":"gas-H2"}'
+dftw --json call thermodynamics.ideal_gas --params '{"workspace_id":"project","calculation_path":"gas-H2","temperature_k":298.15,"pressure_pa":100000,"geometry":"linear","symmetry_number":2,"electronic_degeneracy":1,"rigid_modes":[2,3,4,5,6]}'
+```
+
+气相示例假定第 1 个模式是伸缩，2–6 是已核对的刚性运动。不要照序号盲删低频。
+`pressure_pa` 为分压，1 bar 等于 100000 Pa。简谐模型的 0 K 结果可用于提取零点能。
+若出现 `imaginary_modes_remaining` 或 `zero_modes_remaining`，先核查结构、力和模式。
+`rigid_projection_incomplete` 表示刚性子空间覆盖不足，需复核原始计算。
+若 `blocking_reasons` 含 `missing_mass_evidence`，优先寻找带运行质量汇总的原始 OUTCAR。
+若短输出只有完整势头、`mass_evidence.defaults_available` 为 true，且已另行核实没有改写质量，
+在读取和校正的参数中都加入 `"assume_default_masses":true`。先重新检查刚性投影再指定模式。
+报告时注明 `assumed_potential_defaults` 及实际采用的质量，勿用于同位素替换。
+
+[输入范围](API.md#振动与热力学) · [数值语义](DATA_SCHEMA.md#振动与热力学)
+
+## 静态能量与催化分析
+
+先确认已登记的同一工作区内有可核查的单点计算。每项需要 POSCAR、INCAR、KPOINTS、OUTCAR 和
+vasprun.xml。若有 CONTCAR 或 OSZICAR 也会核对。以下示例以洁净表面 *、吸附态 H* 和 H₂ 为例，
+均使用同一能量定义。运行前核对 H₂ 是所需参考态，薄层覆盖度和真空符合研究目的。
+
+```powershell
+dftw --json call vasp.audit_static_terms --params '{"workspace_id":"catalyst-project","calculation_paths":["H-on-slab","clean","H2"],"roles":["periodic","periodic","isolated"]}'
+dftw plugins enable catalysis
+dftw --json call catalysis.adsorption_energy --params '{"workspace_id":"catalyst-project","adsorbed_path":"H-on-slab","clean_path":"clean","reference_path":"H2","reference_kind":"half_diatomic","adsorbate_count":1}'
+dftw --json call catalysis.reaction_energy --params '{"workspace_id":"catalyst-project","calculation_paths":["H-on-slab","clean","H2"],"roles":["periodic","periodic","isolated"],"coefficients":[2,-2,-1]}'
+dftw --json call catalysis.barrier --params '{"workspace_id":"catalyst-project","initial_path":"initial","transition_path":"candidate","final_path":"final"}'
+```
+
+第二个计算示例使用整条反应 2* + H₂ → 2H*，反应能是上述单个 H 吸附能的两倍。
+候选能垒另需三个结构的独立静态计算。三个分析命令内部都会执行一次完整审计。
+
+查看 `audit.conflicts`、`audit.unknowns` 和 `chemistry_conflicts`。例如 `geometry.periodic_cell`
+表示需核对周期晶胞，`method.default_pbe` 表示证据不足以确认支持的 PBE 分支。
+若出现 `geometry.repeated_state`，请检查所选状态是否仅原子排序或整体平移不同。
+`elements_unbalanced` 时请核对参考类型、系数和每晶胞吸附物个数。不要将不同网格的表面改标为
+孤立分子。只有 partial 结果才含条件性的能量差，仍需复核参考态。
+[明确适用条件](DATA_SCHEMA.md#静态能量与催化分析)
 
 ## 跨目录收敛分析
 
@@ -76,11 +227,40 @@ dftw --json call convergence.analyze --params '{"workspace_id":"catalyst-project
 
 `lattice` 可附加 `fit_lattice: true` 请求五点局部二次拟合。拟合使用同一请求能量阈值限制最大残差，并要求唯一采样最低点两侧各有两个样本及有效的局部曲率与顶点。结果限于提交的局部能量曲线。其他扫描类型启用此参数时返回 `ARGUMENT_INVALID`。
 
+## 导出科学数据表
+
+先确认工作区已登记，数据源可单独读取。使用默认插件就能导出一张原始结构表。以下 PowerShell 示例假定已有对应文件。
+
+```powershell
+dftw --json call data_export.export_table --params '{"workspace_id":"project","calculation_path":"relax","dataset":"structure","source":"CONTCAR","format":"csv","output_path":"tables/final.csv"}'
+dftw --json call data_export.validate --params '{"manifest_path":"tables/final.csv.manifest.json"}'
+```
+
+如已启用 `structure_analysis`，可选定保存帧并追踪位点对。已有 PWSCF 输出且启用 `qe` 时，也可导出各轮电子步。
+每次选一个数据集，工具内部处理翻页。切换筛选条件时指定新文件名。
+
+```powershell
+dftw --json call data_export.export_table --params '{"workspace_id":"project","calculation_path":"md","dataset":"trajectory","pair":[1,2],"start_frame":2,"end_frame":10,"format":"json","output_path":"tables/pair-1-2.json"}'
+dftw --json call data_export.export_table --params '{"workspace_id":"project","calculation_path":"pw","dataset":"qe_iterations","source":"scf.out","format":"csv","output_path":"tables/scf.csv"}'
+```
+
+查看返回的 `output_path` 和 `manifest_path`，两者都相对配置的输出根。
+再次核验时保留相邻文件和相对路径。核验的 `data.verified=true` 只说明文件关系及可重建的列关系通过，
+仍需查 `data.status` 和原清单的 `warnings`。出现 `OUTPUT_EXISTS` 时先核对已有产物，另选新路径。
+超限可缩小帧区间或位点选择。缺少科学证据时检查对应[上游命令与选项](API.md#科学数据表导出)。
+
 ## 电子结构分析与导出
 
 VASP 的 `read_electronic_context`、`read_doscar`、`read_eigenval` 和 `read_procar` 提供有界原始数据页。启用可选 `electronic_structure` 后，可通过共享 Runtime 调用 DOS/PDOS、bands、带隙和 d 带中心分析。
 
+电子上下文的 summary 包含 OUTCAR 报告的单值或三分量总自旋磁矩及基底。[结果字段](DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+
+如果 POSCAR 缺少可靠元素名，摘要返回 `partial`，命令退出码为 0。此时请查看警告和 `vasp.inspect_calculation` 结构的 `source_file`。需要元素名的 `view="sites"` 返回 `unsupported_layout`，退出码为 2。
+
 ```powershell
+dftw --json call vasp.read_electronic_context --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001"}'
+dftw --json call vasp.read_electronic_context --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001","view":"site_magnetization"}'
+dftw --json call vasp.read_electronic_context --params '{"workspace_id":"catalyst-project","calculation_path":"soc-band","view":"spinor_projections","limit":64}'
 dftw plugins enable electronic_structure
 dftw --json call electronic_structure.dos --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001","energy_reference":"calculation_fermi","limit":64}'
 dftw --json call electronic_structure.d_band_center --params '{"workspace_id":"catalyst-project","calculation_path":"calc-001","e_min":-6,"e_max":0,"energy_reference":"calculation_fermi"}'
@@ -134,6 +314,10 @@ dftw --json call knowledge.search --params '{"query":"ENCUT","limit":3}'
 
 `knowledge fetch` 只处理配置 catalog 中已登记的来源，不接受任意 URL；完整 catalog 为 `knowledge/catalog/sources.toml`，starter catalog 为 `catalog/starter.toml`。抓取、本地文件入库、重建、撤回、校验和评测均为本地维护操作，不注册为模型工具。没有单独的 `knowledge.import` 命令。OCR 由本地配置项 `[plugins.knowledge]` 控制，包括 `ocr_enabled`、`ocr_python_executable`、`ocr_site_packages`、`ocr_model_manifest`、`ocr_dpi` 和 `ocr_max_pages`；设置步骤见 [OCR_BACKEND](../knowledge/OCR_BACKEND.md)。
 
+运行 `dftw --json knowledge verify` 核对活动代次全部修订和片段。退出码 `0` 表示核验通过，`1` 表示核验完成但有缺项或不一致，`2` 表示无法完成。已完成时请看 `data.ok`、`data.failure_counts` 和[明细](DATA_SCHEMA.md#知识库完整性报告)。顶层 `status` 表示命令执行结果。先保留报告和受影响修订，不要用重抓或覆盖原件代替检查。
+
+检索返回 `match_mode=term_coverage` 时，部分英文词没有命中。请阅读对应片段并核对限定条件。游标升级到 v4 后，旧游标需要从第一页重新查询。
+
 `knowledge bench` 报告采用 metric v2.0。`mrr_at_k_answerable` 与 `hit_at_k_answerable` 仅以 answerable 案例为分母；`expect` 表示可替代的支持文档集合，不是标准 Recall 标注。`mrr_answerable` 是带 cutoff 说明的兼容别名；`hit_at_5_answerable` 和 deprecated Recall alias 仅在 `limit=5` 时填写，其他 cutoff 为 `null`。没有 no-answer 样本时 `no_answer_accuracy` 为 `null`。
 
 报告以新 UUID 保存 A/N/U 分母、执行错误、查询/索引/代码身份，以及有效撤回 ID 集合的 hash 和计数；不保存撤回原因或 ID 正文。bench 在搜索前和完整报告写入前核验身份；身份改变时以 `KNOWLEDGE_INDEX_BUSY` 返回 failed 报告，报告保存失败时返回 `KNOWLEDGE_SCHEMA_INVALID`。旧 metric v1 报告不覆盖，也不与 v2 直接比较。`hit_rate` 和 `forbidden_hits`（撤回文档泄漏）仍单独报告。
@@ -152,7 +336,7 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 |---|---|
 | `dftw compute settings` | 打开本机服务器设置窗口，保存站点并运行只读预检 |
 | `dftw compute init` | 在本机独占创建服务器配置模板 |
-| `dftw compute check PROFILE INPUT_SET` | 经 SSH 检查站点、分区、队列、记账和输入集合 |
+| `dftw compute check PROFILE [INPUT_SET]` | 经 SSH 检查站点、分区、队列和记账。可加输入集合别名检查站端输入 |
 | `dftw call compute_jobs.prepare --params JSON` | 使用已启用的 `compute_jobs` 插件离线生成脚本和计划；`result_set=basic` 为 7 个基础文件，`dos` 增加 `DOSCAR`，`band` 增加 `EIGENVAL` 和 `PROCAR`（schema 3.0） |
 | `dftw compute approve RUN_ID` | 在本机终端审阅并批准具体作业 |
 | `dftw compute submit RUN_ID` | 使用已批准的计划提交 Slurm 作业 |
@@ -163,7 +347,7 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 | `dftw compute list-scan-reports [--after NAME]` | 只读列出当前输出根下保存的扫描报告 |
 | `dftw compute verify-scan-report NAME [--verify-inputs]` | 离线校验已保存的扫描报告，可同时核对本机作业归档 |
 
-`compute check` 的退出码：`0` 表示所有检查通过，`1` 表示已收到检查结果且至少一项失败，`2` 表示参数、配置、连接或响应错误。使用 `dftw --json compute check PROFILE INPUT_SET` 时，JSON 包含 `ok`、两个别名和逐项 `checks`，也可能返回标准 CLI 错误对象。详细流程见 [Slurm 作业工作流](COMPUTE_JOBS.md)。
+`compute check` 退出码 `0` 表示所有检查通过，`1` 表示已收到检查结果且至少一项失败，`2` 表示参数、配置、连接或响应错误。使用 `dftw --json compute check PROFILE [INPUT_SET]` 时，JSON 包含 `ok`、`profile_id`、`input_set_id` 和逐项 `checks`，也可能返回标准 CLI 错误对象。省略输入集合时，`input_set_id` 为 `null`，结果仅包含九项站点检查。详细流程见 [Slurm 作业工作流](COMPUTE_JOBS.md)。
 
 `dftw --json compute sync RUN_ID` 在匹配到 `PENDING` 队列记录时附带 `queue`。用于回读已保存状态的 `compute_jobs.status` 仅返回账本字段。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测) · [长时间排队处置](COMPUTE_JOBS.md#长时间排队)
 
@@ -192,7 +376,7 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功 |
-| `1` | `doctor`、`compute check` 或 `setup check` 检查发现可修复问题 |
+| `1` | `doctor`、`compute check`、`knowledge verify` 或 `setup check` 完成检查并发现问题 |
 | `2` | 业务/参数错误，或 `setup check` 的参数、平台、主配置错误 |
 | `130` | 用户中断 |
 

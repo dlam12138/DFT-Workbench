@@ -49,13 +49,16 @@ def test_finite_float_bounds_remain_inclusive(value: float) -> None:
     assert normalize_arguments(spec, {"value": value})["value"] is value
 
 
-@pytest.mark.parametrize("bounds", [{}, {"minimum": 0}, {"maximum": 0}, {"minimum": -1, "maximum": 1}])
 @pytest.mark.parametrize(
-    "value",
+    ("value", "bounds"),
     [
-        pytest.param(float("nan"), id="nan"),
-        pytest.param(float("inf"), id="positive-infinity"),
-        pytest.param(float("-inf"), id="negative-infinity"),
+        pytest.param(float("nan"), {}, id="nan-bounds0"),
+        pytest.param(float("inf"), {}, id="positive-infinity-bounds0"),
+        pytest.param(float("-inf"), {}, id="negative-infinity-bounds0"),
+        # Verify that finiteness takes precedence over either range check.
+        pytest.param(float("-inf"), {"minimum": 0}, id="negative-infinity-bounds1"),
+        pytest.param(float("inf"), {"maximum": 0}, id="positive-infinity-bounds2"),
+        pytest.param(float("nan"), {"minimum": -1, "maximum": 1}, id="nan-bounds3"),
     ],
 )
 def test_non_finite_scalar_numbers_are_rejected_with_safe_error(

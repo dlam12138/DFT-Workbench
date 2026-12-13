@@ -14,12 +14,24 @@ from dft_workbench.interfaces import cli
 
 def test_defaults_and_persistence(dftw_home: Path) -> None:
     config = Config.load(home=dftw_home)
+    assert config.config_path == (dftw_home / "config.toml").resolve()
     assert config.enabled_plugins == ("vasp", "data_export")
     assert config.security.output_root == (dftw_home / "output").resolve()
     config.set_enabled_plugins(["vasp"])
     reloaded = Config.load(home=dftw_home)
     assert reloaded.enabled_plugins == ("vasp",)
     assert reloaded.config_path.is_file()
+
+
+def test_home_alone_keeps_the_environment_config_override(
+    dftw_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supplied = dftw_home.parent / "supplied.toml"
+    supplied.write_text('[core]\nenabled_plugins = ["vasp"]\n', encoding="utf-8")
+    monkeypatch.setenv("DFTW_CONFIG", str(supplied))
+    assert Config.load(home=dftw_home).enabled_plugins == ("vasp",)
+    local = Config.load(home=dftw_home, config_path=dftw_home / "config.toml")
+    assert local.enabled_plugins == ("vasp", "data_export")
 
 
 def test_config_rejects_bad_plugin_list(dftw_home: Path) -> None:

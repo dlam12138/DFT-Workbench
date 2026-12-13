@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dft-workbench"
-version = "0.3.1"
+version = "0.4.0"
 description = "Plugin-based, agent-agnostic DFT data reading and analysis workbench"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -61,6 +61,18 @@ path = "scripts/hatch_build.py"
 "src/dft_workbench/plugins/convergence/plugin.toml" = "dft_workbench/plugins/convergence/plugin.toml"
 "src/dft_workbench/plugins/convergence/tools.toml" = "dft_workbench/plugins/convergence/tools.toml"
 "src/dft_workbench/plugins/convergence/agent.md" = "dft_workbench/plugins/convergence/agent.md"
+"src/dft_workbench/plugins/structure_analysis/plugin.toml" = "dft_workbench/plugins/structure_analysis/plugin.toml"
+"src/dft_workbench/plugins/structure_analysis/tools.toml" = "dft_workbench/plugins/structure_analysis/tools.toml"
+"src/dft_workbench/plugins/structure_analysis/agent.md" = "dft_workbench/plugins/structure_analysis/agent.md"
+"src/dft_workbench/plugins/catalysis/plugin.toml" = "dft_workbench/plugins/catalysis/plugin.toml"
+"src/dft_workbench/plugins/catalysis/tools.toml" = "dft_workbench/plugins/catalysis/tools.toml"
+"src/dft_workbench/plugins/catalysis/agent.md" = "dft_workbench/plugins/catalysis/agent.md"
+"src/dft_workbench/plugins/thermodynamics/plugin.toml" = "dft_workbench/plugins/thermodynamics/plugin.toml"
+"src/dft_workbench/plugins/thermodynamics/tools.toml" = "dft_workbench/plugins/thermodynamics/tools.toml"
+"src/dft_workbench/plugins/thermodynamics/agent.md" = "dft_workbench/plugins/thermodynamics/agent.md"
+"src/dft_workbench/plugins/qe/plugin.toml" = "dft_workbench/plugins/qe/plugin.toml"
+"src/dft_workbench/plugins/qe/tools.toml" = "dft_workbench/plugins/qe/tools.toml"
+"src/dft_workbench/plugins/qe/agent.md" = "dft_workbench/plugins/qe/agent.md"
 "src/dft_workbench/plugins/sumo/plugin.toml" = "dft_workbench/plugins/sumo/plugin.toml"
 "src/dft_workbench/plugins/sumo/tools.toml" = "dft_workbench/plugins/sumo/tools.toml"
 "src/dft_workbench/plugins/sumo/agent.md" = "dft_workbench/plugins/sumo/agent.md"
@@ -129,8 +141,13 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
 pythonpath = ["src"]
+markers = [
+    "unit: fast in-process tests (applied automatically unless marked subprocess or external_backend)",
+    "subprocess: tests that spawn external CLI, MCP, worker, shell, or OS child processes",
+    "external_backend: tests requiring optional local backends or private datasets (Sumo, PDF/OCR, private GaAs)",
+]
 
 [tool.coverage.run]
 source = ["dft_workbench"]

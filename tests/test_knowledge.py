@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import importlib.util
 import json
@@ -14,19 +13,26 @@ import time
 import types
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import Mock
 
 import pdf_fixtures
 import pytest
+from knowledge_fixtures import (
+    KnowledgeEnv,
+    _catalog,
+    _code,
+    _data,
+    _document,
+    _manifest,
+    _normalized_snapshot,
+    corpus,
+    knowledge_env,
+)
 
 from dft_workbench import Workbench
-from dft_workbench.core.config import Config
 from dft_workbench.core.errors import ErrorCode, WorkbenchError
 from dft_workbench.core.models import ResultEnvelope
-from dft_workbench.core.workspace import WorkspaceRegistry
 from dft_workbench.plugins.knowledge.catalog import load_catalog
-from dft_workbench.plugins.knowledge.chunking import Block, chunk_blocks
-from dft_workbench.plugins.knowledge.mineru_worker import ENGINE_CONFIG, REQUIRED_MODEL_PATHS
+from dft_workbench.plugins.knowledge.chunking import chunk_blocks
 from dft_workbench.plugins.knowledge.parsers import parse_docx, parse_html, parse_markdown
 from dft_workbench.plugins.knowledge.search import SEARCH_CURSOR_VERSION, SearchService, _body_dedup_key
 from dft_workbench.plugins.knowledge.store import DataRoot, open_read_only
@@ -39,195 +45,7 @@ from dft_workbench.plugins.knowledge.text import (
     tokenize,
 )
 
-VOCABULARY = """
-schema_version = "1.0"
-strategy_version = "cjk-seg-v1"
-
-[[parameters]]
-name = "ENCUT"
-topic = "convergence"
-aliases = ["cutoff energy"]
-zh = ["截断能"]
-summary = "Plane-wave cutoff."
-
-[[parameters]]
-name = "ISMEAR"
-topic = "scf"
-aliases = ["smearing method"]
-zh = ["展宽"]
-summary = "Occupation smearing."
-
-[[terms]]
-canonical = "fermi energy"
-en = ["Fermi energy", "Fermi level"]
-zh = ["费米能", "费米能级"]
-"""
-
-
-def _catalog(documents: str) -> str:
-    return (
-        """
-schema_version = "1.0"
-catalog_version = "test-1"
-
-[collections.vasp-preparation]
-title = "Test corpus"
-
-[collections.example]
-title = "Local test corpus"
-access = "local_private"
-
-[sources.vasp-wiki]
-title = "Test Wiki"
-kind = "official_manual"
-collection = "vasp-preparation"
-
-[sources.local]
-title = "Local notes"
-kind = "local_training"
-collection = "example"
-access = "local_private"
-redistribution = "local_only"
-
-"""
-        + documents
-    )
-
-
-def _document(
-    document_id: str,
-    title: str,
-    path: str,
-    *,
-    source: str = "vasp-wiki",
-    topics: tuple[str, ...] = ("convergence",),
-    parameters: tuple[str, ...] = (),
-    version_status: str = "unknown",
-    versions: tuple[str, ...] = (),
-    extra: str = "",
-) -> str:
-    topics_value = "[" + ", ".join(f'"{value}"' for value in topics) + "]"
-    params_value = "[" + ", ".join(f'"{value}"' for value in parameters) + "]"
-    versions_value = "[" + ", ".join(f'"{value}"' for value in versions) + "]"
-    return f"""
-[[documents]]
-id = "{document_id}"
-source_id = "{source}"
-title = "{title}"
-local_path = "{path}"
-topics = {topics_value}
-parameters = {params_value}
-version_status = "{version_status}"
-versions = {versions_value}
-{extra}
-"""
-
-
-class KnowledgeEnv:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.home = root / "home"
-        self.workspace = root / "workspace"
-        self.output = root / "output"
-        self.docs = root / "workspace" / "docs"
-        self.docs.mkdir(parents=True)
-        self.output.mkdir(parents=True)
-
-    def write_doc(self, name: str, text: str) -> str:
-        (self.docs / name).write_text(text, encoding="utf-8")
-        return f"docs/{name}"
-
-    def configure(self, documents: str, options: dict | None = None) -> Config:
-        catalog_dir = self.workspace / "catalog"
-        catalog_dir.mkdir(parents=True, exist_ok=True)
-        (catalog_dir / "sources.toml").write_text(_catalog(documents), encoding="utf-8")
-        (catalog_dir / "vocabulary.toml").write_text(VOCABULARY, encoding="utf-8")
-        registry = WorkspaceRegistry(Config.load(home=self.home))
-        if "test" not in {item.workspace_id for item in registry.list()}:
-            registry.add(name="test", path=self.workspace, workspace_id="test")
-        config = Config.load(home=self.home)
-        plugin_options = {
-            "workspace_id": "test",
-            "catalog_path": "catalog/sources.toml",
-            "vocabulary_path": "catalog/vocabulary.toml",
-            "fetch_delay_ms": 0,
-            "fetch_timeout_seconds": 10,
-            "pdf_python_executable": "",
-        }
-        plugin_options.update(options or {})
-        config.raw.setdefault("plugins", {})["knowledge"] = plugin_options
-        config.raw["security"]["output_root"] = str(self.output)
-        config.set_enabled_plugins(["knowledge"])
-        return config
-
-
-@pytest.fixture
-def knowledge_env(tmp_path: Path) -> KnowledgeEnv:
-    return KnowledgeEnv(tmp_path)
-
-
-@pytest.fixture
-def corpus(knowledge_env: KnowledgeEnv) -> tuple[KnowledgeEnv, Workbench]:
-    env = knowledge_env
-    encut_path = env.write_doc(
-        "encut.md",
-        "# ENCUT\n\nENCUT defines the plane-wave energy cutoff.\n\n"
-        "## Convergence\n\nThe convergence of the quantity of interest with respect to ENCUT must be checked.\n",
-    )
-    fold_path = env.write_doc(
-        "gaas.md",
-        "# GaAs 常规胞\n\nGaAs 常规胞的能带与原胞相比会出现折叠，不应误判为复制异常。\n\n"
-        "## 费米能\n\n绘图使用静态 SCF 的费米能作为能量零点。\n",
-    )
-    smear_path = env.write_doc(
-        "smear-unknown.md",
-        "# Smearing\n\nSmearing method and SIGMA width change the total energy of a metal.\n",
-    )
-    old_path = env.write_doc(
-        "smear-54.md",
-        "# Smearing in VASP 5.4\n\nSmearing method notes that apply to VASP 5.4 only.\n",
-    )
-    documents = "".join(
-        [
-            _document("doc-encut", "ENCUT page", encut_path, parameters=("ENCUT",)),
-            _document(
-                "doc-gaas",
-                "GaAs folding note",
-                fold_path,
-                source="local",
-                topics=("bands", "dos"),
-                version_status="verified",
-                versions=("6.5.0",),
-            ),
-            _document("doc-smear-unknown", "Smearing notes", smear_path, parameters=("ISMEAR",)),
-            _document(
-                "doc-smear-54",
-                "Smearing 5.4",
-                old_path,
-                parameters=("ISMEAR",),
-                version_status="declared",
-                versions=("5.4",),
-            ),
-        ]
-    )
-    env.configure(documents)
-    workbench = Workbench.from_config(home=env.home)
-    fetched = workbench.call("knowledge.fetch")
-    assert fetched.status.value == "ok", fetched.to_jsonable()
-    return env, workbench
-
-
-def _data(result) -> dict:
-    payload = result.to_jsonable()
-    assert payload["status"] in {"ok", "partial", "unknown"}, payload
-    return payload["data"]
-
-
-def _code(result) -> str:
-    payload = result.to_jsonable()
-    assert payload["status"] in {"invalid", "error"}, payload
-    return payload["errors"][0]["code"]
-
+__all__ = ["corpus", "knowledge_env"]
 
 _MISSING_BODY_SHA256 = object()
 
@@ -673,6 +491,146 @@ def test_no_answer_and_invalid_queries(corpus: tuple[KnowledgeEnv, Workbench]) -
     assert _code(unknown) == "KNOWLEDGE_REVISION_UNAVAILABLE"
 
 
+@pytest.fixture
+def questions(knowledge_env: KnowledgeEnv) -> Workbench:
+    env = knowledge_env
+    examples = {
+        "clean": "# Surface\n\nClean surface adsorption energy calculation.",
+        "reference": "# Reference\n\nSurface adsorption energy reference.",
+        "partial": "# Geometry\n\nSurface adsorption evidence.",
+        "other": "# Spectral\n\nXPS analysis uses an unrelated spectrum.",
+        "review": "# 对照\n\n条件。材料。费米能级。",
+        "general": "# 示例\n\n材料。结果。测量。",
+        "namespace": (
+            "# Examples\n\n## Intro\n\n" + "calc.review reports one cycle. " * 7
+            + "\n\n## Next\n\n" + "Archived pressure trace for a run. " * 7
+        ),
+        "unrelated": "# Other\n\nArchived pressure trace from a log.",
+    }
+    documents = []
+    for key, body in examples.items():
+        path = env.write_doc(key + ".md", body + "\n")
+        kwargs = {}
+        if key == "reference":
+            kwargs.update(version_status="declared", versions=("5.4",), topics=("scf",))
+        documents.append(_document(key, key, path, **kwargs))
+    env.configure("".join(documents))
+    work = Workbench.from_config(home=env.home)
+    _data(work.call("knowledge.fetch"))
+    return work
+
+
+def test_question_coverage_preserves_strict_matches_and_citations(questions):
+    def ask(query, **params):
+        return _data(questions.call("knowledge.search", query=query, **params))
+
+    strict = ask("What is the clean surface adsorption energy?")
+    assert strict["match_mode"] == "all_terms"
+    assert [h["document_id"] for h in strict["hits"]] == ["clean"]
+    broad = ask("How to evaluate clean surface adsorption energy?")
+    assert broad["match_mode"] == "term_coverage"
+    assert any("Partial matches" in w for w in broad["warnings"])
+    assert [h["document_id"] for h in broad["hits"]] == ["clean", "reference"]
+    assert not broad["terms"]["expansion_used"]
+    for hit in broad["hits"]:
+        assert "search_text" not in hit
+        read = _data(questions.call("knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]))
+        assert read["citation"]["revision_id"] == hit["revision_id"]
+        assert read["location"] == hit["location"]
+
+
+@pytest.mark.parametrize("query", [
+    "clean surface adsorption energy missing",
+    "How is XPS surface adsorption energy measured?",
+    "How is a surface adsorption energy without spin?",
+    "Why is surface adsorption energy not negative?",
+    "How is surface adsorption energy estimated for RELEASE_CODE?",
+    "How is surface adsorption energy estimated for 7?",
+    "Where are unknown surface data?",
+    "How is the surface adsorption energy sampled under different conditions?",
+    "How does the adsorbate trigger surface adsorption energy while changing lattice and magnetism over many cycles?",
+    "How can surface adsorption energy include 误差?",
+])
+def test_question_coverage_rejects_unsupported_conditions(questions, query):
+    data = _data(questions.call("knowledge.search", query=query))
+    assert not data["hits"] and data["match_mode"] == "none"
+
+
+def test_question_coverage_keeps_command_prefix_in_its_own_revision(questions):
+    data = _data(questions.call("knowledge.search", query="What is the archived pressure trace in CALC?"))
+    assert data["match_mode"] == "term_coverage"
+    assert [h["document_id"] for h in data["hits"]] == ["namespace"]
+    assert "another section" in data["warnings"][0]
+    _data(questions.call("knowledge.tombstone", document_id="namespace", reason="retired"))
+    assert not _data(questions.call("knowledge.search", query="What is the archived pressure trace in CALC?"))["hits"]
+
+
+def test_question_coverage_enforces_filter_and_cursor_identity(questions):
+    query = "How to evaluate clean surface adsorption energy?"
+
+    def ask(**options):
+        return _data(questions.call("knowledge.search", query=query, **options))
+
+    whole = ask()
+    first = ask(limit=1)
+    cursor = first["next_cursor"]
+    assert cursor
+    second = ask(limit=1, cursor=cursor)
+    assert second["next_cursor"] is None
+    assert first["hits"] + second["hits"] == whole["hits"]
+    assert _code(questions.call(
+        "knowledge.search", query="How to evaluate CLEAN surface adsorption energy?", limit=1, cursor=cursor,
+    )) == "KNOWLEDGE_QUERY_INVALID"
+    assert [h["document_id"] for h in ask(topic="scf")["hits"]] == ["reference"]
+    assert not ask(collection_id="example")["hits"]
+    assert not ask(source_type="method_paper")["hits"]
+    tagged = questions.call("knowledge.search", query=query, target_version="6.5.0").to_jsonable()
+    assert tagged["status"] == "partial"
+    assert [h["document_id"] for h in tagged["data"]["hits"]] == ["clean"]
+    assert tagged["data"]["hits"][0]["effective_version_status"] == "unknown"
+
+
+def test_long_chinese_question_drops_accidental_bigrams_and_prefers_reviewed_terms(questions):
+    def matches(query):
+        data = _data(questions.call("knowledge.search", query=query))
+        return [h["document_id"] for h in data["hits"]]
+
+    assert set(matches("材料")) == {"general", "review"}
+    assert matches("材料在超高压下如何发生相变") == []
+    assert matches("材料测量结果应该怎样记录") == ["general"]
+    assert matches("如何从测量结果判断费米能级")[:2] == ["review", "general"]
+
+
+def test_question_expansion_requires_a_whole_alias_before_candidate_limit(knowledge_env: KnowledgeEnv):
+    env = knowledge_env
+    unrelated = "# Glossary\n\n" + "\n\n".join(
+        f"## Entry {i}\n\n" + "energy " * 32 for i in range(420)
+    )
+    a = env.write_doc("common.md", unrelated)
+    b = env.write_doc("x.md", "# Grid\n\nThe Fermi-level reference comes from the uniform grid.")
+    c = env.write_doc("y.md", "# Sampling\n\nReport the Fermi reference energy together with the sampling.")
+    env.configure(_document("other", "Glossary", a) + _document("one", "Grid", b) + _document("two", "Sampling", c))
+    work = Workbench.from_config(home=env.home)
+    _data(work.call("knowledge.fetch"))
+    root = DataRoot(env.output)
+    active = root.read_active()
+    assert active["counts"]["chunks"] > 400
+    data = _data(work.call("knowledge.search", query="费米能级"))
+    assert data["match_mode"] == "expanded"
+    assert data["candidate_count"] == 2
+    assert {h["document_id"] for h in data["hits"]} == {"one", "two"}
+    assert not any(h["document_id"] == "other" for h in data["hits"])
+
+
+def test_question_expansion_budget_never_truncates_to_a_broader_alias():
+    from dft_workbench.plugins.knowledge.search import MAX_QUERY_TERMS, _expansion_expression
+
+    overlong = " ".join(f"word{i}" for i in range(MAX_QUERY_TERMS + 1))
+    assert _expansion_expression([overlong, "a", "red shift", "red shift"], ()) == '("red" AND "shift")'
+    assert _expansion_expression(["or", "the", overlong], ()) == ""
+    assert _expansion_expression(['red" OR shift*'], ()) == '("red" AND "shift")'
+
+
 def test_missing_index_reports_unavailable(knowledge_env: KnowledgeEnv) -> None:
     path = knowledge_env.write_doc("a.md", "# A\n\nSome text about ENCUT.\n")
     knowledge_env.configure(_document("doc-a", "A", path))
@@ -702,6 +660,7 @@ _MISSING_CURSOR_VERSION = object()
     [
         pytest.param(_MISSING_CURSOR_VERSION, id="legacy-missing"),
         pytest.param(1, id="older-version"),
+        pytest.param(3, id="before-coverage"),
         pytest.param(99, id="future-version"),
         pytest.param("2", id="string-version"),
         pytest.param(True, id="bool-is-not-int-version"),
@@ -863,6 +822,288 @@ def test_verify_reports_hashes_and_locations(corpus: tuple[KnowledgeEnv, Workben
     assert report["raw_failures"] == []
     assert report["chunk_location_failures"] == []
     assert report["ok"] is True
+
+
+@pytest.fixture
+def verification_archive(knowledge_env: KnowledgeEnv) -> tuple[KnowledgeEnv, Workbench, Path, Path]:
+    env = knowledge_env
+    sections = [f"## Part {i}\n\n" + f"Band sampling {i} 中文. " * 12 for i in range(5)]
+    source = env.write_doc("verify.md", "# Local verification\n\n" + "\n\n".join(sections))
+    env.configure(_document("local-check", "Example", source))
+    work = Workbench.from_config(home=env.home)
+    _data(work.call("knowledge.fetch"))
+    root = DataRoot(env.output)
+    active = root.read_active()
+    database = root.resolve(active["db_relative_path"], must_exist=True)
+    folder = next((root.normalized_dir / "local-check").glob("rv_*"))
+    assert len((folder / "chunks.jsonl").read_bytes().splitlines()) >= 3
+    return env, work, database, folder
+
+
+@pytest.mark.parametrize(
+    ("damage", "group"),
+    [
+        ("missing_raw", "raw"),
+        ("raw_content", "raw"),
+        ("raw_empty_path", "raw"),
+        ("wrong_directory", "normalized"),
+        ("missing_text", "normalized"),
+        ("missing_manifest", "normalized"),
+        ("missing_chunks", "normalized"),
+        ("bad_hash", "normalized"),
+        ("bad_policy", "normalized"),
+        ("bad_counts", "normalized"),
+        ("bad_utf8", "normalized"),
+        ("duplicate_key", "normalized"),
+        ("middle", "chunk_location"),
+        ("extra", "chunk_location"),
+        ("gap", "chunk_location"),
+        ("wrong_source_page", "chunk_location"),
+        ("chunk_sha", "chunk_location"),
+        ("db_sha", "chunk_location"),
+        ("db_ordinal", "chunk_location"),
+        ("db_heading", "chunk_location"),
+        ("db_location", "chunk_location"),
+    ],
+)
+def test_verify_detects_missing_and_inconsistent_sources(verification_archive, damage: str, group: str):
+    env, work, database, folder = verification_archive
+    manifest_path = folder / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    raw = env.output / manifest["raw_relative"]
+    body = folder / "document.txt"
+    segments = folder / "chunks.jsonl"
+    chunks = [json.loads(line) for line in segments.read_bytes().splitlines()]
+    confidential = "VERIFY_PRIVATE_TEXT"
+    if damage.startswith("missing_"):
+        {"raw": raw, "text": body, "manifest": manifest_path, "chunks": segments}[damage[8:]].rename(folder / "held")
+    elif damage == "raw_content":
+        raw.write_bytes(confidential.encode())
+    elif damage == "bad_utf8":
+        body.write_bytes(b"\xff")
+    elif damage == "duplicate_key":
+        manifest_path.write_bytes(b'{"byte_size":0,' + manifest_path.read_bytes()[1:])
+    elif damage in {"bad_hash", "bad_policy", "bad_counts"}:
+        if damage == "bad_hash":
+            manifest["content_sha256"] = "d" * 64
+        if damage == "bad_policy":
+            manifest["pipeline"]["policy"] = "2.0.0"
+        if damage == "bad_counts":
+            manifest["counts"]["characters"] += 1
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    elif damage == "middle":
+        text = body.read_text(encoding="utf-8")
+        start = chunks[1]["char_start"]
+        body.write_bytes((text[:start] + confidential + text[start + len(confidential):]).encode())
+    elif damage in {"extra", "gap", "wrong_source_page", "chunk_sha"}:
+        if damage == "extra":
+            chunks.append(chunks[-1])
+        if damage == "gap":
+            chunks.pop(1)
+        if damage == "wrong_source_page":
+            chunks[1]["page"] = 8
+        if damage == "chunk_sha":
+            chunks[1]["sha256"] = "c" * 64
+        segments.write_text("".join(json.dumps(c) + "\n" for c in chunks), encoding="utf-8")
+    else:
+        sql = {
+            "raw_empty_path": "UPDATE revisions SET raw_relative = ''",
+            "wrong_directory": "UPDATE revisions SET normalized_relative = 'knowledge/normalized/other'",
+            "db_sha": "UPDATE chunks SET body_sha256 = 'x' WHERE ordinal = 1",
+            "db_ordinal": "UPDATE chunks SET ordinal = 0 WHERE ordinal = 1",
+            "db_heading": "UPDATE chunks SET heading = 'VERIFY_PRIVATE_TEXT' WHERE ordinal = 1",
+            "db_location": "UPDATE chunks SET char_end = char_end+1 WHERE ordinal = 1",
+        }[damage]
+        db = sqlite3.connect(database)
+        try:
+            db.execute(sql)
+            db.commit()
+        finally:
+            db.close()
+    root = DataRoot(env.output)
+    before = {f: (f.stat().st_mtime_ns, hashlib.sha256(f.read_bytes()).digest())
+              for f in (database, root.active_path, *folder.glob("*"))}
+    report = _data(work.call("knowledge.verify"))
+    assert report["ok"] is False
+    assert report[f"{group}_failures"] and report["failure_counts"][group] >= 1
+    assert not list(root.staging_dir.glob("verify-*"))
+    assert all((f.stat().st_mtime_ns, hashlib.sha256(f.read_bytes()).digest()) == v for f, v in before.items())
+    saved = json.loads(next(root.reports_dir.glob("verify-*.json")).read_bytes())
+    assert all(saved[k] == value for k, value in report.items())
+    assert confidential not in json.dumps(saved) and str(folder) not in json.dumps(saved)
+    assert confidential not in (env.home / "logs/workbench.jsonl").read_text(encoding="utf-8")
+
+
+def test_verify_opens_published_index_read_only_and_checks_every_passage(verification_archive, monkeypatch):
+    env, work, database, _ = verification_archive
+    connect = sqlite3.connect
+    accesses = []
+
+    def trace(path, *args, **kwargs):
+        accesses.append((path, kwargs.get("uri")))
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    report = _data(work.call("knowledge.verify"))
+    assert report["ok"] and report["counts"]["chunks"] >= 3
+    assert report["chunk_locations_checked"] == report["chunk_locations_sampled"] == report["counts"]["chunks"]
+    assert report["normalized_revisions_checked"] == report["raw_snapshots_checked"] == 1
+    assert report["legacy_revisions"] == 0 and not any(report["failure_counts"].values())
+    published = [(str(p), uri) for p, uri in accesses if database.parent.name in str(p)]
+    assert published and all(uri and "mode=ro" in p for p, uri in published)
+    assert any("verify-" in str(p) for p, _ in accesses)
+    assert not list(DataRoot(env.output).staging_dir.glob("verify-*"))
+
+
+@pytest.mark.subprocess
+def test_verify_cli_nonzero_for_completed_negative_check(verification_archive):
+    env, _, _, folder = verification_archive
+
+    def invoke():
+        return subprocess.run(
+            [sys.executable, "-m", "dft_workbench", "--home", str(env.home),
+             "--config", str(env.home / "config.toml"), "--json", "knowledge", "verify"],
+            capture_output=True, timeout=30,
+        )
+
+    clean = invoke()
+    assert clean.returncode == 0 and json.loads(clean.stdout)["data"]["ok"]
+    (folder / "document.txt").rename(folder / "moved")
+    damaged = invoke()
+    assert damaged.returncode == 1 and not damaged.stderr
+    assert json.loads(damaged.stdout)["data"]["ok"] is False
+    DataRoot(env.output).active_path.rename(env.output / "held-active")
+    missing = invoke()
+    assert missing.returncode == 2 and not missing.stderr
+    assert json.loads(missing.stdout)["errors"][0]["code"] == "KNOWLEDGE_INDEX_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("policy", ["2.0.0", None])
+def test_verify_legacy_revision_directory_without_renumbering(verification_archive, policy):
+    env, work, database, folder = verification_archive
+    path = folder / "manifest.json"
+    m = json.loads(path.read_bytes())
+    initial = env.output / m["raw_relative"]
+    legacy = initial.parents[1] / folder.name / initial.name
+    legacy.parent.mkdir()
+    initial.rename(legacy)
+    m["raw_relative"] = legacy.relative_to(env.output).as_posix()
+    if policy is None:
+        m.pop("pipeline")
+    else:
+        m["pipeline"]["policy"] = policy
+    path.write_text(json.dumps(m), encoding="utf-8")
+    conn = sqlite3.connect(database)
+    try:
+        conn.execute("UPDATE revisions SET raw_relative=?, pipeline_fingerprint=?",
+                     (m["raw_relative"], m.get("pipeline", {}).get("fingerprint", "")))
+        conn.commit()
+    finally:
+        conn.close()
+    before = path.read_bytes()
+    report = _data(work.call("knowledge.verify"))
+    assert report["ok"] and report["legacy_revisions"] == 1 and path.read_bytes() == before
+    assert legacy.exists() and not initial.exists()
+
+
+def test_verify_overlapping_publication_refuses_stale_report(verification_archive, monkeypatch):
+    env, work, _, _ = verification_archive
+    original = DataRoot.read_active
+    reads = 0
+
+    def switch(data):
+        nonlocal reads
+        current = original(data)
+        reads += 1
+        if reads >= 2:
+            current["index_revision"] += 1
+        return current
+
+    monkeypatch.setattr(DataRoot, "read_active", switch)
+    assert _code(work.call("knowledge.verify")) == "KNOWLEDGE_INDEX_BUSY"
+    assert not list(DataRoot(env.output).reports_dir.glob("verify-*.json"))
+    assert not list(DataRoot(env.output).staging_dir.glob("verify-*"))
+
+
+@pytest.mark.parametrize("field", ["counts", "generation_id", "db_relative_path", "index_revision", "catalog_fingerprint"])
+def test_verify_checks_pointer_against_generation(verification_archive, field):
+    env, work, _, _ = verification_archive
+    root = DataRoot(env.output)
+    active = root.read_active()
+    active[field] = {"counts": {}, "index_revision": 2}.get(field, "hidden_path_marker")
+    root.publish(active)
+    result = work.call("knowledge.verify")
+    assert _code(result) == "KNOWLEDGE_SCHEMA_INVALID"
+    assert "hidden_path_marker" not in json.dumps(result.to_jsonable())
+    assert not list(root.reports_dir.glob("verify-*"))
+
+
+def test_verify_scratch_io_failure_is_safe(verification_archive, monkeypatch):
+    env, work, database, _ = verification_archive
+    original = sqlite3.connect
+    initial = hashlib.sha256(database.read_bytes()).digest()
+
+    def fail(path, *args, **kwargs):
+        if "verify-" in str(path) and "snapshot.sqlite" in str(path):
+            raise sqlite3.OperationalError("PRIVATE_MARKER")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", fail)
+    result = work.call("knowledge.verify")
+    assert _code(result) == "KNOWLEDGE_SCHEMA_INVALID"
+    assert "PRIVATE_MARKER" not in json.dumps(result.to_jsonable())
+    assert hashlib.sha256(database.read_bytes()).digest() == initial
+    assert not list(DataRoot(env.output).staging_dir.glob("verify-*"))
+
+
+def test_verify_same_fts_count_different_rowids_fails(verification_archive):
+    _, work, database, _ = verification_archive
+    db = sqlite3.connect(database)
+    try:
+        db.execute("UPDATE chunks SET rowid=40000 WHERE ordinal=1")
+        db.commit()
+    finally:
+        db.close()
+    assert _code(work.call("knowledge.verify")) == "KNOWLEDGE_SCHEMA_INVALID"
+
+
+def test_verify_bounded_errors_for_many_bad_passages(verification_archive, monkeypatch):
+    from dft_workbench.plugins.knowledge import verification
+
+    _, work, database, _ = verification_archive
+    monkeypatch.setattr(verification, "MAX_EXAMPLES", 2)
+    db = sqlite3.connect(database)
+    try:
+        db.execute("UPDATE chunks SET body_sha256='hidden_text'")
+        db.commit()
+    finally:
+        db.close()
+    result = _data(work.call("knowledge.verify"))
+    assert not result["ok"] and result["failure_counts"]["chunk_location"] == result["counts"]["chunks"]
+    assert len(result["chunk_location_failures"]) == result["failure_limit_per_group"] == 2
+    assert "hidden_text" not in json.dumps(result)
+
+
+def test_verify_handles_fragment_and_percent_in_workspace_path(tmp_path):
+    env = KnowledgeEnv(tmp_path / "索引 # 100%25")
+    path = env.write_doc("sample.md", "# Title\n\nReview an archived calculation.\n")
+    env.configure(_document("citations", "Read back", path))
+    work = Workbench.from_config(home=env.home)
+    _data(work.call("knowledge.fetch"))
+    assert _data(work.call("knowledge.verify"))["ok"]
+    assert _data(work.call("knowledge.search", query="archived"))["hits"]
+
+
+def test_verify_history_covers_superseded_and_withdrawn_records(verification_archive):
+    env, work, _, old = verification_archive
+    env.write_doc("verify.md", "# New title\n\nCheck a newer revision.\n")
+    _data(work.call("knowledge.fetch", force=True))
+    _data(work.call("knowledge.tombstone", document_id="local-check", reason="no longer used"))
+    report = _data(work.call("knowledge.verify"))
+    assert report["ok"] and report["normalized_revisions_checked"] == 2
+    (old / "document.txt").rename(old / "held")
+    assert not _data(work.call("knowledge.verify"))["ok"]
+    assert not _data(work.call("knowledge.search", query="newer"))["hits"]
 
 
 def test_runtime_bench_report_directory_failure_is_fixed_and_audited(
@@ -1324,6 +1565,7 @@ version_status = "unknown"
         raise AssertionError(payload)
 
 
+@pytest.mark.subprocess
 def test_cli_and_mcp_match_python(corpus: tuple[KnowledgeEnv, Workbench]) -> None:
     env, workbench = corpus
     python_payload = workbench.call("knowledge.search", query="ENCUT", limit=2).to_jsonable()
@@ -1431,11 +1673,7 @@ requires_ocr = pytest.mark.skipif(
 )
 
 
-def _manifest(env: KnowledgeEnv, document_id: str) -> dict:
-    paths = sorted((env.output / "knowledge" / "normalized" / document_id).glob("*/manifest.json"))
-    assert paths, document_id
-    candidates = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
-    return max(candidates, key=lambda item: item.get("fetched_at", ""))
+
 
 
 def _pdf_workspace(tmp_path: Path, names: tuple[str, ...], options: dict) -> tuple[KnowledgeEnv, Workbench]:
@@ -1476,6 +1714,8 @@ def _ocr_options(**overrides) -> dict:
     return options
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_mixed_pdf_keeps_native_text_and_adds_ocr(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -1511,6 +1751,8 @@ def test_mixed_pdf_keeps_native_text_and_adds_ocr(tmp_path: Path) -> None:
         assert any("\u4e00" <= char <= "\u9fff" for char in zh_hits[0]["snippet"])
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_pdf
 def test_ocr_disabled_keeps_native_and_reports_scanned_page(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -1529,6 +1771,8 @@ def test_ocr_disabled_keeps_native_and_reports_scanned_page(tmp_path: Path) -> N
     assert any("OCR" in warning for warning in mixed["warnings"])
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_pdf
 def test_ocr_backend_missing_keeps_native_and_fails_scanned(tmp_path: Path) -> None:
     options = _ocr_options(ocr_python_executable=str(tmp_path / "missing-python.exe"))
@@ -1544,6 +1788,8 @@ def test_ocr_backend_missing_keeps_native_and_fails_scanned(tmp_path: Path) -> N
                             mixed["revision_id"] / "document.txt").read_text(encoding="utf-8")
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_pdf
 def test_ocr_page_limit_is_reported_not_silent(tmp_path: Path) -> None:
     options = _ocr_options(ocr_max_pages=0)
@@ -1557,6 +1803,8 @@ def test_ocr_page_limit_is_reported_not_silent(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_pdf
 def test_bad_pdf_reports_stable_error(tmp_path: Path) -> None:
     env = KnowledgeEnv(tmp_path / "bad-pdf")
@@ -1570,1306 +1818,11 @@ def test_bad_pdf_reports_stable_error(tmp_path: Path) -> None:
     assert workbench.call("knowledge.status").status.value == "ok"
 
 
-# ------------------------------------------------------- MinerU adapter
-#
-# The optional MinerU backend is exercised end to end through its fixed worker,
-# but against a restricted fake site: only ``mineru.parser.parse`` and
-# ``pypdfium2`` exist, and every distribution identity comes from synthetic
-# dist-info. No upstream package, model asset or network access is required.
-
-MINERU_FAKE_VERSIONS = {
-    "mineru": "4.2.3",
-    "pypdfium2": "5.15.2",
-    "docvortex": "0.6.26",
-    "onnxruntime-directml": "1.24.4",
-    "onnxruntime": "1.24.4",
-    "onnxruntime-gpu": "1.24.4",
-    "numpy": "2.2.0",
-    "pillow": "11.0.0",
-}
-
-_FAKE_MINERU_PARSER = '''
-import json
-from pathlib import Path
-
-
-def _plan(path):
-    data = Path(path).read_bytes()
-    _, _, body = data.partition(b"\\n")
-    return json.loads(body.decode("utf-8"))
-
-
-class _Result:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def to_dict(self, skip_defaults=True):
-        return self._payload
-
-
-def _blocks(items):
-    blocks = []
-    for item in items:
-        if isinstance(item, str):
-            blocks.append({"type": "text", "content": [{"type": "text", "content": item}]})
-        else:
-            blocks.append(item)
-    return blocks
-
-
-def _indexes(page_range, count):
-    if not page_range:
-        return list(range(count))
-    indexes = []
-    for part in page_range.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            low, high = part.split("-", 1)
-            indexes.extend(range(int(low) - 1, int(high)))
-        else:
-            indexes.append(int(part) - 1)
-    return indexes
-
-
-def parse(path, *, tier="standard", ocr_mode="auto", image_analysis=True,
-          page_range="", source_context=None, vlm_config=None):
-    plan = _plan(path)
-    pages = plan["pages"]
-    if tier == "flash" and ocr_mode == "txt":
-        key = "native"
-        if plan.get("native_error"):
-            raise RuntimeError(plan["native_error"])
-    elif tier == "basic" and ocr_mode == "ocr":
-        key = "ocr"
-        if plan.get("ocr_error"):
-            raise RuntimeError(plan["ocr_error"])
-    else:
-        raise RuntimeError("unexpected tier")
-    return _Result({
-        "schema": "docvortex.middle",
-        "schema_version": "2.0",
-        "pages": [
-            {"page_idx": index, "blocks": _blocks(pages[index].get(key, []))}
-            for index in _indexes(page_range, len(pages))
-        ],
-    })
-'''
-
-_FAKE_PYPDFIUM2 = '''
-import json
-from pathlib import Path
-
-
-def _plan(path):
-    data = Path(path).read_bytes()
-    _, _, body = data.partition(b"\\n")
-    return json.loads(body.decode("utf-8"))
-
-
-class PdfDocument:
-    def __init__(self, path, password=None, autoclose=False):
-        self._plan = _plan(path)
-        self._closed = False
-
-    def __len__(self):
-        return len(self._plan["pages"])
-
-    def get_page_size(self, index):
-        sizes = self._plan.get("page_sizes") or [[612, 792]] * len(self._plan["pages"])
-        return tuple(sizes[index])
-
-    def close(self):
-        self._closed = True
-'''
-
-
-def _fake_pdf(plan: dict) -> bytes:
-    return b"%PDF-1.7\n" + json.dumps(plan, ensure_ascii=False).encode("utf-8")
-
-
-def _mineru_fake_site(root: Path) -> Path:
-    site = root / "site"
-    (site / "mineru").mkdir(parents=True)
-    (site / "mineru" / "__init__.py").write_text("__version__ = '4.2.3'\n", encoding="utf-8")
-    (site / "mineru" / "parser.py").write_text(_FAKE_MINERU_PARSER, encoding="utf-8")
-    (site / "pypdfium2").mkdir()
-    (site / "pypdfium2" / "__init__.py").write_text(_FAKE_PYPDFIUM2, encoding="utf-8")
-    for name, version in MINERU_FAKE_VERSIONS.items():
-        dist_info = site / f"{name.replace('-', '_')}-{version}.dist-info"
-        dist_info.mkdir()
-        (dist_info / "METADATA").write_text(
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
-            encoding="utf-8",
-        )
-    return site
-
-
-def _mineru_models(root: Path, *, corrupt: bool = False) -> tuple[Path, list[dict]]:
-    repo = root / "MinerU-4_models_onnx"
-    declared: dict[str, int] = {}
-    models: list[dict] = []
-    for index, relative in enumerate(REQUIRED_MODEL_PATHS):
-        path = repo / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = f"fake-mineru-model-{index:02d}\n".encode()
-        path.write_bytes(payload)
-        declared[relative] = len(payload)
-        models.append(
-            {
-                "name": f"MinerU-4_models_onnx/{relative}",
-                "sha256": hashlib.sha256(payload).hexdigest(),
-                "bytes": len(payload),
-            }
-        )
-    (repo / ".mineru_files.json").write_text(
-        json.dumps({"version": 1, "files": declared}, sort_keys=True), encoding="utf-8"
-    )
-    # Normal upstream cache growth outside the payload must not break readiness.
-    (repo / ".cache" / "huggingface").mkdir(parents=True)
-    (repo / ".cache" / "huggingface" / "blob").write_text("cache", encoding="utf-8")
-    (root / ".locks").mkdir()
-    (root / ".derived" / "ocr-rec").mkdir(parents=True)
-    (root / ".derived" / "ocr-rec" / "cache.bin").write_bytes(b"derived")
-    if corrupt:
-        first = repo / REQUIRED_MODEL_PATHS[0]
-        first.write_bytes(first.read_bytes() + b"tampered")
-    models.sort(key=lambda item: item["name"])
-    return root, models
-
-
-def _mineru_manifest(models: list[dict], **overrides) -> dict:
-    manifest = {
-        "schema_version": "1.0",
-        "engine": "mineru",
-        "engine_version": "4.2.3",
-        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        "dependencies": dict(MINERU_FAKE_VERSIONS),
-        "config": dict(ENGINE_CONFIG),
-        "models": models,
-    }
-    manifest.update(overrides)
-    return manifest
-
-
-def _mineru_workspace(
-    tmp_path: Path,
-    plan: dict,
-    *,
-    options: dict | None = None,
-    corrupt_models: bool = False,
-    manifest_overrides: dict | None = None,
-) -> tuple[KnowledgeEnv, Workbench]:
-    env = KnowledgeEnv(tmp_path / "mineru-env")
-    site = _mineru_fake_site(tmp_path / "mineru-site")
-    models, model_list = _mineru_models(tmp_path / "mineru-models", corrupt=corrupt_models)
-    manifest = _mineru_manifest(model_list, **(manifest_overrides or {}))
-    catalog = env.workspace / "catalog"
-    catalog.mkdir(parents=True, exist_ok=True)
-    (catalog / "mineru-model.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (env.docs / "paper.pdf").write_bytes(_fake_pdf(plan))
-    env.configure(
-        _document("doc-paper", "Paper", "docs/paper.pdf"),
-        {
-            "pdf_backend": "mineru",
-            "pdf_python_executable": sys.executable,
-            "mineru_site_packages": str(site),
-            "mineru_model_dir": str(models),
-            "mineru_model_manifest": "catalog/mineru-model.json",
-            "ocr_enabled": True,
-            "ocr_min_native_chars": 40,
-            "ocr_max_pages": 12,
-            "ocr_max_chars_per_page": 8000,
-            "ocr_max_render_pixels": 40_000_000,
-            "ocr_dpi": 200,
-            "mineru_timeout_seconds": 120,
-            **(options or {}),
-        },
-    )
-    return env, Workbench.from_config(home=env.home)
-
-
-def _two_page_plan() -> dict:
-    page_one = (
-        "ALPHAPAGEONE native text covers convergence checks, the plane-wave cutoff energy, "
-        "and the smearing method used for the total energy series. "
-    ) * 5
-    return {
-        "pages": [
-            {"native": [page_one], "ocr": []},
-            {
-                "native": ["SHORTNATIVETWO"],
-                "ocr": [
-                    "BETAPAGETWO optical character recognition recovered this scanned sentence "
-                    "about the silicon band gap and the total energy of the cell."
-                ],
-            },
-        ],
-        "page_sizes": [[612, 792], [612, 792]],
-    }
-
-
-def _short_scan_plan() -> dict:
-    return {
-        "pages": [
-            {"native": [], "ocr": ["BETAPAGETWO scanned text recovered only by OCR."]},
-        ],
-        "page_sizes": [[612, 792]],
-    }
-
-
-def _fetch_document(payload: dict, document_id: str = "doc-paper") -> dict:
-    return {item["document_id"]: item for item in payload["data"]["documents"]}[document_id]
-
-
-def _normalized_dir(env: KnowledgeEnv, document_id: str, revision_id: str) -> Path:
-    return env.output / "knowledge" / "normalized" / document_id / revision_id
-
-
-def test_page_bound_chunking_keeps_short_second_page_separate() -> None:
-    blocks = [
-        Block(kind="paragraph", text="A" * 1300, page=1),
-        Block(kind="paragraph", text="SHORT PAGE TWO", page=2),
-    ]
-    _, legacy = chunk_blocks(blocks)
-    assert len(legacy) == 1
-    assert legacy[0].page == 1
-    assert "SHORT PAGE TWO" in legacy[0].text
-    _, bounded = chunk_blocks(blocks, page_boundaries=True)
-    assert len(bounded) == 2
-    assert [chunk.page for chunk in bounded] == [1, 2]
-    assert "SHORT PAGE TWO" in bounded[1].text
-
-
-def test_mineru_two_page_native_and_ocr_keeps_page_numbers(tmp_path: Path) -> None:
-    env, workbench = _mineru_workspace(tmp_path, _two_page_plan())
-    payload = workbench.call("knowledge.fetch").to_jsonable()
-    assert payload["status"] == "ok", payload
-    result = _fetch_document(payload)
-    assert result["status"] == "parsed", result
-    manifest = _manifest(env, "doc-paper")
-    assert manifest["extraction"]["backend"] == "mineru"
-    pages = manifest["extraction"]["pages"]
-    assert [page["page"] for page in pages] == [1, 2]
-    assert [page["method"] for page in pages] == ["native", "native+ocr"]
-    assert manifest["extraction"]["mineru"]["tier_native"] == "flash"
-    assert manifest["extraction"]["mineru"]["ocr_mode_native"] == "txt"
-    assert manifest["extraction"]["mineru"]["tier_ocr"] == "basic"
-    assert manifest["extraction"]["mineru"]["ocr_mode_ocr"] == "ocr"
-    assert manifest["extraction"]["mineru"]["ocr_ok"] is True
-    pipeline = manifest["pipeline"]
-    assert pipeline["policy"] == "mineru-1.0.0"
-    assert pipeline["mineru"]["chunker"] == "page-bound-1.0.0"
-    assert pipeline["mineru"]["page_boundaries"] is True
-    assert pipeline["mineru"]["identity_status"] == "verified"
-    assert pipeline["mineru"]["model_status"] == "verified"
-    assert len(pipeline["mineru"]["models"]) == len(REQUIRED_MODEL_PATHS)
-    assert pipeline["ocr_identity_status"] == "disabled"  # no legacy OCR on this branch
-
-    directory = _normalized_dir(env, "doc-paper", manifest["revision_id"])
-    document_text = (directory / "document.txt").read_text(encoding="utf-8")
-    assert "ALPHAPAGEONE" in document_text
-    assert "BETAPAGETWO" in document_text
-    chunks = [
-        json.loads(line)
-        for line in (directory / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
-    page_two = [chunk for chunk in chunks if "BETAPAGETWO" in chunk["text"]]
-    assert page_two and all(chunk["page"] == 2 for chunk in page_two)
-    assert all("BETAPAGETWO" not in chunk["text"] for chunk in chunks if chunk["page"] != 2)
-
-    search = _data(workbench.call("knowledge.search", query="BETAPAGETWO"))
-    hit = next(item for item in search["hits"] if item["document_id"] == "doc-paper")
-    assert hit["location"]["page"] == 2
-    read = _data(
-        workbench.call("knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"])
-    )
-    assert read["location"]["page"] == 2
-    assert "BETAPAGETWO" in read["text"]
-    assert "ALPHAPAGEONE" not in read["text"]
-
-    shared = _data(workbench.call("knowledge.search", query="total energy", limit=20))
-    shared_hits = [hit for hit in shared["hits"] if hit["document_id"] == "doc-paper"]
-    assert [hit["location"]["page"] for hit in sorted(shared_hits, key=lambda item: item["location"]["page"])] == [1, 2]
-    by_page = {hit["location"]["page"]: hit for hit in shared_hits}
-    assert set(by_page) == {1, 2}
-    for page, marker in ((1, "ALPHAPAGEONE"), (2, "BETAPAGETWO")):
-        hit = by_page[page]
-        hit_has_ocr_warning = any("contains OCR text" in warning for warning in hit["warnings"])
-        assert hit_has_ocr_warning is (page == 2)
-        read = _data(
-            workbench.call(
-                "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-            )
-        )
-        assert read["location"]["page"] == page
-        assert marker in read["text"]
-        assert read["citation"]["document_id"] == "doc-paper"
-        assert read["citation"]["revision_id"] == manifest["revision_id"]
-        assert read["citation"]["content_sha256"] == manifest["content_sha256"]
-        read_has_ocr_warning = any("contains OCR text" in warning for warning in read["warnings"])
-        assert read_has_ocr_warning is (page == 2)
-    assert any("OCR misreads formulas" in warning for warning in manifest["warnings"])
-
-
-def test_mineru_status_reports_identity_and_limits(tmp_path: Path) -> None:
-    env, workbench = _mineru_workspace(tmp_path, _two_page_plan())
-    data = _data(workbench.call("knowledge.status"))
-    backend = data["pdf_backend"]
-    assert backend["backend"] == "mineru"
-    mineru = backend["mineru"]
-    assert mineru["enabled"] is True
-    assert mineru["status"] == "verified"
-    assert mineru["model_status"] == "verified"
-    assert mineru["ocr_effective"] is True
-    assert mineru["engine_version"] == "4.2.3"
-    assert mineru["dependencies"]["mineru"] == "4.2.3"
-    assert mineru["models"] == len(REQUIRED_MODEL_PATHS)
-    fetch = workbench.call("knowledge.fetch").to_jsonable()
-    assert fetch["status"] == "ok", fetch
-    manifest = _manifest(env, "doc-paper")
-    assert mineru["model_bytes"] == sum(item["bytes"] for item in manifest["pipeline"]["mineru"]["models"])
-    assert mineru["limits"]["pdf_max_pages"] == 400
-    assert backend["ocr"]["engine"] == "mineru"
-    assert backend["ocr"]["identity_status"] == "verified"
-
-
-@pytest.mark.parametrize(
-    "manifest_overrides",
-    [{"engine_version": "4.2.2"}, {"dependencies": MINERU_FAKE_VERSIONS | {"docvortex": "0.6.25"}}],
-)
-def test_mineru_engine_manifest_mismatch_disables_backend(tmp_path: Path, manifest_overrides: dict) -> None:
-    _, workbench = _mineru_workspace(tmp_path, _two_page_plan(), manifest_overrides=manifest_overrides)
-    payload = workbench.call("knowledge.fetch").to_jsonable()
-    result = _fetch_document(payload)
-    assert result["status"] == "failed"
-    assert result["error_code"] == "KNOWLEDGE_PDF_UNAVAILABLE"
-    assert "4.2.2" not in json.dumps(payload)
-    status = _data(workbench.call("knowledge.status"))
-    assert status["pdf_backend"]["mineru"]["status"] == "unavailable"
-    assert status["pdf_backend"]["mineru"]["enabled"] is True
-
-
-def test_mineru_model_tamper_keeps_native_text_and_flags_ocr(tmp_path: Path) -> None:
-    env, workbench = _mineru_workspace(tmp_path, _two_page_plan(), corrupt_models=True)
-    payload = workbench.call("knowledge.fetch").to_jsonable()
-    assert payload["status"] == "ok", payload
-    result = _fetch_document(payload)
-    assert result["status"] == "parsed", result
-    manifest = _manifest(env, "doc-paper")
-    assert manifest["pipeline"]["mineru"]["model_status"] == "model_mismatch"
-    assert manifest["extraction"]["pages"][1]["method"] == "native"
-    assert "OCR was not available" in manifest["extraction"]["pages"][1]["reason"]
-    assert any("do not match" in warning for warning in manifest["warnings"])
-    text = (_normalized_dir(env, "doc-paper", manifest["revision_id"]) / "document.txt").read_text(
-        encoding="utf-8"
-    )
-    assert "ALPHAPAGEONE" in text
-    assert "BETAPAGETWO" not in text
-
-
-def test_mineru_model_tamper_never_falls_back_to_legacy_ocr(tmp_path: Path) -> None:
-    env, workbench = _mineru_workspace(tmp_path, _short_scan_plan(), corrupt_models=True)
-    payload = workbench.call("knowledge.fetch").to_jsonable()
-    result = _fetch_document(payload)
-    assert result["status"] == "failed"
-    assert result["error_code"] == "KNOWLEDGE_OCR_MODEL_MISMATCH"
-    assert "BETAPAGETWO" not in json.dumps(payload)
-
-
-@pytest.mark.parametrize("with_native", [False, True], ids=["scanned", "mixed"])
-@pytest.mark.parametrize(
-    ("change", "error_code", "ocr_error"),
-    [
-        ("remove_directory", ErrorCode.KNOWLEDGE_OCR_UNAVAILABLE, "model_missing"),
-        ("remove_file", ErrorCode.KNOWLEDGE_OCR_UNAVAILABLE, "model_missing"),
-        ("tamper_file", ErrorCode.KNOWLEDGE_OCR_MODEL_MISMATCH, "model_mismatch"),
-    ],
-)
-def test_mineru_model_changes_after_probe(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    with_native: bool,
-    change: str,
-    error_code: ErrorCode,
-    ocr_error: str,
-) -> None:
-    from dft_workbench.plugins.knowledge import build
-
-    plan = _two_page_plan() if with_native else _short_scan_plan()
-    if with_native:
-        plan["pages"][1]["native"] = []
-    env, workbench = _mineru_workspace(tmp_path, plan)
-    parse = build.parse_pdf_mineru
-
-    def change_models_then_parse(path, **kwargs):
-        assert kwargs["identity"]["status"] == "verified"
-        assert kwargs["identity"]["ocr_effective"] is True
-        model_dir = Path(kwargs["options"]["mineru_model_dir"])
-        model = model_dir / "MinerU-4_models_onnx" / REQUIRED_MODEL_PATHS[0]
-        if change == "remove_directory":
-            model_dir.rename(model_dir.with_name("removed-models"))
-        elif change == "remove_file":
-            model.unlink()
-        else:
-            model.write_bytes(b"x" * model.stat().st_size)
-        return parse(path, **kwargs)
-
-    monkeypatch.setattr(build, "parse_pdf_mineru", change_models_then_parse)
-    fetch = workbench.call("knowledge.fetch").to_jsonable()
-    result = _fetch_document(fetch)
-    if not with_native:
-        assert result["status"] == "failed"
-        assert result["error_code"] == error_code
-        assert not list((env.output / "knowledge" / "normalized").rglob("manifest.json"))
-        return
-
-    assert result["status"] == "parsed", fetch
-    manifest = _manifest(env, "doc-paper")
-    extraction = manifest["extraction"]
-    assert [page["method"] for page in extraction["pages"]] == ["native", "none"]
-    assert extraction["mineru"]["ocr_error"] == ocr_error
-    assert extraction["mineru"]["ocr_attempted"] is False
-    assert any("native text was preserved" in warning for warning in manifest["warnings"])
-    text = (_normalized_dir(env, "doc-paper", manifest["revision_id"]) / "document.txt").read_text("utf-8")
-    assert "ALPHAPAGEONE" in text
-    assert "BETAPAGETWO" not in text
-
-
-@pytest.mark.parametrize("failure", ["CreateJobObjectW", "SetInformationJobObject"])
-def test_mineru_job_setup_failure_is_unavailable_before_launch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
-) -> None:
-    from dft_workbench.plugins.knowledge import mineru
-
-    env, workbench = _mineru_workspace(tmp_path, _two_page_plan())
-    api = Mock()
-    api.CreateJobObjectW.return_value = 123
-    api.SetInformationJobObject.return_value = 1
-    getattr(api, failure).return_value = 0
-    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api))
-    popen = Mock(side_effect=AssertionError("worker started without process containment"))
-    monkeypatch.setattr(mineru.subprocess, "Popen", popen)
-
-    status = _data(workbench.call("knowledge.status"))["pdf_backend"]["mineru"]
-    assert status["status"] == "unavailable"
-    assert status["error"] == "MinerU identity probe failed"
-    fetch = workbench.call("knowledge.fetch").to_jsonable()
-    assert _fetch_document(fetch)["error_code"] == ErrorCode.KNOWLEDGE_PDF_UNAVAILABLE
-    assert getattr(api, failure).call_count == 2
-    if failure == "SetInformationJobObject":
-        assert api.CloseHandle.call_count == 2
-    else:
-        api.SetInformationJobObject.assert_not_called()
-        api.CloseHandle.assert_not_called()
-    popen.assert_not_called()
-    assert not list((env.output / "knowledge" / "staging" / "mineru").glob("job-*"))
-    assert capsys.readouterr() == ("", "")
-
-
-def test_mineru_fixed_render_dpi_controls_admission_and_revision(tmp_path: Path) -> None:
-    plan = {
-        "pages": _short_scan_plan()["pages"] * 2,
-        "page_sizes": [[360, 360], [360, 361]],
-    }
-    revisions = []
-    for legacy_dpi in (72, 600):
-        env, workbench = _mineru_workspace(
-            tmp_path / str(legacy_dpi),
-            plan,
-            options={"ocr_dpi": legacy_dpi, "ocr_max_render_pixels": 1_000_000},
-        )
-        status = _data(workbench.call("knowledge.status"))["pdf_backend"]
-        assert status["ocr"]["limits"]["dpi"] == 200
-        assert status["mineru"]["limits"]["ocr_dpi"] == 200
-        fetch = workbench.call("knowledge.fetch").to_jsonable()
-        assert fetch["status"] == "ok", fetch
-        manifest = _manifest(env, "doc-paper")
-        assert manifest["pipeline"]["ocr_dpi"] == 200
-        assert manifest["pipeline"]["mineru"]["limits"]["ocr_dpi"] == 200
-        revisions.append((manifest["pipeline"]["fingerprint"], manifest["revision_id"]))
-        first, second = manifest["extraction"]["pages"]
-        assert first["method"] == "ocr"
-        assert second["method"] == "none"
-        assert second["reason"] == "page exceeds the OCR pixel limit"
-    assert revisions[0] == revisions[1]
-
-
-def test_mineru_limits_are_visible_and_bounded(tmp_path: Path) -> None:
-    page_env, page_workbench = _mineru_workspace(
-        tmp_path / "page-limit", _two_page_plan(), options={"pdf_max_pages": 1}
-    )
-    payload = page_workbench.call("knowledge.fetch").to_jsonable()
-    assert _fetch_document(payload)["status"] == "parsed", payload
-    manifest = _manifest(page_env, "doc-paper")
-    assert [page["page"] for page in manifest["extraction"]["pages"]] == [1]
-    assert manifest["extraction"]["mineru"]["page_count"] == 2
-    assert any("Page limit reached" in warning for warning in manifest["warnings"])
-
-    plan = {
-        "pages": [
-            {"native": ["ALPHAPAGESCANNED long native text for the first page only." * 2], "ocr": []},
-            {"native": [], "ocr": ["BETAPAGETWO scanned text for the second page."]},
-        ],
-        "page_sizes": [[612, 792], [612, 792]],
-    }
-    ocr_env, ocr_workbench = _mineru_workspace(
-        tmp_path / "ocr-page-limit", plan, options={"ocr_max_pages": 0}
-    )
-    payload = ocr_workbench.call("knowledge.fetch").to_jsonable()
-    assert _fetch_document(payload)["status"] == "parsed", payload
-    manifest = _manifest(ocr_env, "doc-paper")
-    assert manifest["extraction"]["pages"][1]["method"] == "none"
-    assert "OCR page limit" in manifest["extraction"]["pages"][1]["reason"]
-    assert any("OCR page limit" in warning for warning in manifest["warnings"])
-
-    pixel_env, pixel_workbench = _mineru_workspace(
-        tmp_path / "pixel-limit", plan, options={"ocr_max_render_pixels": 100_000}
-    )
-    payload = pixel_workbench.call("knowledge.fetch").to_jsonable()
-    assert _fetch_document(payload)["status"] == "parsed", payload
-    manifest = _manifest(pixel_env, "doc-paper")
-    assert "pixel limit" in manifest["extraction"]["pages"][1]["reason"]
-
-    char_plan = {
-        "pages": [{"native": ["ALPHACHARLIMIT " + "word " * 200], "ocr": []}],
-        "page_sizes": [[612, 792]],
-    }
-    char_env, char_workbench = _mineru_workspace(
-        tmp_path / "char-limit", char_plan, options={"ocr_max_chars_per_page": 100}
-    )
-    payload = char_workbench.call("knowledge.fetch").to_jsonable()
-    assert _fetch_document(payload)["status"] == "parsed", payload
-    manifest = _manifest(char_env, "doc-paper")
-    assert manifest["extraction"]["pages"][0]["truncated"] is True
-    text = (_normalized_dir(char_env, "doc-paper", manifest["revision_id"]) / "document.txt").read_text(
-        encoding="utf-8"
-    )
-    assert len(text) <= 100
-
-
-def test_mineru_errors_do_not_leak_upstream_exceptions(tmp_path: Path) -> None:
-    secret = "SECRET_UPSTREAM_PATH_C:/private/model.onnx"
-    env, workbench = _mineru_workspace(tmp_path / "native-error", _two_page_plan() | {"native_error": secret})
-    payload = workbench.call("knowledge.fetch").to_jsonable()
-    result = _fetch_document(payload)
-    assert result["status"] == "failed"
-    assert result["error_code"] == "KNOWLEDGE_PARSE_FAILED"
-    assert secret not in json.dumps(payload)
-    assert "Traceback" not in json.dumps(payload)
-
-    ocr_plan = _two_page_plan()
-    ocr_plan["ocr_error"] = secret
-    ocr_plan["pages"][1]["native"] = []
-    ocr_env, ocr_workbench = _mineru_workspace(tmp_path / "ocr-error", ocr_plan)
-    payload = ocr_workbench.call("knowledge.fetch").to_jsonable()
-    assert payload["status"] == "ok", payload
-    manifest = _manifest(ocr_env, "doc-paper")
-    assert manifest["extraction"]["pages"][1]["method"] == "none"
-    assert manifest["extraction"]["mineru"]["ocr_error"] == "parse_failed"
-    assert any("OCR pass failed" in warning for warning in manifest["warnings"])
-    assert secret not in json.dumps(manifest)
-    assert secret not in json.dumps(payload)
-
-
-def test_mineru_does_not_change_legacy_non_pdf_status(tmp_path: Path) -> None:
-    env = KnowledgeEnv(tmp_path / "native-status")
-    path = env.write_doc("note.md", "# Note\n\nENCUT text for status.\n")
-    env.configure(_document("doc-note", "Note", path), {"pdf_backend": "native"})
-    workbench = Workbench.from_config(home=env.home)
-    data = _data(workbench.call("knowledge.status"))
-    assert data["pdf_backend"]["backend"] == "native"
-    assert data["pdf_backend"]["mineru"]["enabled"] is False
-    assert data["pdf_backend"]["mineru"]["status"] == "disabled"
-
-
-def test_pipeline_change_creates_new_revision_without_rewriting_history(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("id.md", "# ENCUT\n\nENCUT convergence text for identity.\n")
-    documents = _document("doc-id", "Identity", path, parameters=("ENCUT",))
-    knowledge_env.configure(documents, {"ocr_enabled": False})
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch", force=True).status.value == "ok"
-    first = _manifest(knowledge_env, "doc-id")
-    first_hit = _data(workbench.call("knowledge.search", query="ENCUT"))["hits"][0]
-    first_text = _data(
-        workbench.call("knowledge.read", collection_id=first_hit["collection_id"], chunk_id=first_hit["chunk_id"])
-    )["text"]
-
-    # Changing a pipeline input (here: enabling OCR) must create a new revision,
-    # not rewrite the text behind the existing chunk id.
-    knowledge_env.configure(documents, {"ocr_enabled": True, "ocr_engine": "rapidocr"})
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch", document_ids=["doc-id"], force=True).status.value == "ok"
-    manifests = [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in (knowledge_env.output / "knowledge" / "normalized" / "doc-id").glob("*/manifest.json")
-    ]
-    assert len(manifests) == 2
-    second = next(item for item in manifests if item["revision_id"] != first["revision_id"])
-    assert second["revision_id"] != first["revision_id"]
-    assert second["content_sha256"] == first["content_sha256"]
-    historical = _data(
-        workbench.call("knowledge.read", collection_id=first_hit["collection_id"], chunk_id=first_hit["chunk_id"])
-    )
-    assert historical["stale"] is True
-    assert historical["text"] == first_text
-    assert historical["revision_id"] == first["revision_id"]
-
-
-def test_mineru_backend_keeps_non_pdf_policy_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Selecting MinerU must not move Markdown/text revision identities.
-
-    The legacy policy fingerprint includes the verified OCR identity. A service
-    configured for MinerU must lazily resolve that same identity for every
-    non-MinerU document instead of recording a synthetic "disabled" value, and
-    it must never start the MinerU probe for them.
-    """
-
-    def build_env(root: Path, options: dict) -> tuple[KnowledgeEnv, Workbench]:
-        env = KnowledgeEnv(root)
-        path = env.write_doc("notes.md", "# ENCUT\n\nENCUT convergence notes for identity.\n")
-        env.configure(_document("doc-notes", "Notes", path), options)
-        return env, Workbench.from_config(home=env.home)
-
-    shared = {"ocr_enabled": True, "ocr_engine": "rapidocr"}
-    native_env, native_workbench = build_env(tmp_path / "native", dict(shared))
-    mineru_env, mineru_workbench = build_env(
-        tmp_path / "mineru",
-        {**shared, "pdf_backend": "mineru", "mineru_model_dir": str(tmp_path / "missing-models")},
-    )
-
-    import dft_workbench.plugins.knowledge.services as knowledge_services
-
-    def _unexpected(*args, **kwargs):
-        raise AssertionError("a non-PDF document must not probe MinerU")
-
-    monkeypatch.setattr(knowledge_services, "load_mineru_identity", _unexpected)
-
-    native_payload = native_workbench.call("knowledge.fetch").to_jsonable()
-    mineru_payload = mineru_workbench.call("knowledge.fetch").to_jsonable()
-    assert native_payload["status"] == "ok", native_payload
-    assert mineru_payload["status"] == "ok", mineru_payload
-    native_manifest = _manifest(native_env, "doc-notes")
-    mineru_manifest = _manifest(mineru_env, "doc-notes")
-    assert mineru_manifest["revision_id"] == native_manifest["revision_id"]
-    assert mineru_manifest["pipeline"] == native_manifest["pipeline"]
-    assert native_manifest["pipeline"]["ocr_identity_status"] == "unavailable"
-    assert native_manifest["pipeline"]["ocr_identity_sha"] == "unavailable"
-
-
-def test_writer_lock_covers_fetch_and_tombstone(corpus: tuple[KnowledgeEnv, Workbench]) -> None:
-    _, workbench = corpus
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    data_root = DataRoot(workbench.config.security.output_root)
-    with data_root.writer_lock():
-        fetch = workbench.call("knowledge.fetch", document_ids=["doc-encut"]).to_jsonable()
-        tombstone = workbench.call("knowledge.tombstone", document_id="doc-encut", reason="lock test").to_jsonable()
-    assert fetch["status"] == "error"
-    assert fetch["errors"][0]["code"] == "KNOWLEDGE_INDEX_BUSY"
-    assert tombstone["status"] == "error"
-    assert tombstone["errors"][0]["code"] == "KNOWLEDGE_INDEX_BUSY"
-
-
-def test_withdrawn_catalog_entry_is_excluded_and_reports_tombstone(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("old.md", "# Wrong note\n\nX-point copy anomaly explanation that was corrected.\n")
-    documents = _document("doc-old", "Old note", path)
-    knowledge_env.configure(documents)
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    hit = _data(workbench.call("knowledge.search", query="anomaly"))["hits"][0]
-
-    withdrawn = _document(
-        "doc-old",
-        "Old note",
-        path,
-        extra='withdrawn = true\nwithdrawn_reason = "corrected by the reviewed report"\nsuperseded_by = "doc-new"',
-    )
-    knowledge_env.configure(withdrawn)
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.rebuild").status.value == "ok"
-    assert _data(workbench.call("knowledge.search", query="anomaly"))["hits"] == []
-    failure = workbench.call(
-        "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-    ).to_jsonable()
-    assert failure["status"] == "error"
-    assert failure["errors"][0]["code"] == "KNOWLEDGE_REVISION_UNAVAILABLE"
-    assert failure["errors"][0]["details"]["status"] == "tombstoned"
-    assert "corrected" in failure["errors"][0]["details"]["reason"]
-    sources = _data(workbench.call("knowledge.sources"))
-    item = next(entry for entry in sources["documents"] if entry["document_id"] == "doc-old")
-    assert item["withdrawn"] is True
-    assert item["superseded_by"] == "doc-new"
-
-
-def test_catalog_metadata_change_forces_normalized_reload_without_rewriting(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("catalog-meta.md", "# Parsed heading\n\nENCUT metadata migration text.\n")
-    knowledge_env.configure(
-        _document(
-            "doc-meta", "Initial catalog title", path, parameters=("ENCUT",),
-            version_status="declared", versions=("6.4",),
-        )
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    original_hit = _data(workbench.call("knowledge.search", query="metadata migration"))["hits"][0]
-    original_snapshot = _normalized_snapshot(knowledge_env, "doc-meta", original_hit["revision_id"])
-
-    updated = _document(
-        "doc-meta",
-        "Current directory title",
-        path,
-        topics=("troubleshooting",),
-        parameters=("ENCUT", "ISMEAR"),
-        version_status="verified",
-        versions=("6.5.0",),
-        extra=(
-            'collection = "example"\n'
-            'kind = "verified_case"\n'
-            'access = "local_private"\n'
-            'redistribution = "local_only"\n'
-            'version_evidence = "Reviewed against VASP 6.5.0."\n'
-            'reviewed_at = "2026-11-12"'
-        ),
-    )
-    knowledge_env.configure(updated)
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    rebuilt = workbench.call("knowledge.rebuild", incremental=True).to_jsonable()
-    assert rebuilt["status"] == "ok", rebuilt
-    assert rebuilt["data"]["reused_revisions"] == 0
-    assert _normalized_snapshot(knowledge_env, "doc-meta", original_hit["revision_id"]) == original_snapshot
-
-    hits = _data(
-        workbench.call(
-            "knowledge.search",
-            query="metadata migration",
-            collection_id="example",
-            source_type="verified_case",
-        )
-    )["hits"]
-    assert len(hits) == 1
-    assert hits[0]["title"] == "Current directory title"
-    assert hits[0]["access"] == "local_private"
-    assert hits[0]["redistribution"] == "local_only"
-    read = _data(
-        workbench.call(
-            "knowledge.read",
-            collection_id="example",
-            chunk_id=hits[0]["chunk_id"],
-        )
-    )
-    assert read["title"] == "Current directory title"
-    assert read["access"] == "local_private"
-    assert _data(
-        workbench.call("knowledge.search", query="metadata migration", target_version="6.5")
-    )["hits"] == []
-
-    from dft_workbench.plugins.knowledge.store import DataRoot, open_read_only
-
-    data_root = DataRoot(knowledge_env.output)
-    active = data_root.read_active()
-    connection = open_read_only(data_root.resolve(active["db_relative_path"], must_exist=True))
-    try:
-        document = connection.execute(
-            "SELECT title, collection_id, access, redistribution FROM documents WHERE document_id = ?",
-            ("doc-meta",),
-        ).fetchone()
-        revision = connection.execute(
-            "SELECT title, collection_id, source_type, version_status, versions, version_evidence, topics, "
-            "reviewed_at FROM revisions WHERE revision_id = ?",
-            (original_hit["revision_id"],),
-        ).fetchone()
-    finally:
-        connection.close()
-    assert tuple(document) == ("Current directory title", "example", "local_private", "local_only")
-    assert revision["title"] == "Current directory title"
-    assert revision["collection_id"] == "example"
-    assert revision["source_type"] == "verified_case"
-    assert revision["version_status"] == "verified"
-    assert json.loads(revision["versions"]) == ["6.5.0"]
-    assert revision["version_evidence"] == "Reviewed against VASP 6.5.0."
-    assert json.loads(revision["topics"]) == ["troubleshooting"]
-    assert revision["reviewed_at"] == "2026-11-12"
-
-
-def test_live_catalog_classification_and_unknown_applicability_preserve_old_citation(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("review.md", "# Fixture\n\nAUDITKEYWORD in a source passage.\n")
-    other = knowledge_env.write_doc("another.md", "# Fixture\n\nAUDITKEYWORD in another passage.\n")
-    other_document = _document("doc-other", "Control", other)
-    knowledge_env.configure(
-        _document("doc-review", "Reviewed note", path, version_status="verified", versions=("6.5.0",)) + other_document
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    query = "AUDITKEYWORD"
-    original = _data(workbench.call("knowledge.search", query=query, source_type="official_manual"))
-    hit = next(item for item in original["hits"] if item["document_id"] == "doc-review")
-    cursor = _data(workbench.call("knowledge.search", query=query, limit=1))["next_cursor"]
-    assert cursor
-    read_args = {"chunk_id": hit["chunk_id"], "collection_id": hit["collection_id"]}
-    read_before = _data(workbench.call("knowledge.read", **read_args))
-
-    changed_document = _document("doc-review", "Reclassified note", path, extra='kind = "verified_case"')
-    knowledge_env.configure(changed_document + other_document)
-    result = workbench.call("knowledge.search", query=query, source_type="verified_case", target_version="6.5.0")
-    assert result.status.value == "partial"
-    assert result.warnings
-    (updated,) = result.data["hits"]
-    assert updated["chunk_id"] == hit["chunk_id"]
-    assert updated["source_type"] == "official_manual"
-    assert updated["catalog_metadata"]["source_type"] == "verified_case"
-    assert updated["applies_to"]["status"] == "verified"
-    assert updated["catalog_metadata"]["applies_to"]["status"] == updated["effective_version_status"] == "unknown"
-    old_filter = _data(workbench.call("knowledge.search", query=query, source_type="official_manual"))
-    assert {item["document_id"] for item in old_filter["hits"]} == {"doc-other"}
-    assert workbench.call("knowledge.search", query=query, limit=1, cursor=cursor).errors[0].code == "KNOWLEDGE_QUERY_INVALID"
-    assert _data(workbench.call("knowledge.read", **read_args))["citation"] == read_before["citation"]
-
-    knowledge_env.configure(changed_document + 'withdrawn = true\nwithdrawn_reason = "pending review"\n' + other_document)
-    assert _data(workbench.call("knowledge.search", query=query, source_type="verified_case"))["hits"] == []
-    denied = workbench.call("knowledge.read", **read_args)
-    assert denied.errors[0].code == "KNOWLEDGE_REVISION_UNAVAILABLE"
-    assert denied.errors[0].details["status"] == "tombstoned"
-
-
-def test_catalog_withdrawal_denies_live_search_and_historical_read(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("withdraw-live.md", "# ENCUT\n\nWithdraw live source passage.\n")
-    knowledge_env.configure(_document("doc-live", "Live catalog entry", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    hit = _data(workbench.call("knowledge.search", query="withdraw live"))["hits"][0]
-
-    knowledge_env.configure(
-        _document(
-            "doc-live",
-            "Live catalog entry",
-            path,
-            extra='withdrawn = true\nwithdrawn_reason = "withdrawn pending review"',
-        )
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert _data(workbench.call("knowledge.search", query="withdraw live"))["hits"] == []
-    denied = workbench.call(
-        "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-    ).to_jsonable()
-    assert denied["errors"][0]["code"] == "KNOWLEDGE_REVISION_UNAVAILABLE"
-    assert denied["errors"][0]["details"]["status"] == "tombstoned"
-    assert "withdrawn pending review" in denied["errors"][0]["details"]["reason"]
-
-
-@pytest.mark.parametrize("original_status,original_versions", [("declared", ("6.4",)), ("unknown", ())])
-def test_target_version_respects_both_revision_and_current_catalog(
-    knowledge_env: KnowledgeEnv, original_status: str, original_versions: tuple[str, ...]
-) -> None:
-    path = knowledge_env.write_doc("version-source.md", "# ENCUT\n\nVERSIONBOUNDARY source passage.\n")
-    knowledge_env.configure(
-        _document("doc-version", "Version source", path, version_status=original_status, versions=original_versions)
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    knowledge_env.configure(
-        _document("doc-version", "Version source", path, version_status="verified", versions=("6.5",))
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    for rebuild in (False, True):
-        if rebuild:
-            assert workbench.call("knowledge.rebuild", incremental=True).status.value == "ok"
-        result = workbench.call("knowledge.search", query="VERSIONBOUNDARY", target_version="6.5").to_jsonable()
-        hits = result["data"]["hits"]
-        if original_status == "declared":
-            assert hits == []
-        else:
-            assert result["status"] == "partial"
-            assert len(hits) == 1
-            assert hits[0]["applies_to"]["status"] == "unknown"
-            assert hits[0]["catalog_metadata"]["applies_to"]["status"] == "verified"
-        assert all(hit["applies_to"]["compatible"] for hit in hits)
-    # The snapshot being unknown does not bypass a current catalog restriction.
-    knowledge_env.configure(
-        _document("doc-version", "Version source", path, version_status="declared", versions=("6.4",))
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert _data(workbench.call("knowledge.search", query="VERSIONBOUNDARY", target_version="6.5"))["hits"] == []
-
-
-def test_catalog_source_change_preserves_original_revision_citation(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("original.md", "# ENCUT\n\nCITATIONPROOF original source.\n")
-    knowledge_env.configure(_document("doc-citation", "Original title", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    first_hit = _data(workbench.call("knowledge.search", query="CITATIONPROOF"))["hits"][0]
-    first_read = _data(workbench.call("knowledge.read", collection_id="vasp-preparation", chunk_id=first_hit["chunk_id"]))
-    snapshot = _normalized_snapshot(knowledge_env, "doc-citation", first_hit["revision_id"])
-    new_path = knowledge_env.write_doc("replacement.md", "# ENCUT\n\nUnfetched replacement source.\n")
-    knowledge_env.configure(
-        _document(
-            "doc-citation", "Current title", new_path, source="local",
-            version_status="verified", versions=("6.5.0",),
-            extra='collection = "vasp-preparation"\nurl = "https://example.invalid/new-source"\n'
-            'reviewed_at = "2026-11-12"\nversion_evidence = "Current catalog declaration"',
-        )
-    )
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    # Both live overlays and a rebuilt index must keep the captured citation.
-    for rebuild in (False, True):
-        if rebuild:
-            assert workbench.call("knowledge.rebuild", incremental=True).status.value == "ok"
-        hit = _data(workbench.call("knowledge.search", query="CITATIONPROOF"))["hits"][0]
-        read = _data(workbench.call("knowledge.read", collection_id="vasp-preparation", chunk_id=hit["chunk_id"]))
-        assert hit["location"] == first_hit["location"]
-        assert read["location"] == first_read["location"]
-        assert read["citation"] == first_read["citation"]
-        assert read["applies_to"] == first_read["applies_to"]
-        assert read["applies_to"]["status"] == "unknown"
-        assert read["catalog_metadata"]["source_id"] == "local"
-        assert read["catalog_metadata"]["applies_to"]["status"] == "verified"
-        assert read["source_id"] == "vasp-wiki"
-        assert read["source_type"] == "official_manual"
-        assert hit["source_type"] == "official_manual"
-        assert _normalized_snapshot(knowledge_env, "doc-citation", hit["revision_id"]) == snapshot
-
-
-@pytest.mark.parametrize("state_name", ["tombstones.json", "current.json"])
-@pytest.mark.parametrize("state_content", [None, "{broken"])
-def test_invalid_state_path_is_not_treated_as_missing(
-    corpus: tuple[KnowledgeEnv, Workbench], state_name: str, state_content: str | None
-) -> None:
-    env, workbench = corpus
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    data = DataRoot(env.output)
-    hit = _data(workbench.call("knowledge.search", query="ENCUT"))["hits"][0]
-    state_path = data.locks_dir / state_name
-    state_path.unlink(missing_ok=True)
-    if state_content is None:
-        state_path.mkdir()
-    else:
-        state_path.write_text(state_content, encoding="utf-8")
-    active = data.read_active()
-    result = workbench.call("knowledge.rebuild", incremental=True).to_jsonable()
-    assert result["status"] == "error"
-    assert result["errors"][0]["code"] == "KNOWLEDGE_SCHEMA_INVALID"
-    assert data.read_active() == active
-    if state_name == "tombstones.json":
-        result = workbench.call("knowledge.search", query="ENCUT").to_jsonable()
-        assert result["status"] == "error"
-        assert result["errors"][0]["code"] == "KNOWLEDGE_SCHEMA_INVALID"
-        result = workbench.call("knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]).to_jsonable()
-        assert result["status"] == "error"
-        assert result["errors"][0]["code"] == "KNOWLEDGE_SCHEMA_INVALID"
-
-
-def test_restore_release_failure_keeps_document_denied_after_candidate_publish(
-    corpus: tuple[KnowledgeEnv, Workbench], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env, workbench = corpus
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    hit = _data(workbench.call("knowledge.search", query="ENCUT"))["hits"][0]
-    assert workbench.call("knowledge.tombstone", document_id="doc-encut", reason="release failure").status.value == "ok"
-    data = DataRoot(env.output)
-    previous = data.read_active()
-    original_write = DataRoot.write_tombstones
-
-    def fail_release(self, tombstones):
-        if "doc-encut" not in tombstones:
-            raise WorkbenchError("KNOWLEDGE_SCHEMA_INVALID", "injected deny release failure")
-        return original_write(self, tombstones)
-
-    monkeypatch.setattr(DataRoot, "write_tombstones", fail_release)
-    result = workbench.call("knowledge.tombstone", document_id="doc-encut", reason="restore", restore=True).to_jsonable()
-    assert result["status"] == "error"
-    assert result["errors"][0]["details"]["deny_state"] == "tombstoned"
-    assert data.read_active()["generation_id"] != previous["generation_id"]
-    assert "doc-encut" in data.read_tombstones()
-    assert not any(hit["document_id"] == "doc-encut" for hit in _data(workbench.call("knowledge.search", query="ENCUT"))["hits"])
-    result = workbench.call("knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]).to_jsonable()
-    assert result["errors"][0]["details"]["status"] == "tombstoned"
-
-
-def test_tombstone_and_restore_rebuild_failures_keep_document_denied(
-    corpus: tuple[KnowledgeEnv, Workbench], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dft_workbench.plugins.knowledge.build import Builder
-
-    _, workbench = corpus
-    hit = _data(workbench.call("knowledge.search", query="ENCUT"))["hits"][0]
-
-    def fail_rebuild(self, **kwargs):
-        raise WorkbenchError("KNOWLEDGE_INDEX_UNAVAILABLE", "injected rebuild failure")
-
-    monkeypatch.setattr(Builder, "rebuild", fail_rebuild)
-    withdrawn = workbench.call("knowledge.tombstone", document_id="doc-encut", reason="withdraw test").to_jsonable()
-    assert withdrawn["status"] == "error"
-    assert withdrawn["errors"][0]["details"]["deny_state"] == "tombstoned"
-    assert "persisted tombstone keeps the document denied" in withdrawn["errors"][0]["message"]
-    assert all(item["document_id"] != "doc-encut" for item in _data(workbench.call("knowledge.search", query="ENCUT"))["hits"])
-    denied = workbench.call(
-        "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-    ).to_jsonable()
-    assert denied["errors"][0]["details"]["status"] == "tombstoned"
-
-    restored = workbench.call(
-        "knowledge.tombstone", document_id="doc-encut", reason="restore test", restore=True
-    ).to_jsonable()
-    assert restored["status"] == "error"
-    assert restored["errors"][0]["details"]["deny_state"] == "tombstoned"
-    assert all(item["document_id"] != "doc-encut" for item in _data(workbench.call("knowledge.search", query="ENCUT"))["hits"])
-
-
-def test_restore_publish_failure_keeps_persisted_denial(
-    corpus: tuple[KnowledgeEnv, Workbench], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    env, workbench = corpus
-    hit = _data(workbench.call("knowledge.search", query="ENCUT"))["hits"][0]
-    assert workbench.call("knowledge.tombstone", document_id="doc-encut", reason="publish test").status.value == "ok"
-    data_root = DataRoot(env.output)
-    published_before = data_root.read_active()
-
-    def fail_publish(self, payload):
-        raise WorkbenchError("KNOWLEDGE_SCHEMA_INVALID", "injected publish failure")
-
-    monkeypatch.setattr(DataRoot, "publish", fail_publish)
-    restored = workbench.call(
-        "knowledge.tombstone", document_id="doc-encut", reason="restore test", restore=True
-    ).to_jsonable()
-    assert restored["status"] == "error"
-    assert restored["errors"][0]["details"]["deny_state"] == "tombstoned"
-    assert data_root.read_active() == published_before
-    assert data_root.read_tombstones()["doc-encut"] == "publish test"
-    assert all(item["document_id"] != "doc-encut" for item in _data(workbench.call("knowledge.search", query="ENCUT"))["hits"])
-    denied = workbench.call(
-        "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-    ).to_jsonable()
-    assert denied["errors"][0]["details"]["status"] == "tombstoned"
-
-
-def test_historical_generation_fallback_obeys_tombstone_overlay(
-    knowledge_env: KnowledgeEnv,
-) -> None:
-    import shutil
-    import sqlite3
-
-    from dft_workbench.plugins.knowledge.store import DataRoot, utc_now
-
-    path = knowledge_env.write_doc("fallback.md", "# ENCUT\n\nHistorical fallback passage.\n")
-    knowledge_env.configure(_document("doc-fallback", "Fallback", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    hit = _data(workbench.call("knowledge.search", query="historical fallback"))["hits"][0]
-    data_root = DataRoot(knowledge_env.output)
-    active = data_root.read_active()
-    active_db = data_root.resolve(active["db_relative_path"], must_exist=True)
-    fallback_id = "gen_99999999T235959_fallback"
-    fallback_dir = data_root.generation_path(fallback_id)
-    fallback_dir.mkdir(parents=True)
-    fallback_db = fallback_dir / "knowledge.sqlite"
-    shutil.copy2(active_db, fallback_db)
-    connection = sqlite3.connect(fallback_db)
-    try:
-        connection.execute("DELETE FROM chunks WHERE chunk_id = ?", (hit["chunk_id"],))
-        connection.commit()
-    finally:
-        connection.close()
-    fallback_pointer = dict(active)
-    fallback_pointer.update(
-        {
-            "generation_id": fallback_id,
-            "index_revision": int(active["index_revision"]) + 1,
-            "published_at": utc_now(),
-            "db_relative_path": data_root.relative(fallback_db),
-        }
-    )
-    data_root.publish(fallback_pointer)
-    assert _data(
-        workbench.call("knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"])
-    )["text"]
-
-    data_root.write_tombstones({"doc-fallback": "withdrawn after publication"})
-    denied = workbench.call(
-        "knowledge.read", collection_id=hit["collection_id"], chunk_id=hit["chunk_id"]
-    ).to_jsonable()
-    assert denied["errors"][0]["details"]["status"] == "tombstoned"
-    assert denied["errors"][0]["details"]["reason"] == "withdrawn after publication"
-
-
-def test_a_b_a_observation_selects_returned_revision_and_preserves_snapshots(
-    knowledge_env: KnowledgeEnv,
-) -> None:
-    path = knowledge_env.write_doc("source-cycle.md", "# ENCUT\n\nALPHASIGNAL is the original guidance.\n")
-    knowledge_env.configure(_document("doc-cycle", "Cycle source", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    alpha_hit = _data(workbench.call("knowledge.search", query="ALPHASIGNAL"))["hits"][0]
-    state_path = knowledge_env.output / "knowledge" / "state" / "current.json"
-    assert json.loads(state_path.read_text(encoding="utf-8"))["documents"]["doc-cycle"]["revision_id"] == alpha_hit[
-        "revision_id"
-    ]
-    alpha_snapshot = _normalized_snapshot(knowledge_env, "doc-cycle", alpha_hit["revision_id"])
-
-    (knowledge_env.docs / "source-cycle.md").unlink()
-    failed = workbench.call("knowledge.fetch", document_ids=["doc-cycle"]).to_jsonable()
-    assert failed["data"]["documents"][0]["status"] == "failed"
-    assert json.loads(state_path.read_text(encoding="utf-8"))["documents"]["doc-cycle"]["revision_id"] == alpha_hit[
-        "revision_id"
-    ]
-
-    (knowledge_env.docs / "source-cycle.md").write_text(
-        "# ENCUT\n\nBETASIGNAL is the replacement guidance.\n", encoding="utf-8"
-    )
-    assert workbench.call("knowledge.fetch", document_ids=["doc-cycle"]).status.value == "ok"
-    beta_hit = _data(workbench.call("knowledge.search", query="BETASIGNAL"))["hits"][0]
-    beta_snapshot = _normalized_snapshot(knowledge_env, "doc-cycle", beta_hit["revision_id"])
-    assert _data(workbench.call("knowledge.search", query="ALPHASIGNAL"))["hits"] == []
-    alpha_read = _data(
-        workbench.call("knowledge.read", collection_id=alpha_hit["collection_id"], chunk_id=alpha_hit["chunk_id"])
-    )
-    assert alpha_read["stale"] is True
-
-    (knowledge_env.docs / "source-cycle.md").write_text(
-        "# ENCUT\n\nALPHASIGNAL is the original guidance.\n", encoding="utf-8"
-    )
-    returned = workbench.call("knowledge.fetch", document_ids=["doc-cycle"]).to_jsonable()
-    assert returned["data"]["documents"][0]["status"] == "unchanged"
-    assert json.loads(state_path.read_text(encoding="utf-8"))["documents"]["doc-cycle"]["revision_id"] == alpha_hit[
-        "revision_id"
-    ]
-    assert _data(workbench.call("knowledge.search", query="ALPHASIGNAL"))["hits"][0]["revision_id"] == alpha_hit[
-        "revision_id"
-    ]
-    beta_read = _data(
-        workbench.call("knowledge.read", collection_id=beta_hit["collection_id"], chunk_id=beta_hit["chunk_id"])
-    )
-    assert beta_read["stale"] is True
-    assert _normalized_snapshot(knowledge_env, "doc-cycle", alpha_hit["revision_id"]) == alpha_snapshot
-    assert _normalized_snapshot(knowledge_env, "doc-cycle", beta_hit["revision_id"]) == beta_snapshot
-
-
-def test_missing_current_state_uses_legacy_fetched_at_order(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("legacy-order.md", "# ENCUT\n\nLEGACYALPHA first observation.\n")
-    knowledge_env.configure(_document("doc-legacy", "Legacy order", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    (knowledge_env.docs / "legacy-order.md").write_text(
-        "# ENCUT\n\nLEGACYBETA later observation.\n", encoding="utf-8"
-    )
-    assert workbench.call("knowledge.fetch", document_ids=["doc-legacy"]).status.value == "ok"
-    current_state = knowledge_env.output / "knowledge" / "state" / "current.json"
-    current_state.unlink()
-
-    rebuilt = workbench.call("knowledge.rebuild", incremental=True)
-    assert rebuilt.status.value == "ok"
-    assert not current_state.exists()
-    assert _data(workbench.call("knowledge.search", query="LEGACYBETA"))["hits"]
-    assert _data(workbench.call("knowledge.search", query="LEGACYALPHA"))["hits"] == []
-
-
-def test_corrupt_current_state_fails_rebuild_without_changing_active_pointer(knowledge_env: KnowledgeEnv) -> None:
-    path = knowledge_env.write_doc("state-corrupt.md", "# ENCUT\n\nState integrity fixture.\n")
-    knowledge_env.configure(_document("doc-state", "State integrity", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    data_root = DataRoot(knowledge_env.output)
-    active_before = data_root.read_active()
-    current_state = knowledge_env.output / "knowledge" / "state" / "current.json"
-    current_state.write_text("{broken", encoding="utf-8")
-    result = workbench.call("knowledge.rebuild", incremental=True).to_jsonable()
-    assert result["status"] == "error"
-    assert result["errors"][0]["code"] == "KNOWLEDGE_SCHEMA_INVALID"
-    assert data_root.read_active() == active_before
-
-
-def test_failed_current_state_write_cannot_promote_manifest_in_legacy_or_mixed_fetch(
-    knowledge_env: KnowledgeEnv,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dft_workbench.plugins.knowledge.store import DataRoot
-
-    path = knowledge_env.write_doc("legacy-source.md", "# ENCUT\n\nLEGACYGOOD remains current.\n")
-    knowledge_env.configure(_document("doc-legacy", "Legacy source", path))
-    workbench = Workbench.from_config(home=knowledge_env.home)
-    assert workbench.call("knowledge.fetch").status.value == "ok"
-    legacy_hit = _data(workbench.call("knowledge.search", query="LEGACYGOOD"))["hits"][0]
-    current_state = knowledge_env.output / "knowledge" / "state" / "current.json"
-    current_state.unlink()
-
-    (knowledge_env.docs / "legacy-source.md").write_text(
-        "# ENCUT\n\nLEGACYFAILED must not become current.\n", encoding="utf-8"
-    )
-    original_write_state = DataRoot._write_state_json
-
-    def fail_changed_current(self, state_path, payload, message):
-        document = payload.get("documents", {}).get("doc-legacy")
-        if state_path == self.current_state_path and document and document["revision_id"] != legacy_hit["revision_id"]:
-            raise WorkbenchError("KNOWLEDGE_SCHEMA_INVALID", "injected current state write failure")
-        return original_write_state(self, state_path, payload, message)
-
-    monkeypatch.setattr(DataRoot, "_write_state_json", fail_changed_current)
-    failed = workbench.call("knowledge.fetch", document_ids=["doc-legacy"]).to_jsonable()
-    assert failed["data"]["documents"][0]["status"] == "failed"
-    assert json.loads(current_state.read_text(encoding="utf-8"))["documents"]["doc-legacy"]["revision_id"] == legacy_hit[
-        "revision_id"
-    ]
-    assert len(list((knowledge_env.output / "knowledge" / "normalized" / "doc-legacy").glob("*/manifest.json"))) == 2
-
-    rebuilt = workbench.call("knowledge.rebuild", incremental=True)
-    assert rebuilt.status.value == "ok"
-    assert _data(workbench.call("knowledge.search", query="LEGACYGOOD"))["hits"][0]["revision_id"] == legacy_hit[
-        "revision_id"
-    ]
-    assert _data(workbench.call("knowledge.search", query="LEGACYFAILED"))["hits"] == []
-
-    (knowledge_env.docs / "legacy-source.md").write_text(
-        "# ENCUT\n\nLEGACYGOOD remains current.\n", encoding="utf-8"
-    )
-    new_path = knowledge_env.write_doc("new-source.md", "# ENCUT\n\nNEWFAILED must stay unpublished.\n")
-    knowledge_env.configure(
-        _document("doc-legacy", "Legacy source", path)
-        + _document("doc-new", "New source", new_path)
-    )
-
-    def fail_new_document(self, state_path, payload, message):
-        if state_path == self.current_state_path and "doc-new" in payload.get("documents", {}):
-            raise WorkbenchError("KNOWLEDGE_SCHEMA_INVALID", "injected new-document state failure")
-        return original_write_state(self, state_path, payload, message)
-
-    monkeypatch.setattr(DataRoot, "_write_state_json", fail_new_document)
-    mixed = workbench.call("knowledge.fetch", document_ids=["doc-legacy", "doc-new"]).to_jsonable()
-    assert mixed["status"] == "ok"
-    statuses = {item["document_id"]: item["status"] for item in mixed["data"]["documents"]}
-    assert statuses == {"doc-legacy": "unchanged", "doc-new": "failed"}
-    assert mixed["data"]["generation"] is not None
-    assert _data(workbench.call("knowledge.search", query="NEWFAILED"))["hits"] == []
-    orphan = _manifest(knowledge_env, "doc-new")
-    orphan_snapshot = _normalized_snapshot(knowledge_env, "doc-new", orphan["revision_id"])
-    # The complete, unselected revision can be committed on retry without
-    # rewriting any immutable snapshot or requiring manual cleanup.
-    monkeypatch.setattr(DataRoot, "_write_state_json", original_write_state)
-    retried = workbench.call("knowledge.fetch", document_ids=["doc-new"]).to_jsonable()
-    assert retried["data"]["documents"][0]["status"] == "unchanged"
-    assert _data(workbench.call("knowledge.search", query="NEWFAILED"))["hits"][0]["revision_id"] == orphan[
-        "revision_id"
-    ]
-    assert _normalized_snapshot(knowledge_env, "doc-new", orphan["revision_id"]) == orphan_snapshot
 
 
 # --------------------------------------------------------------- immutability and limits
 
 
-def _normalized_snapshot(env: KnowledgeEnv, document_id: str, revision_id: str) -> dict:
-    base = env.output / "knowledge" / "normalized" / document_id / revision_id
-    snapshot = {}
-    for name in ("document.txt", "chunks.jsonl", "manifest.json"):
-        path = base / name
-        snapshot[name] = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
-    return snapshot
 
 
 def _revision_manifests(env: KnowledgeEnv, document_id: str) -> list[dict]:
@@ -2892,6 +1845,8 @@ def test_force_never_rewrites_a_published_revision(knowledge_env: KnowledgeEnv) 
     assert before == after
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_ocr_failure_then_success_creates_new_revision_and_keeps_old_text(tmp_path: Path) -> None:
     empty_site = tmp_path / "empty-ocr-site"
@@ -2925,6 +1880,8 @@ def test_ocr_failure_then_success_creates_new_revision_and_keeps_old_text(tmp_pa
     assert historical["stale"] is True
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_pdf_page_limit_is_part_of_revision_identity(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -2947,6 +1904,8 @@ def test_pdf_page_limit_is_part_of_revision_identity(tmp_path: Path) -> None:
     assert _normalized_snapshot(env, "doc-mixed_native_scan", first["revision_id"]) == first_snapshot
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_ocr_character_limit_is_part_of_revision_identity(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -2969,6 +1928,8 @@ def test_ocr_character_limit_is_part_of_revision_identity(tmp_path: Path) -> Non
     assert _normalized_snapshot(env, "doc-scan_only_en", first["revision_id"]) == first_snapshot
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_ocr_model_manifest_mismatch_blocks_ocr(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -3016,6 +1977,8 @@ def test_pypdf_fallback_respects_page_and_char_limits(monkeypatch: pytest.Monkey
     assert any("first 2 of 5 pages" in warning for warning in payload["warnings"])
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_pdf
 def test_blank_pdf_is_reported_not_indexed(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -3027,6 +1990,8 @@ def test_blank_pdf_is_reported_not_indexed(tmp_path: Path) -> None:
     assert document["error_code"] == "KNOWLEDGE_OCR_UNAVAILABLE"
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 @requires_ocr
 def test_missing_ocr_manifest_blocks_ocr(tmp_path: Path) -> None:
     env, workbench = _pdf_workspace(
@@ -3146,6 +2111,7 @@ def test_lock_is_thread_owned_and_requires_explicit_recovery(corpus: tuple[Knowl
     lock_path.unlink(missing_ok=True)
 
 
+@pytest.mark.subprocess
 def test_second_process_is_rejected_while_lock_is_held(corpus: tuple[KnowledgeEnv, Workbench]) -> None:
     env, _ = corpus
     from dft_workbench.plugins.knowledge.store import DataRoot

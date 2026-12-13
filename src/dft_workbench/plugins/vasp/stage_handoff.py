@@ -170,6 +170,23 @@ def _parse_outcar_parameter_value(name: str, raw_value: str | list[str]) -> Any:
     return first
 
 
+def _resolve_handoff_raw_fields(handoff_raw: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+    values: dict[str, Any] = {}
+    conflicts: set[str] = set()
+    distinct_map = handoff_raw.get("distinct", {})
+    latest_map = handoff_raw.get("latest", {})
+    for name in _OUTCAR_PARAMETER_NAMES:
+        raw_list = distinct_map.get(name)
+        if not raw_list:
+            continue
+        parsed_distinct = [_parse_outcar_parameter_value(name, item) for item in raw_list]
+        first_val = parsed_distinct[0]
+        if any(not _same_value(first_val, item, casefold=name in {"GGA", "METAGGA"}) for item in parsed_distinct[1:]):
+            conflicts.add(name)
+        values[name] = _parse_outcar_parameter_value(name, latest_map[name])
+    return values, conflicts
+
+
 def _read_outcar_report_parameters(
     context: PluginContext, reader: ElectronicService, calculation: CalculationEvidence
 ) -> tuple[dict[str, Any], set[str]]:
@@ -343,7 +360,11 @@ def _load_calculation(
         for name, value in (calculation.outcar.get("parameters") or {}).items():
             if name in ALL_PARAMETERS:
                 calculation.reported.setdefault(name, []).append({"file": "OUTCAR", "value": value})
-        full_outcar_values, outcar_conflicts = _read_outcar_report_parameters(context, reader, calculation)
+        handoff_raw = calculation.outcar.get("_handoff_raw")
+        if handoff_raw is not None:
+            full_outcar_values, outcar_conflicts = _resolve_handoff_raw_fields(handoff_raw)
+        else:
+            full_outcar_values, outcar_conflicts = _read_outcar_report_parameters(context, reader, calculation)
         calculation.reported_conflicts.update(outcar_conflicts)
         for name, value in full_outcar_values.items():
             calculation.reported[name] = [

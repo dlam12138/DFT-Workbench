@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import DatasetColumn, SourceType
 from .electronic import ELECTRONIC_COLUMNS, parse_electronic_data, validate_electronic_rows
+from .table_columns import TABLE_COLUMNS, parse_table
+from .table_columns import validate_rows as validate_table_rows
 
 if TYPE_CHECKING:
     from .manifest import _ColumnV2
@@ -67,6 +69,8 @@ def _row_keys(series_name: str) -> tuple[str, ...]:
 
 
 def validate_rows(series_name: str, rows: Any) -> list[dict[str, Any]]:
+    if series_name in TABLE_COLUMNS:
+        return validate_table_rows(series_name, rows)
     if series_name in ELECTRONIC_COLUMNS:
         try:
             return validate_electronic_rows(series_name, rows)
@@ -186,7 +190,7 @@ def serialize_data(
         return stream.getvalue().encode("utf-8")
     payload = {
         "schema_version": "1.0",
-        "dataset_kind": series_name if series_name in ELECTRONIC_COLUMNS else f"vasp.{series_name}",
+        "dataset_kind": f"vasp.{series_name}" if series_name in SERIES_COLUMNS else series_name,
         "columns": [column.model_dump(mode="json") for column in columns],
         "rows": rows,
     }
@@ -220,6 +224,8 @@ def parse_data_bytes(
     series_name: str,
     columns: tuple[DatasetColumn, ...] | list[_ColumnV2],
 ) -> list[dict[str, Any]]:
+    if series_name in TABLE_COLUMNS:
+        return parse_table(data, fmt, series_name, columns)
     if series_name in ELECTRONIC_COLUMNS:
         return parse_electronic_data(data, fmt, series_name, columns)
     if series_name not in SERIES_COLUMNS or fmt not in {"csv", "json"}:
@@ -288,6 +294,12 @@ def compare_rows(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -
             if value is None:
                 if observed is not None:
                     return False
+            elif type(value) is bool or type(observed) is bool:
+                if value is not observed:
+                    return False
+            elif type(value) is int and type(observed) is int:
+                if value != observed:
+                    return False
             elif type(value) in {int, float} and type(observed) in {int, float}:
                 if not math.isclose(value, observed, rel_tol=REL_TOL, abs_tol=ABS_TOL):
                     return False
@@ -297,6 +309,8 @@ def compare_rows(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -
 
 
 def validate_columns(columns: list[dict[str, Any]], series_name: str) -> bool:
+    if series_name in TABLE_COLUMNS:
+        return columns == [column.model_dump(mode="json") for column in TABLE_COLUMNS[series_name]]
     if series_name in ELECTRONIC_COLUMNS:
         return columns == [column.model_dump(mode="json") for column in ELECTRONIC_COLUMNS[series_name]]
     if series_name not in SERIES_COLUMNS:

@@ -1,23 +1,36 @@
 # 当前实现与验证矩阵
 
-更新于 2026-12-06。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
+更新于 2026-12-13。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
 
 ## 当前范围
 
 | 能力 | 实现 | 验证与证据 | 限制 |
 |---|---|---|---|
-| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime。本机入口和构建支持原生 Windows | 核心接口、配置、生命周期和实际 stdio 均有自动化测试 | 本机支持 Windows x64 / CPython 3.13。MCP 验证固定为 2.3.0 |
-| VASP 基础读取、收敛与比较 | 支持 6.4.0–6.4.3 和 6.5.0 的精确版本证据、七类 P0 输入、逐文件守卫和三轴收敛检查 | 合成三入口回归与真实数据范围见下节 | 已知异版阻断能量比较。缺失或冲突证据保留其状态 |
-| 电子结构读取与分析 | 电子上下文、DOSCAR、EIGENVAL、PROCAR 只读读取。分析插件支持 DOS/PDOS、能带、采样路径带隙和 d 带中心 | 既有 6.5.0 GaAs 与五个新薄层算例覆盖的功能见下节 | 带隙限实际采样路径。SOC、非共线和 HSE06 尚待对应算例验收 |
-| CSV/JSON、manifest 与回读 | 逐文件无覆盖发布、manifest 最后写入、V1/V2 校验和电子结构 V2 数据集 | 合成并发、独立进程校验和语义篡改检查。真实薄层导出回读见下节 | 中断时可能只留下数据。verified 表示文件检查通过 |
-| Sumo 六操作与旧 XML 五图 | 固定 typed 操作兼容旧入口 | 工程测试覆盖输入映射和回读。新样本的科学与视觉检查见下节 | 外部后端独立配置，接受范围按实际输入限定 |
-| Knowledge 检索、修订和引用 | FTS5、不可变修订、引用和撤回守卫。公开源码含七张版本卡和覆盖八类主题的五张补充卡 | 隔离测试覆盖修订身份、检索、撤回及恢复 | starter 提供六张初级卡。版本参考与解析适用性分别核对 |
+| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime（11 个内置插件、53 个公开工具；默认 21、starter 3）。本机入口和构建支持原生 Windows | 核心接口、配置、生命周期、实际 stdio、MCP standby worker 预热与按目标插件惰性加载均有自动化测试（保持一调用一进程一 Job Object）；[公开 Si 双服务交付演示](MCP.md#合成硅算例的交付验证) | 本机支持 Windows x64 / CPython 3.13。MCP 验证固定为 2.3.0；断开/取消不保证回滚已写输出 |
+| VASP 基础读取、收敛与比较 | 支持 6.4.0–6.4.3 和 6.5.0 的精确版本证据、七类 P0 输入、逐文件守卫、三轴收敛检查与可选 `p0_sha256` 归档指纹 | 合成三入口回归、阶段交接及真实归档范围见下节；`scan_workspace` 指纹覆盖深度边界与截断语义 | 已知异版阻断能量比较。缺失或冲突证据保留其状态；相同指纹不代表物理等价 |
+| 电子结构读取与分析 | 电子上下文（含自旋轨道角动量与旋量投影页）、DOSCAR、EIGENVAL、PROCAR 只读读取。分析插件支持 DOS/PDOS、能带、采样路径带隙和 d 带中心 | 既有 6.5.0 GaAs 与公开薄层/杂化/SOC/`KPOINTS_OPT` 归档覆盖见下节 | 原生页拒读 SOC/非共线/HSE06 布局，带隙限实际采样路径。未覆盖设置各需对应算例验收 |
+| 结构、轨迹、Bader 与热力学 | `vasp.read_structure` / `structure_analysis`（几何距离、配位、松弛约束与可选同元素位点顺序）、`read_xdatcar` / `trajectory`、`read_bader` / `bader_sites`、`read_vibrations` / `thermodynamics` | 公开结构、XDATCAR、13 组 ACF+CONTCAR 与 pyiron ACF、phonopy/atomate2 振动及 CC BY 4.0 8 分子条件热力学回放 | 轨迹不推断扩散或拼接多段重启；Bader 不给净电荷转移；气相热力学缺运行质量默认拒算 |
+| 静态化学与催化分析 | `vasp.audit_static_terms` 与可选 `catalysis` 提供中性 PBE 单点证据、吸附能、表面反应与候选能垒检查 | 合成三入口正反例及公开 `atomate2` Au₁₆O 归档拒算与配平余量验证 | 尚无完整真实吸附反应或鞍点正向验收；不支持自旋极化、色散、带电与偶极修正 |
+| Quantum ESPRESSO | 独立只读 `qe` 引擎检查 PWSCF 文本、`qe.inspect_calculation`、`qe.read_scf` 与 `qe.read_forces` | 50 份公开 AiiDA/`qe-tools` PWSCF 输出与 12 份同目录 XML 独立数值核对及三入口测试 | 限有界文本，不运行 PWSCF，不在工具中读取 XML、输入或赝势，不提供跨引擎比较 |
+| CSV/JSON、科学表与 manifest | 逐文件无覆盖发布、manifest 最后写入、V1/V2 校验、电子结构 V2 数据集与 `data_export.export_table` 十类固定科学表 | 合成并发、独立进程校验、语义篡改检查与十类表两格式回读；真实薄层导出见下节 | 中断时可能只留下数据；未提供 Parquet 或来源签名；`verified=true` 可与 `partial` 共存 |
+| Sumo 六操作与旧 XML 五图 | `sumo.capabilities`、六个固定 typed 操作与兼容 `sumo.plot` / `sumo.validate`，支持 `KPOINTS_OPT` | 工程测试覆盖输入映射、单位与回读；公开 5.4.4 / 6.3.x / SOC / HSE06 / o-B14 样本核对见下节 | 外部后端独立配置，接受范围按实际输入限定；堆叠自旋投影有上游 TODO |
+| Knowledge 检索、修订、卡示例 | FTS5、不可变修订、引用、撤回守卫、全量 `knowledge verify` 与游标 v4 双语匹配。公开源码含七张版本卡、五张补充卡及 12 张离线工作流卡示例 | 隔离测试覆盖修订身份、全量校验、检索、撤回及恢复；工作流卡 66 题双语评估可离线复验 | starter 提供六张初级卡；版本参考与解析适用性分别核对；离线工作流卡不等于真实外部盲测 |
 | PDF、OCR 和 MinerU | 原生 PDF 提取、可选离线 OCR 和 MinerU worker | 原生和扫描页、页码引用、缺模型和输入上限回归 | OCR 文本不能确立公式或参数事实 |
-| Slurm 作业、band 结果集 | 本机桌面设置、只读预检、逐作业批准、SSH 提交、查询与取回。schema 3.0 含 EIGENVAL 与 PROCAR | 同一站点验证缺 PROCAR 的八文件取回与线路径的九文件取回、复用和投影回读 | 作业完成后仍需检查科学收敛。第二站点的科学数据待验 |
-| 批量跟踪与跨目录收敛 | `compute watch` 跟踪至多 20 个作业，终态后可按需取回。`convergence.analyze` 支持 ENCUT、无偏移规则 Γ 网格和均匀晶格扫描 | 合成测试覆盖异版与不可比拒绝、批量失败隔离、重试和终态取回。既有现场和归档回放见下文 | 只有采样点可比且证据充分时才给出相应差值、阈值判断或拟合 |
+| Slurm 作业、band 结果集 | 本机桌面设置、无输入集站点预检、逐作业批准、SSH 提交、查询与取回。schema 3.0 含 EIGENVAL 与 PROCAR | 合成传输（Git Bash `sh.exe`）、预检、批量 `watch` 与扫描报告生命周期回归 | 作业完成后仍需检查科学收敛；真实远端站点与科学数据各需现场验收 |
+| 批量跟踪与跨目录收敛 | `compute watch` 跟踪至多 20 个作业，终态后可按需取回。`convergence.analyze` 支持 ENCUT、无偏移规则 Γ 网格和均匀晶格扫描 | 合成测试覆盖异版与不可比拒绝、批量失败隔离、重试和终态取回 | 只有采样点可比且证据充分时才给出相应差值、阈值判断或拟合 |
 | 扫描报告 | `compute analyze-scan --report NAME` 保存采样点、分析和输入身份。`list-scan-reports` 查找，`verify-scan-report` 可复验报告和本机输入 | 合成生命周期、篡改拒绝和无覆盖发布测试 | 科学结论取决于实际扫描数据和可比性证据 |
-| 三分区工作区与公开 Skills | `workspace init/paths/collect` 管理只读 inbox、派生 runs 和 deliverables。公开分发三套研究和绘图 Skill | 现场归档、路径测试、Skill 清单和本地链接检查 | 其他权限组合及各 Agent 宿主发现需独立验证 |
-| 本机交付 | Windows x64 wheel 含 22 项运行资源和 8 项 starter 资源 | 发布页记录对应标签的构建、两路安装、Windows CI 和 SHA-256 | 可选科学后端单独配置 |
+| 三分区工作区与公开 Skills | `workspace init/paths/collect` 管理只读 inbox、派生 runs 和 deliverables。公开分发三套研究和绘图 Skill | 路径测试、Skill 清单和本地链接检查 | 其他权限组合及各 Agent 宿主发现需独立验证 |
+| 本机交付 | Windows x64 wheel 含 34 项运行资源和 8 项 starter 资源 | 发布页记录对应标签的构建、两路安装、Windows CI 和 SHA-256 | 可选科学后端单独配置 |
+
+### v0.4.0 收口与公开归档复验
+
+`v0.4.0` 在私有主线合入 Phase 4 科研分析、独立 `qe` 引擎、十类科学表导出、归档指纹、MCP standby worker 与目标插件惰性加载、核心/插件架构拆解及 pytest 分层，并在公开仓同步发布，制品 SHA-256 与对应 Windows CI 记录见 [v0.4.0 发布页](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.4.0)。
+
+- **PWSCF 公开归档**：基于 [AiiDA Quantum ESPRESSO](https://github.com/aiidateam/aiida-quantumespresso/tree/22f978c1008b1b1e25c84f988776d7c97c60da20ff/tests/parsers/fixtures/pw) 与 [qe-tools](https://github.com/aiidateam/qe-tools/tree/b757f9be49b1e79214b086d9cea35eaad6966a20/tests/outputs/fixtures/pw) 共 50 份公开 PWSCF 文本（49 个不同 SHA-256）及 12 份同目录 XML 核对 SCF 历史、力、应力与变胞复算（不代表独立运行 PWSCF 或材料级准入）。
+- **Bader、振动与分子条件热力学**：核对 13 组公开 `ACF.dat` + `CONTCAR` 坐标与积分（改用 `bohr` 后按体积拒绝）及 [pyiron ACF.dat](https://github.com/pyiron/pyiron_atomistics/blob/46b27b8dd32b2c3acf98798b9c9206b126562286/tests/static/dft/bader_files/ACF.dat) 单表拒绝位点归属；核对 [phonopy NaCl](https://github.com/phonopy/phonopy/blob/7f4a219e8bb538f74a720a5c2baed2bee6615ad9/example/NaCl-VASPdfpt/OUTCAR) 与 [atomate2 Si](https://github.com/materialsproject/atomate2/blob/58046d90b51032059ecbfd4a8f0293de3582f75/tests/test_data/vasp/Si_elph_renorm/supercell_electron_phonon_displacements/outputs/OUTCAR.gz) 的谐振模式与 ZPE/F/U/S/Cv；核对 CC BY 4.0 [Data_autoSKZCAM](https://github.com/benshi97/Data_autoSKZCAM/tree/b12d5017b4126b08d5541a62db6880120341bf82/Data/06-Etherm_and_EZPV_DFT/MgO) 8 份分子 OUTCAR 缺质量拒算及显式假设下的刚性投影与 Gibbs 数值公式。
+- **静态化学与结构边界**：基于 [atomate2 Au adsorption](https://github.com/materialsproject/atomate2/tree/58046d90b51032059ecbfd4a8f0293de3582f75/tests/test_data/vasp/Au_adsorption) 验证元素/电子/晶胞守恒与跨策略拒算（仍无正向催化实算验收）；扩展合成测试覆盖斜晶胞、XDATCAR 位移、同元素位点重排歧义 withhold 与十类表 CSV/JSON 跨列核对。
+- **电子结构与 Sumo 公开覆盖**：按当前边界分别记录 VASP `5.4.4`/`6.3.x` 线模能带、`SAXIS` 旋量投影、`KPOINTS_OPT` 独立路径与金属路径诊断；公开演示 `examples/si650 --with-mcp` 通过双本地 stdio MCP 服务（第二服务无源工作区）核对坐标导出与独立 `validate`。
+- **离线工作流卡与双语检索**：源码示例 [workflow_cards](../knowledge/workflow_cards/README.md) 包含 12 张原创卡与 66 题双语检索评估，离线检索回归与全量 `knowledge verify` 均在独立测试工作区运行（不构成外部盲测或生产语料验收）。
 
 ### v0.3.1 真实归档验收
 

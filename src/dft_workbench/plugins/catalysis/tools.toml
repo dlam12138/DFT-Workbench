@@ -1,0 +1,127 @@
+schema_version = "1.0"
+
+[tools."catalysis.adsorption_energy"]
+title = "Adsorption energy per adsorbate"
+description = "Compute (adsorbed minus clean slab minus reference contributions) per adsorbate for balanced neutral static cells. A negative value lowers the selected energy."
+read_only = true
+required = ["workspace_id", "adsorbed_path", "clean_path", "reference_path", "reference_kind"]
+
+[tools."catalysis.adsorption_energy".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."catalysis.adsorption_energy".parameters.adsorbed_path]
+type = "string"
+description = "Relative path to the adsorbed slab single point."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.adsorption_energy".parameters.clean_path]
+type = "string"
+description = "Relative path to the same slab without adsorbates."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.adsorption_energy".parameters.reference_path]
+type = "string"
+description = "Relative path to one isolated reference unit at Gamma."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.adsorption_energy".parameters.reference_kind]
+type = "string"
+description = "Reference per adsorbate. half_diatomic requires a homonuclear two-atom reference, for example H2."
+enum = ["atom", "molecule", "half_diatomic"]
+
+[tools."catalysis.adsorption_energy".parameters.adsorbate_count]
+type = "integer"
+description = "Number added per reported adsorbed slab cell."
+minimum = 1
+maximum = 256
+default = 1
+
+[tools."catalysis.adsorption_energy".parameters.energy_quantity]
+type = "string"
+description = "Use one reported energy definition for every term, in eV per cell."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."catalysis.reaction_energy"]
+title = "Balanced surface reaction energy"
+description = "Sum signed integer coefficients times audited cell energies. Both sides must include matching periodic cells. The energy is for the equation as entered."
+read_only = true
+required = ["workspace_id", "calculation_paths", "roles", "coefficients"]
+
+[tools."catalysis.reaction_energy".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."catalysis.reaction_energy".parameters.calculation_paths]
+type = "array"
+description = "Two to eight distinct calculation directories relative to the registered workspace."
+min_items = 2
+max_items = 8
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."catalysis.reaction_energy".parameters.roles]
+type = "array"
+description = "One role per path. Use periodic for matching slabs or cells and isolated for isolated Gamma-only references."
+min_items = 2
+max_items = 8
+items = { type = "string", enum = ["periodic", "isolated"] }
+
+[tools."catalysis.reaction_energy".parameters.energy_quantity]
+type = "string"
+description = "Use one reported energy definition for every term, in eV per cell."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."catalysis.reaction_energy".parameters.coefficients]
+type = "array"
+description = "One nonzero signed integer per path. Negative for reactants and positive for products. Multiply the whole reaction to clear fractions."
+min_items = 2
+max_items = 8
+items = { type = "integer", minimum = -256, maximum = 256 }
+
+[tools."catalysis.barrier"]
+title = "Candidate forward and reverse barriers"
+description = "Compare three named static energies in a common periodic cell. A candidate maximum alone does not demonstrate a transition state or validate an NEB path."
+read_only = true
+required = ["workspace_id", "initial_path", "transition_path", "final_path"]
+
+[tools."catalysis.barrier".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."catalysis.barrier".parameters.initial_path]
+type = "string"
+description = "Relative path to the initial single point."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.barrier".parameters.transition_path]
+type = "string"
+description = "Relative path to the proposed transition geometry single point."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.barrier".parameters.final_path]
+type = "string"
+description = "Relative path to the final single point."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.barrier".parameters.energy_quantity]
+type = "string"
+description = "Use one reported energy definition for every term, in eV per cell."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pymatgen.core import Lattice, Structure
@@ -56,3 +57,37 @@ def test_parse_vasprun_degrades_on_parser_failure(monkeypatch) -> None:
     assert result["status"] == "partial"
     assert result["structures"] == []
     assert any("could not be parsed" in warning for warning in result["warnings"])
+
+
+def test_broken_parameter_does_not_probe_companion_files(tmp_path, monkeypatch) -> None:
+    template = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+    path = tmp_path / "vasprun.xml"
+    path.write_text(template.replace(
+        "</incar>", '<separator name="group"><v name="MAGMOM">1 ****</v></separator></incar>'
+    ), encoding="utf-8")
+    (tmp_path / "stale-INCAR").write_text("MAGMOM = 1 2", encoding="utf-8")
+    probes = []
+    original = os.listdir
+
+    def watch(directory):
+        if Path(directory) == tmp_path:
+            probes.append(directory)
+        return original(directory)
+
+    monkeypatch.setattr(os, "listdir", watch)
+    result = parse_vasprun(path)
+    assert not probes
+    assert result["status"] == "partial"
+    assert "parameters" not in result
+
+
+def test_vector_parser_restores_actual_xml_filename(tmp_path) -> None:
+    template = Path(__file__).with_name("vasprun_min.xml").read_text(encoding="utf-8")
+    path = tmp_path / "vasprun.xml"
+    path.write_text(template.replace(
+        "</parameters>", '<separator name="spin"><v name="MAGMOM">1 2</v></separator></parameters>'
+    ), encoding="utf-8")
+    result = parse_vasprun(path)
+    assert result["status"] == "ok"
+    assert result["parameters"]["MAGMOM"] == [1.0, 2.0]
+    assert result["ionic_step_count"] == 1

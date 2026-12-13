@@ -108,14 +108,18 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 |---|---|---|
 | Core | 始终加载 | Runtime、配置、workspace 注册表、统一结果信封、路径守卫、溯源，以及 CLI/Python/MCP 接口和 `core.echo`。 |
 | `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较、阶段交接检查，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
-| `data_export` | 默认启用 | CSV/JSON 导出、manifest、回读核验和 `data_export.export_electronic`。 |
+| `data_export` | 默认启用 | VASP 序列、电子分析及十种科学表的 CSV/JSON 导出、清单和独立回读。 |
 | `electronic_structure` | 可选 | 经 VASP 公共命令派生 DOS/PDOS、能带、采样路径带隙和 d 带中心。 |
+| `thermodynamics` | 可选 | [检查振动模式，计算指定温度的零点能、熵和分子理想气体 Gibbs 校正](CLI.md#振动与热力学)。 |
+| `catalysis` | 可选 | [审查中性 PBE 单点，整理吸附能、表面反应能和候选能垒](CLI.md#静态能量与催化分析)。 |
+| `qe` | 可选 | [检查 Quantum ESPRESSO PWSCF 输出](CLI.md#quantum-espresso)，按轮读取自洽历史、原子力和应力，按已知目标压力核对变胞复算。可独立启用。 |
+| `structure_analysis` | 可选 | [量取位点距离、统计配位、检查松弛约束与同元素位点顺序](CLI.md#结构分析)，[跟踪 XDATCAR 位移和位点距离](CLI.md#轨迹检查)，[按位点核对 Bader 积分](CLI.md#bader-积分)。 |
 | `convergence` | 可选 | 汇总 ENCUT、规则 Γ 网格和均匀晶格扫描。按用户给定的单原子能量阈值判定采样结果，见 [使用说明](CLI.md#跨目录收敛分析)。 |
 | `sumo` | 可选 | Sumo 3.0.0 能力发现、六个类型化操作，以及兼容的 `sumo.plot` / `sumo.validate` 工具。 |
 | `knowledge` | 可选 | 通过 `knowledge.search` 和 `knowledge.read` 进行带引用的本地检索；维护命令仍是受信本地操作。 |
 | `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本，支持 basic、DOS 和 band 结果集；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
 
-默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **15 个工具**。启用全部七个内置插件时共 **34 个工具**。独立 starter 提供 **3 个工具**，即 `core.echo`、`knowledge.search` 和 `knowledge.read`。
+默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **21 个工具**。启用全部十一个内置插件时共 **53 个工具**。独立 starter 提供 **3 个工具**，即 `core.echo`、`knowledge.search` 和 `knowledge.read`。
 
 > [!IMPORTANT]
 > 作业结束不代表科学收敛。文件完整性、解析状态、科学适用性和图像审核属于不同证据。
@@ -141,6 +145,9 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 $work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
 .\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
 ```
+
+如果当前 Python 环境已有 MCP 依赖，在上面的命令中加 `--with-mcp`，即可由一个本机服务导出硅原子坐标，
+再通过没有登记源工作区的第二个服务[验证交付文件](MCP.md#合成硅算例的交付验证)。每次使用新的工作目录。
 
 参见[演示说明](../examples/si650/README.md)和[预期结果](../examples/si650/expected.json)。
 
@@ -244,6 +251,9 @@ dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","c
 dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
 ```
 
+查找重复归档时，在扫描参数中增加 `"fingerprint":"p0_sha256"`。请选择已停止写入的目录，
+并检查跳过项、缺件和截断情况。见[归档指纹](DATA_SCHEMA.md#归档指纹)。
+
 本机运行要求 Windows 与 CPython 3.13。首次检查若不想使用已有配置，请为诊断单独指定一个 home。
 
 ### 可选后端与安装位置说明
@@ -272,9 +282,22 @@ dftw --json call data_export.export_electronic --params '{"workspace_id":"projec
 VASP 原生读取器提供有界 DOSCAR、EIGENVAL、PROCAR 和电子上下文记录。独立分析插件据此计算 DOS/PDOS、能带、采样路径带边和 d 带中心。数据布局和科学验证范围以 [P0_STATUS](P0_STATUS.md) 为准。
 
 <a id="slurm-jobs"></a>
+### 导出科学数据表
+
+已登记工作区且有可读的 CONTCAR 时，默认插件可以导出末态位点坐标。
+使用新的输出名，保留数据文件和相邻清单。
+
+```powershell
+dftw --json call data_export.export_table --params '{"workspace_id":"project","calculation_path":"relax","dataset":"structure","source":"CONTCAR","format":"csv","output_path":"tables/final.csv"}'
+dftw --json call data_export.validate --params '{"manifest_path":"tables/final.csv.manifest.json"}'
+```
+
+同时看 `data.verified` 和 `data.status`。文件通过核验时，原始科学证据仍可能只有 partial。
+其他表的命令和选项见[使用示例](CLI.md#导出科学数据表)与[选择表](API.md#科学数据表导出)。
+
 ### VASP 作业提交到 Slurm
 
-桌面环境可用 `dftw compute settings` 打开站点设置表单。无桌面的 Windows 环境可用 `dftw compute init` 创建配置模板。启用可选的 `compute_jobs` 插件并将 `PROFILE`、`INPUT_SET` 替换为已配置的站点和输入集别名，然后依次检查站点、准备计划、审阅并批准具体作业，再用本机 CLI 管理作业：
+桌面环境可用 `dftw compute settings` 打开站点设置表单。无桌面的 Windows 环境可用 `dftw compute init` 创建配置模板。登记输入集合前，可用 `dftw compute check PROFILE` 预检已保存的站点。输入就绪后，启用可选的 `compute_jobs` 插件并将 `PROFILE`、`INPUT_SET` 替换为已配置的站点和输入集别名，然后依次检查站点、准备计划、审阅并批准具体作业，再用本机 CLI 管理作业：
 
 ```powershell
 dftw plugins enable compute_jobs
@@ -298,6 +321,8 @@ dftw compute watch RUN_ID --fetch
 ### 科研资料库、PDF、OCR 与 MinerU
 
 使用 `knowledge.search` 和 `knowledge.read` 进行有界、带引用的检索。受信本地维护命令负责 catalog fetch、本地文件入库、索引重建、撤回、校验和评测。没有独立的 `knowledge.import` 命令。
+
+在仓库根目录运行 `python -B knowledge/workflow_cards/evaluate.py`，可离线试用 [12 张工作流卡和 66 道中英文题](../knowledge/workflow_cards/README.md)。每次运行单独建库、逐段回读引用并报告漏检和误报。示例与已安装的 starter 相互独立。
 
 默认 PDF 流程及可选离线 RapidOCR 后端仍可使用。MinerU 4.2.3 是可选的本地 PDF worker，可提取原生文本并对扫描页执行 OCR。OCR 引用保留页码位置，但需要回查源 PDF；OCR 文本不能作为参数值的依据。详见[知识库指南](KNOWLEDGE.md)和[OCR 后端指南](../knowledge/OCR_BACKEND.md)。
 
@@ -430,7 +455,7 @@ dftw workspace list
 
 Workbench 识别 **VASP 6.4.0–6.4.3 和 6.5.0** 的精确版本证据。跨目录比较能量须使用相同版本。各版本、体系和设置的实测范围见验证矩阵。[P0_STATUS](P0_STATUS.md)
 
-Trajectory 文件、Parquet 导出和原始 CHGCAR 读取器**尚未实现**。原生读取器不会读取 POTCAR 正文、WAVECAR、CHG 或 CHGCAR。适配器 fixture 或代码已实现本身，不能单独作为科学接受证据。
+Parquet 导出、原始 CHGCAR 读取器以及多段重启分子动力学分析（物理时间、扩散系数与 RDF）**尚未实现**。原生读取器不会读取 POTCAR 正文、WAVECAR、CHG 或 CHGCAR。适配器 fixture 或代码已实现本身，不能单独作为科学接受证据。
 
 README 和 docs 是源码分发包（sdist）的构建输入；它们不属于运行时 wheel 文档。因此修改文档会改变 sdist 输入，但不代表已构建或验收新的发布包。
 

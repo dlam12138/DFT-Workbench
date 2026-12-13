@@ -88,6 +88,18 @@
         "verified": true
       }
     },
+    "mcp": {
+      "hashed": 2,
+      "skipped": 0,
+      "duplicate_groups": 0,
+      "distance_A": 2.3512589712747505,
+      "row_count": 2,
+      "disk_row_count": 2,
+      "reader_source_denied": true,
+      "verified": true,
+      "scientific_status": "ok",
+      "manifest_path": "demo/si-relax/structure.csv.manifest.json"
+    },
     "sumo": {
       "png_generated": true,
       "manifest_verified": true,
@@ -102,7 +114,7 @@
     "basic": [],
     "sumo": [
       "Numerical readback and file integrity do not establish scientific correctness.",
-      "Electronic compatibility has unknown evidence: AEXX, ENCUT, GGA, HFSCREEN, ISPIN, LDAU, LDAUJ, LDAUL, LDAUU, LHFCALC, LNONCOLLINEAR, LSORBIT, METAGGA, NELECT, SAXIS."
+      "Electronic compatibility has unknown evidence: AEXX, HFSCREEN, LDAU, LDAUJ, LDAUL, LDAUU, METAGGA, SAXIS."
     ]
   },
   "non_fixed_fields": [

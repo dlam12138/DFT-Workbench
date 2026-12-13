@@ -188,6 +188,7 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.subprocess
 def test_manifest_installer_list_check_isolation_repeat_and_force(tmp_path: Path) -> None:
     executable = _powershell()
     source_root, package_copy = _copy_workflow_package(tmp_path)
@@ -270,6 +271,7 @@ def test_manifest_installer_list_check_isolation_repeat_and_force(tmp_path: Path
     assert sentinel.read_text(encoding="utf-8") == "MUST_NOT_LEAK"
 
 
+@pytest.mark.subprocess
 def test_manifest_installer_rejects_path_traversal_without_leaking_sentinel(tmp_path: Path) -> None:
     executable = _powershell()
     source_root, package_copy = _copy_workflow_package(tmp_path)

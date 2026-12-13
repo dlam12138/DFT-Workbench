@@ -49,7 +49,7 @@ def render(request):
         source = root / role / "vasprun.xml"
         if not source.exists():
             continue
-        last_steps, version = electronic_inputs._vasp_xml_observations(source)
+        last_steps, version, _ = electronic_inputs._vasp_xml_observations(source)
         if role == "band":
             vr = BSVasprun(source, parse_projected_eigen=False, parse_potcar_file=False)
             if not last_steps or last_steps >= int(vr.parameters.get("NELM", 60)):
@@ -419,11 +419,20 @@ def _load_sibling(name: str):
         package = ModuleSpec(package_name, loader=None, is_package=True)
         package.submodule_search_locations = [str(directory)]
         sys.modules[package_name] = module_from_spec(package)
-    spec = spec_from_file_location(f"{package_name}.{name}", directory / f"{name}.py")
+    module_name = f"{package_name}.{name}"
+    cached = sys.modules.get(module_name)
+    if cached is not None:
+        return cached
+    spec = spec_from_file_location(module_name, directory / f"{name}.py")
     if spec is None or spec.loader is None:
         raise ImportError("Fixed worker module is unavailable.")
     module = module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 

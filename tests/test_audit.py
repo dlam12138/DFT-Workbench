@@ -425,6 +425,7 @@ def test_unwritable_audit_sink_does_not_change_result_or_emit_fallback(tmp_path:
     assert captured.out == captured.err == ""
 
 
+@pytest.mark.subprocess
 def test_pdf_worker_output_does_not_reflect_synthetic_path(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/knowledge/pdf_worker.py"
     canary = "PDF_PATH_CANARY"
@@ -452,6 +453,7 @@ def test_pdf_worker_output_does_not_reflect_synthetic_path(tmp_path: Path) -> No
     assert caught.value.details == {}
 
 
+@pytest.mark.subprocess
 def test_ocr_worker_rejects_invalid_request_without_echo(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/knowledge/ocr_worker.py"
     canary = "OCR_REQUEST_CANARY"
@@ -469,6 +471,7 @@ def test_ocr_worker_rejects_invalid_request_without_echo(tmp_path: Path) -> None
     assert json.loads(completed.stdout) == {"ok": False, "reason": "invalid request", "unavailable": True}
 
 
+@pytest.mark.subprocess
 def test_sumo_worker_failure_artifact_does_not_echo_request(tmp_path: Path) -> None:
     worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
     run = tmp_path / "sumo-run"
@@ -693,3 +696,45 @@ def test_compute_jobs_plugin_failure_is_attributed_without_inputs(tmp_path: Path
         "exception_category": "unexpected",
         "event_id": status["event_id"],
     }
+
+
+def test_all_builtin_plugins_record_command_and_registration_audit_events(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    config = Config.load(home=home)
+    plugins = [
+        "vasp",
+        "data_export",
+        "electronic_structure",
+        "convergence",
+        "structure_analysis",
+        "catalysis",
+        "thermodynamics",
+        "qe",
+        "sumo",
+        "knowledge",
+    ]
+    config.set_enabled_plugins(plugins)
+    runtime = Runtime(config)
+
+    for command, params in (
+        ("catalysis.adsorption_energy", {}),
+        ("convergence.analyze", {}),
+        ("qe.inspect_calculation", {}),
+        ("structure_analysis.distance", {}),
+        ("thermodynamics.harmonic", {}),
+    ):
+        result = runtime.call(command, params)
+        assert result.status.value == "invalid"
+
+    _, records = _records(home)
+    recorded_commands = {record.get("command"): record for record in records if record.get("event") == "command"}
+    for command in (
+        "catalysis.adsorption_energy",
+        "convergence.analyze",
+        "qe.inspect_calculation",
+        "structure_analysis.distance",
+        "thermodynamics.harmonic",
+    ):
+        assert command in recorded_commands
+        assert recorded_commands[command]["plugin"] == command.split(".", 1)[0]
+        assert recorded_commands[command]["error_code"] == ErrorCode.ARGUMENT_INVALID

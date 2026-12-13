@@ -13,6 +13,10 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
     assert statuses["vasp"]["status"] == "loaded"
     assert statuses["data_export"]["status"] == "loaded"
     assert "vasp.plugin_info" in statuses["vasp"]["commands"]
+    info = runtime.call("vasp.plugin_info", {}).data
+    assert {f"vasp.{name}" for name in info["capabilities"]} == set(statuses["vasp"]["commands"]) - {"vasp.plugin_info"}
+    assert {"ACF.dat", "OUTCAR", "CONTCAR", "XDATCAR"} <= set(info["files"])
+    assert {"POTCAR", "WAVECAR", "CHGCAR"}.isdisjoint(info["files"])
     assert {
         "core_echo",
         "vasp_plugin_info",
@@ -24,8 +28,9 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
         "vasp_check_stage_handoff",
     } <= {tool["name"] for tool in runtime.list_tools()}
     tool_names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(tool_names) == 15
+    assert len(tool_names) == 21
     assert "data_export_export_electronic" in tool_names
+    assert "data_export_export_table" in tool_names
     assert not any(name.startswith("electronic_structure_") for name in tool_names)
 
 
@@ -33,7 +38,7 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure"])
     runtime = Runtime(config)
     names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(names) == 19
+    assert len(names) == 25
     assert {
         "electronic_structure_dos",
         "electronic_structure_bands",
@@ -43,11 +48,30 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     } <= names
 
     assert "convergence_analyze" not in names
-    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "convergence", "sumo", "knowledge", "compute_jobs"])
+    assert not any(name.startswith("structure_analysis_") for name in names)
+    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs"])
     all_enabled = Runtime(config)
     all_names = {tool["name"] for tool in all_enabled.list_tools()}
     assert "convergence_analyze" in all_names
-    assert len(all_names) == 34
+    assert "vasp_read_structure" in all_names
+    assert "structure_analysis_distance" in all_names
+    assert "structure_analysis_neighbors" in all_names
+    assert "structure_analysis_relaxation" in all_names
+    assert "vasp_audit_static_terms" in all_names
+    assert "catalysis_adsorption_energy" in all_names
+    assert "catalysis_reaction_energy" in all_names
+    assert "catalysis_barrier" in all_names
+    assert "vasp_read_vibrations" in all_names
+    assert "thermodynamics_harmonic" in all_names
+    assert "thermodynamics_ideal_gas" in all_names
+    assert "vasp_read_xdatcar" in all_names
+    assert "structure_analysis_trajectory" in all_names
+    assert "vasp_read_bader" in all_names
+    assert "structure_analysis_bader_sites" in all_names
+    assert "qe_inspect_calculation" in all_names
+    assert "qe_read_scf" in all_names
+    assert "qe_read_forces" in all_names
+    assert len(all_names) == 53
 
     config.set_enabled_plugins(["knowledge"])
     starter = Runtime(config)

@@ -4,7 +4,55 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
-## [0.3.1]
+## [0.4.0] - 2026-12-13
+
+- Optimize runtime startup, streaming VASP/QE readers, electronic band-gap and site-order analysis, bilingual knowledge retrieval, and Sumo artifact staging and validation; decompose heavy plugin, CLI, and Slurm modules without changing public contracts.
+- Pre-warm a single standby MCP worker per server and lazy-load only the invoked tool's plugin and declared dependencies inside each worker, preserving strict one-process-per-call Windows Job Object isolation.
+- Decompose `vasp/comparison_policy.py`, `electronic_structure/services.py`, `sumo/operation_services.py`, and large compute/knowledge test suites, and register strict pytest `unit`, `subprocess`, and `external_backend` markers.
+- Add an optional like-element assignment check to `structure_analysis.relaxation`. Preserve file-order displacements, constraints and existing page IDs by default. Withhold tied assignments.
+- Reject repeated static states after like-atom permutations and translations. Recheck the entire input set before combining energies, including optional files and same-size edits.
+- Add `--with-mcp` to the synthetic Si demo. Check the site distance and validate a structure export through a second local server with no registered source workspace.
+- Add optional bounded P0 file fingerprints to `vasp.scan_workspace`. Respect the configured depth even when a larger value is requested. Report skipped file sets and limit duplicate groups to checked records.
+- Improve bilingual knowledge search with complete vocabulary aliases, stronger matching for long Chinese questions and a warned fallback for English prose. Restart pagination with cursor version 4. Existing indexed revisions remain readable.
+- Check every indexed knowledge passage, snapshot and normalized revision. Run FTS5 integrity checks on a temporary copy. The dedicated `knowledge verify` CLI exits 1 for a completed report with failed checks. Read-only index paths now support literal percent and hash characters.
+- Add 12 original workflow cards and 66 bilingual retrieval cases with an offline evaluator for source checkouts.
+  Each run verifies the pinned inputs and cited passages in its own workspace.
+- Export ten scientific tables from structure, trajectory, Bader, vibration and PWSCF pages with `data_export.export_table`.
+  Verify CSV and JSON values independently using the adjacent V2 manifest and preserve partial evidence.
+- Reuse structure, trajectory and PWSCF results within a single call. Recheck source identity between pages.
+- Protect registered archives marked only by ACF.dat or a supported PWSCF filename. Validate each V2 data file
+  from the same bounded bytes used for its digest and enforce the configured size limit before publishing P0 files.
+- Distinguish run masses from explicitly assumed potential defaults in OUTCAR vibration and gas thermochemistry results. Keep missing mass evidence blocking by default.
+- Keep the workspace directory out of pymatgen's XML non-convergence warning while retaining electronic and ionic evidence.
+- Add an independent, read-only Quantum ESPRESSO engine for existing PWSCF output.
+  Inspect termination, SCF history, BFGS evidence, forces and stress with `qe.inspect_calculation`,
+  `qe.read_scf` and `qe.read_forces`. Variable-cell checks take an explicit pressure target.
+- Read existing Bader ACF.dat tables with `vasp.read_bader` and compare them to a declared structure with `structure_analysis.bader_sites`. Leave charge transfer unspecified.
+- Page saved XDATCAR frames with `vasp.read_xdatcar` and follow displacements or a site pair with `structure_analysis.trajectory`. Isolate page results from upstream cached metadata and rows.
+- Inspect complete OUTCAR frequency tables with `vasp.read_vibrations`. Add optional `thermodynamics` for harmonic and isolated ideal-gas corrections with explicit mode exclusions, temperature and pressure.
+- Audit neutral static VASP terms without opening POTCAR. The optional `catalysis` plugin checks chemical balance before reporting conditional adsorption energies, surface reaction energies or candidate barrier heights.
+- Disable directory discovery and INCAR substitution when reading malformed numeric vectors in P0 vasprun.xml parameters.
+- Read a selected POSCAR or CONTCAR with `vasp.read_structure`. Add optional `structure_analysis` for periodic distances, radial coordination and relaxation constraints. Numeric tool bounds now accept finite fractions.
+- Stop assigning placeholder elements to unlabeled POSCAR and CONTCAR files. Use XML structures only when available and keep unidentified elements out of site analysis.
+- Isolate the public Si demo, host acceptance inputs and test settings from a shell's `DFTW_CONFIG` override.
+- Support site-only Slurm preflight before registering input sets.
+- Use reported ionic settings to identify static runs with default `NSW=0` or `IBRION=-1`. Return unknown ionic convergence when conflicting execution settings leave the stage unresolved.
+- Report complete legacy VASP `5.4.4` build tokens as version evidence with `unsupported` comparison status.
+- Draw typed Sumo band and DOS panels side by side on a shared energy axis, with DOS density units on its own panel. Check Hamiltonian settings from pymatgen parameter mappings, including the effective VASP cutoff reported as `ENMAX`.
+- Align the synthetic silicon demo's expected Sumo warnings with the Hamiltonian evidence in its XML.
+- Read all three OUTCAR cell spin-magnetization components for SOC and noncollinear runs in the VASP spinor basis. Preserve the scalar field for single-value records.
+- Verify archived SOC cell magnetization and standard HSE06 spin-resolved total DOS. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Page OUTCAR site spin moments in the VASP spinor basis and include the reported spin-axis Euler angles. Verify the result on a rotated-axis NiO SOC archive.
+- Validate the zero-weight path and matching KPOINTS before plotting or fitting VASP hybrid bands. Verify a split HSE06 band path and spin-resolved element/orbital PDOS with real archives. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Preserve complete legacy VASP build tokens in typed Sumo version checks. Identify spin-summed spinor projections in Sumo warnings and verify the GeO SOC orbital band plot against its source XML. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Read signed VASP orbital projections through `vasp.read_electronic_context(view="spinor_projections")`. Each page preserves the printed values and spinor basis, with the executed `SAXIS` and XML identity. [Field contract](docs/DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)
+- Validate the adjacent labeled `KPOINTS_OPT` path and use its separate VASP eigenvalues for Sumo band plots and band statistics. Verify silicon examples from VASP `6.3.2` and `6.4.1`. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Plot `KPOINTS_OPT` orbital weights from validated VASP 6.5.0 and newer XML, verify repeated endpoints and individual scatter points, and report a dedicated bandstats diagnostic for metallic paths. Verify both spin channels of an archived HSE06 calculation. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Verify the independent `KPOINTS_OPT` iteration thresholds in two archived HSE06 runs and reproduce the bilayer band gap and four directional effective-mass fits. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Recover band statistics for a verified independent VASP path when its occupied bands agree with the regular mesh and the path Fermi observation separates them. Verify the o-B14 mesh and path gaps and the local in-plane bilayer mass tensor. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+- Recognize the OUTCAR kinetic-energy correction added to `EATOM` as routine output. Verify four metallic paths of bulk o-B14 on VASP 6.4.3. [Sample coverage](docs/P0_STATUS.md#v040-收口与公开归档复验)
+
+## [0.3.1] - 2026-12-07
 
 - Split the VASP inspection evidence, export formatting and manifest checks, knowledge benchmarks, Sumo worker adapters, and workspace layout into focused modules.
 - Block energy comparisons when OUTCAR and XML disagree about the VASP version. Base OUTCAR convergence on the latest run and final iteration, report conflicting convergence sources, and return fixed diagnostic messages.

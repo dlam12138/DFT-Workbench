@@ -49,6 +49,43 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 }
 ```
 
+## 归档指纹
+
+`vasp.scan_workspace` 默认 `fingerprint="none"`，只枚举目录、文件名和大小，保持原有响应。
+`max_depth` 从 `relative_path` 指定的目录开始计，0 只查该目录。响应中的深度为实际使用的上限。
+达到记录上限且仍有待查目录时 `truncated=true`。即使未截断，扫描范围也受目录、深度和访问权限限制。
+
+显式请求 `fingerprint="p0_sha256"` 时，`data.calculations[]` 增加 `p0_fingerprint`。
+其中 `status` 为下表中的一个值，只有 `hashed` 带有小写十六进制 `sha256`，其余为 `null`。
+
+| 状态 | 含义 |
+|---|---|
+| `hashed` | 该组通过内容读取与身份复查 |
+| `no_run_output` | 未观察到非空 OUTCAR、OSZICAR 或 vasprun.xml |
+| `unexpected_entry` | P0 名单不符，如大小写不符、同名目录或新增文件 |
+| `unsafe_entry` | 发现不安全的文件类型、链接或路径 |
+| `unreadable` | 不能核实大小、解析路径或读取文件 |
+| `size_limit` | 超出本地单文件上限 |
+| `budget_exceeded` | 该组无法完整放入剩余字节预算 |
+| `source_changed` | 文件身份、大小或时间变化，或最终复核失败 |
+
+`data.fingerprints` 包含 `scheme`、`hashed` 和 `skipped` 计数、`bytes_read`、`byte_limit`、
+`identical_p0_groups` 及范围说明 `scope`。两个计数之和等于 `data.count`。每组含 `sha256` 和至少两项
+`calculation_paths`，按路径顺序收集，只在本次成功记录中比较。有记录且存在扫描警告、跳过或截断时为
+`partial`，无记录为 `unknown`，其余为 `ok`。
+
+方案 `p0_sha256_v1` 从 CONTCAR、INCAR、KPOINTS、OSZICAR、OUTCAR、POSCAR、vasprun.xml 中
+取实际存在的文件，按文件名 ASCII 升序生成 `[name,size_bytes,sha256_hex]` 列表 `rows`。
+单文件按原字节求 SHA-256，用小写十六进制表示。组摘要的 Python 等价式如下。
+
+```python
+encoded = json.dumps(["p0_sha256_v1", rows], separators=(",", ":")).encode("ascii")
+digest = hashlib.sha256(encoded).hexdigest()
+```
+
+相同的缺件集合也能参与分组。结合 `files_present`、`files_missing` 和 `p0_complete` 判断覆盖范围。
+路径、时间和 P0 之外的文件不进入摘要。相同摘要不能证明归档完整、物理等价、计算收敛或可以删除。
+
 ## 5. P0 `inspect_calculation` 数据字段
 
 | 字段 | 内容 |
@@ -61,29 +98,45 @@ P0 输出中的结构、参数、能量、力、应力、磁矩均标为 `read`�
 | `parameters` | 兼容字段：非空 INCAR 参数优先；INCAR 为空时回退到 vasprun.xml parameters |
 | `parameters_source` | `INCAR` 或 `vasprun.xml`，无参数时为 `null` |
 | `parameter_evidence` | 每个已解析字段的 INCAR 请求与 XML 报告值、单位、适用性、来源身份、比较选择及两来源一致性 |
-| `version_evidence` | Safe numeric tokens from OUTCAR run headers and parsed XML, with source role, relative path and SHA-256. Marker counts retain evidence for unrecognized tokens. |
+| `version_evidence` | Complete numeric or recognized legacy build tokens from OUTCAR run headers and parsed XML, with source role, relative path and SHA-256. Marker counts preserve the presence of unrecognized tokens. |
 | `energy_evidence` | Selected compatibility value/source plus source availability, all finite observations and final-step alignment for each selected energy definition |
 | `kpoints` | KPOINTS comment/style/kpts/shift |
 | `potcar_metadata` | 仅 TITEL/ENMAX，不含正文 |
 | `energies` | `free_energy_TOTEN_eV`、`energy_without_entropy_eV`、`energy_sigma_to_zero_eV`，以及来源明确时的 `vasprun_final_energy_eV` |
 | `force_summary` | `max_force_eV_per_A`、`rms_force_eV_per_A`、原子数 |
 | `stress` | kBar 和 GPa |
-| `magnetization` | 电子数/总磁矩（可得时） |
+| `magnetization` | OUTCAR 的 `number_of_electron`、标量 `total_magnetization_muB`、三分量 `total_magnetization_vector_muB` 和 `magnetization_vector_basis`，磁矩单位为 μB/胞 |
 | `convergence` | `electronic`、`ionic`、`completed`、`evidence` 与 `evidence_conflicts`。冲突轴为 `unknown` |
 | `completion` | `reached_required_accuracy`、timing 块、elapsed time |
 | `source_files` | 相对路径、角色、大小、SHA256 |
 | `parser` | parser 名称和 pymatgen 版本 |
 | `warnings` | 缺失文件、解析限制、固定 OUTCAR 诊断文案 |
 
+结构的 `source_file` 标明 `POSCAR`、`CONTCAR` 或 `vasprun.xml`。若 pymatgen 无法从元素行或坐标后的元素标签确认名称，P0 给出文件级警告，舍弃该文件的占位元素与结构。有可用的 XML 结构时沿用 XML 回退，否则相应结构为 `null`。不得据占位元素判断组成是否一致。
+
 ## 5.1 原生电子结构读取结果（Phase 3 PR 1）
 
-`vasp.read_electronic_context` 提供 summary、POSCAR `sites` 和 line-mode KPOINTS `kpath`。summary 将 INCAR 请求、XML/OUTCAR 报告、版本证据、晶格、费米能观察和电子/离子/完成三轴状态分开保留；费米观察的 `resolution_eV` 记录原始数字的末位分辨率，供跨来源一致性核对。执行参数同时合并 XML 与 OUTCAR 报告；`parameters.evidence.source_agreement` 报告请求值与执行值的差异，`execution_parameter_conflicts` 列出 XML/OUTCAR 执行证据间的冲突。电子收敛采用 OUTCAR 最后一次 EDIFF/NELM 事件，并在 OUTCAR/XML 状态冲突时报告 `unknown` 与 `convergence.evidence_conflicts`。不使用 DOSCAR 费米能替换 XML/OUTCAR 的计算上下文观测。位点记录保留 1 起的 POSCAR 顺序和分数坐标，kpath 保留分段端点、标签、坐标制和每段点数。
+POSCAR 存在且几何可读、元素名缺失时，`summary` 的 `formula` 为 `null`，保留 `lattice` 与 `nions`，状态为 `partial` 并附警告。`sites` 返回 `CALCULATION_INVALID/unsupported_layout`，不生成元素行。缺少 POSCAR 文件时，`sites` 仍返回 `missing_source`。原生电子读取不从 POTCAR 补齐元素。
 
-电子上下文的 `version_evidence.reported_versions` 记录 OUTCAR run header 与 XML 顶层 `modeling/generator` 中完整的数字版本号。不同版本返回 `conflicting`。出现无法识别的值且没有已知版本冲突时返回 `unresolved`。`outcar_unrecognized_count` 与 `xml_unrecognized_count` 记录无法识别的值的个数。`observed_supported` 表示得到 `6.4.0` 至 `6.4.3` 或 `6.5.0` 之一，真实数据验收范围由 [P0_STATUS](P0_STATUS.md) 记录。
+`vasp.read_electronic_context` 提供 `summary`、POSCAR `sites`、line-mode KPOINTS `kpath`、OUTCAR `site_magnetization` 和 XML `spinor_projections`。summary 将 INCAR 请求、XML/OUTCAR 报告、版本证据、晶格、费米能观察和电子/离子/完成三轴状态分开保留；费米观察的 `resolution_eV` 记录原始数字的末位分辨率，供跨来源一致性核对。执行参数同时合并 XML 与 OUTCAR 报告；`parameters.evidence.source_agreement` 报告请求值与执行值的差异，`execution_parameter_conflicts` 列出 XML/OUTCAR 执行证据间的冲突。电子收敛采用 OUTCAR 最后一次 EDIFF/NELM 事件，并在 OUTCAR/XML 状态冲突时报告 `unknown` 与 `convergence.evidence_conflicts`。不使用 DOSCAR 费米能替换 XML/OUTCAR 的计算上下文观测。位点记录保留 1 起的 POSCAR 顺序和分数坐标，kpath 保留分段端点、标签、坐标制和每段点数。
 
-电子上下文的 XML 来源摘要绑定完整 `vasprun.xml` 的字节数和 SHA-256，包含执行证据之外的电子数组。读取器校验这些数组的 XML 语法。DOS、能带和投影的数值记录分别来自 DOSCAR、EIGENVAL 和 PROCAR。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
+电子上下文的 `version_evidence.reported_versions` 记录 OUTCAR run header 与 XML 顶层 `modeling/generator` 中的完整版本标识。可识别的 `5.4.4.18Apr17` 版本和构建后缀按原值保留为 `unsupported`。不同标识返回 `conflicting`。出现无法识别的值且没有已知版本冲突时返回 `unresolved`。`outcar_unrecognized_count` 与 `xml_unrecognized_count` 记录无法识别的值的个数。`observed_supported` 表示得到 `6.4.0` 至 `6.4.3` 或 `6.5.0` 之一。各版本实测范围见 [P0_STATUS](P0_STATUS.md)。
 
-`total_magnetization_muB_per_cell` 优先使用 OUTCAR 末次显式总磁矩，其次使用末次 `number of electron … magnetization` 的行末标量。缺标量证据时为 null。`kpath` 保留坐标后的端点标签，支持直接标签和 `!`、`#` 分隔形式。共线双自旋 PROCAR 可以在第二个完整序列前重复相同维度头，序列完整性和位点、k 点与能带索引检查仍适用。
+电子上下文的 XML 来源摘要绑定完整 `vasprun.xml` 的字节数和 SHA-256，包含执行证据之外的电子数组。读取器校验这些数组的 XML 语法。`read_doscar`、`read_eigenval` 和 `read_procar` 的数值记录分别来自同名原始文件。[XML 数组限额](adr/0015-electronic-structure-phase3.md#电子数组限额)
+
+`vasp.read_electronic_context` 的 `total_magnetization_muB_per_cell` 保存单值总自旋磁矩。`total_magnetization_vector_muB_per_cell` 保存完整的三个分量，顺序为 `[σ₁, σ₂, σ₃]`，`magnetization_vector_basis` 为 `vasp_spinor`。分量保持 OUTCAR 的原始顺序和符号，坐标方向由运行的 `SAXIS` 决定。矢量记录的标量字段为 null。[VASP 的 SAXIS 定义](https://vasp.at/wiki/SAXIS)
+
+两个入口均使用最新 OUTCAR 运行的末次迭代。显式 `total magnetization` 优先于同一迭代末次 `number of electron … magnetization` 行的有效值。缺失、非有限、截断的记录对应字段为 null。运行已报告 SOC、非共线或三分量布局时，单值不能作为完整记录。P0 在电子数与磁矩均缺失时将整个 `magnetization` 设为 null。
+
+`site_magnetization` 仅用 OUTCAR 的最新物理运行、末次迭代和最后一组 x/y/z 表。每行的 `site_index` 为 1 起的 OUTCAR 离子编号，`magnetization_vector_muB` 依次保留三个分量表该离子的 `tot` 值，单位为 `muB/site`。每页的 `magnetization_vector_basis` 为 `vasp_spinor`，`spin_axis_euler_angles_rad` 返回组前已报告的 `{alpha, beta}` 或 null。解释这些分量时使用运行的自旋轴方向。每页绑定完整 OUTCAR 的 SHA-256。续页通过 `expected_id` 核对来源。
+
+三表须共享相同列头和 `NIONS`，每张表有连续离子编号、有限数值及完整汇总行。单离子表允许省略汇总行。OUTCAR 缺失返回 `CALCULATION_INVALID/missing_source`，共线单轴表或缺少磁矩表返回 `unsupported_layout`，三轴记录存在但截断、轴顺序或行列不一致时返回 `shape_mismatch`。非有限值返回 `non_finite`。用 summary 或 `vasp.check_convergence` 单独读取收敛证据。
+
+`spinor_projections` 读取单次计算的 `calculation/projected/array`，按 `k_index`、`band_index`、`site_index` 的 XML 顺序分页，三个编号均从 1 开始。`orbital_projections` 用 XML 的 `s`、`py`、`pz`、`px`、`dxy`、`dyz`、`dz2`、`dxz`、`x2-y2` 作为键，每个键的四个无量纲值按 `component_order=["weight","x","y","z"]` 排列。`weight` 来自第一组总轨道权重，`x/y/z` 来自其余三组投影，保留原始符号与尺度。每页包含 `dimensions`、`projection_basis="vasp_spinor"`、XML 执行参数报告的原始 `saxis` 和布尔值 `spin_orbit_coupling`。[VASP 的 SAXIS 定义](https://vasp.at/wiki/SAXIS)
+
+该视图仅打开 `vasprun.xml`，以 XML 内的 k 点表、`NBANDS` 和原子数核对每一组投影。XML 缺失返回 `CALCULATION_INVALID/missing_source`。执行证据缺失、布局不支持、杂化或 `KPOINTS_OPT` 分支返回 `unsupported_layout`。行列、索引或完整性不符返回 `shape_mismatch`，非有限投影返回 `non_finite`。页内数值用于原始投影读取，收敛判断由 summary 或 `vasp.check_convergence` 提供。[受支持布局](adr/0015-electronic-structure-phase3.md#spinor-轨道投影)
+
+`kpath` 保留坐标后的端点标签，支持直接标签和 `!`、`#` 分隔形式。共线双自旋 PROCAR 可以在第二个完整序列前重复相同维度头，序列完整性和位点、k 点与能带索引检查仍适用。
 
 DOSCAR、EIGENVAL、PROCAR 数值读取会在固定白名单内分别读取 INCAR 请求和存在的 OUTCAR/vasprun.xml 执行证据；INCAR 的 ISPIN 请求值不能替代执行报告。所有 `total/site/states/weights` 数值行视图均要求 OUTCAR 或 vasprun.xml 实际报告 ISPIN=1/2；数据布局须与执行 ISPIN 一致，单通道对应 ISPIN=1，双通道对应 ISPIN=2。缺少执行 ISPIN（包括仅有 INCAR、执行文件没有 ISPIN、或仅有 EIGENVAL 文件头）时数值视图返回 `CALCULATION_INVALID/unsupported_layout`，不得返回 `spin=sum`。summary 仍可用，并以 `spin_evidence` 分开报告 `incar_requested_ispin`、`execution_ispin`、`execution_ispin_sources`、`file_ispin_observed` 和 `file_evidence`；缺少执行值为 null，来源为空列表。EIGENVAL 首行第 4 字段 ISPIN 必须与执行值和能带列一致。SOC、非共线或 hybrid 标志只要在 INCAR/OUTCAR/XML 任一来源出现即拒绝；请求与执行 ISPIN 冲突、执行来源相互冲突或执行值与文件布局冲突时也拒绝。每个实际读取的证据文件均列入 `source_files` 并绑定 `dataset_id`。
 
@@ -148,10 +201,13 @@ F_RMS = sqrt((1/N) * sum_i |F_i|^2)
 
 `F_RMS` 是原子力向量范数的 RMS，不是逐分量 RMS。
 
-离子收敛按任务语义判断：`NSW=0` 或 `IBRION=-1`（不更新离子）为
-`not_applicable`，即使 VASP 因 `NSW>0` 打印了重复静态循环；`completed=converged`
-仅表示 general timing 正常结束，不是科学收敛结论。`force_summary`/`stress` 在
-OUTCAR 报告 `stress and forces are not correct` 时为 `null`，不得填零。
+离子轴采用 OUTCAR 最新运行的 `NSW`、`IBRION` 执行报告和可用的 XML 执行证据。
+缺两类执行证据时参考 INCAR 请求。无冲突的 `NSW=0` 或 `IBRION=-1` 表明
+离子轴为 `not_applicable`。执行设置冲突且无法确定为静态时，离子轴为
+`unknown`。`vasp.check_convergence` 还可用 OSZICAR 记录判断是否耗尽步数。
+`completed=converged` 表示 general timing 正常结束。OUTCAR 报告
+`stress and forces are not correct` 时，`force_summary` 与 `stress` 为 `null`。
+固定诊断识别加到 `EATOM` 的原子动能修正。这项识别要求整行匹配，额外的错误信息仍触发 OUTCAR 错误告警。
 
 ## 5.2 电子结构分析结果（Phase 3 PR 2）
 
@@ -214,6 +270,272 @@ V2 `analysis` 元数据绑定分析/原生布局版本、dataset_id、工作区/
 `assessment` 给出结论、原因、排序后的输入位置、参考和候选位置，以及参与评估的
 样本数与能量跨度。阈值在输入中为 `energy_tolerance_mev_per_atom`，返回字段为
 `energy_tolerance_meV_per_atom`。即使采样阈值满足，结论也只适用于当前能量定义与有限样本。
+
+## 结构几何与松弛
+
+`vasp.read_structure` 的 `structure-1` 返回 `source_files`（所选文件的相对路径、角色、完整字节数与
+SHA-256）、`parser_version`、`formula`、`atom_count`、行向量 `lattice_A`、输入坐标制、
+`selective_dynamics` 和 `constraint_basis=direct`。位点行含从 1 开始的 `site_index`、`element`、
+`fractional`、`cartesian_A` 和 `movable`。位置按文件中的缩放和晶格转换，标签来自显式元素行或
+位置后逐原子标签。只验证所选文件中的几何信息。元素标签不能证明执行使用的势。无选择性动力学行时
+`movable=null`，显式 T T T 保留三个 true。直接坐标下 false 表示固定，即使输入位置使用 Cartesian。
+见 [VASP POSCAR](https://vasp.at/wiki/POSCAR)。
+
+`structure_analysis` 的 `geometry-1` 结果带 `source_dataset_ids`、`source_files`、周期方向和计算来源。
+矩阵 A 的三行是晶格矢量，整数 `image` 施加在目标位点，位移向量为 (f₂ − f₁ + image) A。
+使用对偶基给出包含球内所有整数平移的范围，逐一计算笛卡尔长度。非周期方向只取零平移。
+
+- `distance_A` 以 Å 计。`selection=minimum_image` 返回最短距离与 `nearest_image_count`
+  （绝对差 10⁻¹² Å 以内视为并列），等距时按平移字典序取一条。`explicit_image` 的并列数为 null。
+- `neighbors` 按距离、位点号、平移排序，纳入距离 ≤ `cutoff_A` 的全部镜像，仅排除中心本身。
+  `coordination_number`、`counts_by_element` 与 `nearest_distance_A` 针对完整邻居集，空集的最近距离为 null。
+  截断计数不判断化学键。距离 ≤ 10⁻¹² Å 的重合位点返回 partial 和警告。
+- `relaxation` 按元素顺序逐位点匹配，用最终晶格计算相对初始分数坐标的最小镜像位移。
+  匀质晶胞形变单独反映在晶格与体积字段中。`rms_displacement_A` 是所有位移向量长度的均方根。
+  `max_displacement_site` 是并列最大值中的首个位点。`fixed_delta_fractional` 按初始固定分量
+  独立计算分数坐标差，周期方向减最近整数。绝对值大于容差的轴列在 `violated_axes`。
+  `constraints.outcome` 为 `satisfied`、`violated` 或 `not_applicable`（无固定分量）。
+  违反约束、标记变化或最小镜像方向不唯一返回 partial。端点检查无法证明同元素交换或恢复跨周期的完整轨迹。
+
+启用 `check_site_order=true` 时，`mapping` 仍是 `file_order`。额外的 `site_order_check`
+以每组同元素的最小镜像距离平方和为代价，采用共同的最终晶格和调用者指定的周期方向，
+不另做整体平移、旋转或结构对齐。只比较位置，不利用动力学标记挑选位置。
+`method=like_element_minimum_squared_distance_v1`，`minimum_rms_displacement_A` 是
+各组最小代价相加、除以总位点数后开平方得到的全结构位移下界，单位 Å。
+
+| `outcome` | 含义与返回 |
+|---|---|
+| `file_order_minimum` | 每组均有唯一最优解，且与文件顺序一致。其他检查可能仍有警告。 |
+| `lower_rms` | 唯一最优解包含改配的位点，`reassigned_sites` 给出改配总数。返回 partial，请核查原子编号及是否发生交换。 |
+| `ambiguous` | 至少一个元素有接近最优的其他配对，返回 partial。`ambiguous_elements` 列出这些元素，`reassigned_sites` 为 null。 |
+
+额外行字段 `geometric_final_site` 是从 1 开始的 CONTCAR 候选位点号，`geometric_distance_A`
+是对应最小镜像距离。存在歧义时该元素的两列均为 null，其他元素保持独立结果。每个元素单独判定，
+若另一种配对的平方和比最优值 S 多不超过 max(10⁻¹² Å², 10⁻¹² × S)，则按歧义处理。
+这与给定位点的最短镜像方向是否唯一是两个判断。未开启时无上述附加字段，原有分页标识保持不变。
+
+分页字段为 `dataset_id/total_rows/offset/returned_rows/next_offset/rows`，末页 `next_offset=null`。
+缺少续页标识或非法选择返回 `ARGUMENT_INVALID`。缺源、缺标签、约束格式错误、站点顺序不一致、
+退化晶胞、镜像或近邻超限分别见 `CALCULATION_INVALID` 的 `source_missing/missing_species/invalid_constraints/`
+`site_order_mismatch/singular_cell/image_limit/neighbor_limit`。同元素配对规模超限返回 `site_match_limit`。边界见 [SECURITY](SECURITY.md)。
+
+## Quantum ESPRESSO
+
+`qe-inspection-1`、`qe-scf-1`、`qe-forces-1` 共享单一 `pwscf_stdout` 身份
+（工作区相对路径、字节数与 SHA256）、`program_version`、`conversion`、`job_done`、
+`bfgs_observed`、轮次和迭代总数、用户给定的 `target_pressure_kbar`、`convergence` 与
+`diagnostics`。版本是打印观察，不能替代[回放范围](P0_STATUS.md#pwscf-公开归档回放)。
+`settings` 只记录已观察到的原子数、类型数、电子数、带数、打印 k 点数、波函数及密度截断和
+SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代表完整网格或自旋约定。
+
+- 迭代号在每个 `Self-consistent Calculation` 后重新计数。保留普通估计与
+  `marked_total`，保留精度的 `<` 或 `=`。只有在电子步及结束标志之后的 `! total energy`
+  才作为该轮 `reported_total_energy_Ry`。该值是观察，可能伴随失败或缺少收敛标志。
+  `eigenvalue_warning_count` 是警告行数，不能解释为独立能级数。末步仍有警告时不确认电子收敛。
+- `fermi_energy_eV`、按 up/down 排列的 `spin_fermi_up_down_eV`、最高占据和最低空轨道分开记录。
+  总磁矩可为标量或三分量 `magnetization_vector_muB`，绝对磁矩另列。缺失均为 null。
+- `completed` 只核对正常结束标志与错误。电子证据按末轮报告，任一先前轮失败或缺总能都阻断
+  最终能量。单轮完整 SCF 未见优化时，离子判定对所见轮为 `not_applicable`，不推断原输入的精确模式。
+  只见非自洽、带路径、未支持的动力学、外场或额外交换优化证据时不提供最终电子总能。
+- BFGS 需要打印的收敛计数、判据、结束与能量或焓，检查失败、历史重置和步数上限。
+  定胞核对优化轮 E。变胞需要另一次明确的最终 SCF，按给定目标和末轮重报的体积核对
+  H = E + P V，E 取优化轮的标记总能。零压下无需体积。误差界为 5.1×10⁻⁹ Ry，
+  加体积末位半单位 5×10⁻⁵ bohr³ 对应的功、|PV| 的 2×10⁻⁵ 和浮点间距。
+  `reported_final_energy_Ry` 和 `reported_final_enthalpy_Ry` 不代替复算轮电子总能。
+  初步核对只采用打印判据，不能据此重建 BFGS 每次接受步的能量变化或完整应变约束。
+- `optimization.geometry_checks` 按结束轮和复算轮核对最大绝对力分量与标量压力。
+  变胞时比较 |P − 目标压力| 与 cell 阈值。分量以 5×10⁻⁹ Ry/bohr、压力以 0.005 kbar
+  计打印分辨率，跨越阈值则不下结论。清晰超压且无其他矛盾时离子为 `not_converged`。
+  缺目标、未确认力、约束或焓不一致时为 `unknown`。终态不满足条件时 `final_scf_energy_*` 均为 null。
+- 每轮电子总能已确认才提供力和应力。取第一组按位点顺序打印的笛卡尔力，检查后续已知分项
+  的行数、类型与顺序。最大力取三维模，RMS 为各位点模平方平均后开方。全分量范数和
+  程序报告总力相差超过 5×10⁻⁷ + √(3N) × 5×10⁻⁹ Ry/bohr 时提示检查固定坐标。
+  原子数 N 和类型索引均不构成元素身份。应力保留 Ry/bohr³ 与 kbar 两套张量，
+  各分量允许绝对偏差 0.006 kbar 或相对偏差 2×10⁻⁵。压力与 kbar 对角平均允许
+  0.010001 kbar。超差时不给该轮应力，独立的静态电子证据保留。
+- [CODATA 2022](https://physics.nist.gov/cuu/pdf/RevModPhys.97.025002.pdf#page=45)
+  取 1 Ry = 13.605693122990 eV，1 bohr = 0.529177210544 Å。原子力按两者之比换算，
+  1 eV/Å³ = 1602.176634 kbar。压力另以 GPa 给出。
+
+## Bader 积分
+
+`bader-acf-1` 读取 `# X Y Z CHARGE MIN DIST ATOMIC VOL`、分隔线、从 1 开始的连续位点、
+分隔线、可选的一对 VACUUM CHARGE 和 VACUUM VOLUME、必需的 NUMBER OF ELECTRONS。
+仅接受十进制定点数，整数和小数部分各最多 12 位，须能通过 JSON 数值往返保留有效位。
+每行有 `site_index`、`position`、`charge`、`minimum_distance`、`atomic_volume`。
+`length_unit`、`density_kind`、`charge_transfer_e` 为空。原子总和与真空项分别列出。
+
+- `charge_residual` 为原子积分之和加真空积分减打印总量。每项允许半个打印末位的舍入误差，
+  `charge_rounding_bound` 累加所有原子、真空项和打印总量的界。体积界只累计原子和真空。
+  坐标取三个分量中的最大界。固定尾零参与计算，公开页保留各项精度。
+- `charge_balance` 在缺失真空项时为 `missing_vacuum`，残差绝对值超界为 `mismatch`。
+  未超界但总界大于 0.05 为 `insufficient_precision`，其余为 `within_rounding`。
+  未知真空不补零。表内核对不证明密度来源。
+- `bader-sites-1` 需同目录和同序位点。用声明单位换算距离和体积（1 bohr = 0.529177210544 Å）。
+  按周期镜像核对位置，误差与坐标三维舍入界均不得超过 0.001 Å，镜像和位点匹配必须唯一。
+  每个原子体积须为正。含真空总体积与结构晶胞体积之差、体积舍入界均不得超出晶胞体积的 10⁻⁴。
+  电子密度要求所有分区和真空积分非负、总量为正，自旋密度允许带符号积分。
+- 全部通过才返回逐位点 `integral`、`position_error_A`、`image`、`minimum_distance_A`、
+  `atomic_volume_A3` 及全表 `element_integrals`。分区积分不含真空项。
+  `density_source_verified=false`，电荷转移为 null。失败时元素汇总为 null，检查
+  `blocking_reasons`，如 `unverified_integral_balance`、`site_count_mismatch`、
+  `ambiguous_site_match`、`electron_density_sign`。
+  [ADR 0021](adr/0021-bader-tables.md) · [限制](SECURITY.md#只读结构分析)
+
+## 轨迹检查
+
+`xdatcar-1` 要求明确的元素与计数、单个缩放值（负值代表目标体积）、右手晶胞、从正整数
+严格递增的 Direct configuration 编号。支持重复同标题、同元素组顺序与计数的晶格头。
+坐标后可附与元素一致的标签。允许八位小数之间只以正负号分隔。拒绝缺编号的旧式空行分帧、
+坐标截断、重启编号回退和多余记录，选区以外也校验。读者不展开跨边界坐标。
+
+`frame_count` 是保存的总帧数，`configuration_interval` 是文件中相邻编号的固定差，
+只有一帧或差值不恒定时为 null。`frame_index` 是文件帧号，`configuration_number` 保留打印值。
+`selected_frame_count`、`selected_site_count` 和 `blocks_per_frame` 描述所选数据。
+`total_rows` 等于选中帧数乘以每帧块数。块的 `site_offset` 是选区内从 0 起的偏移。
+每块的 `site_indices`、`elements` 与 `fractional` 一一对应。`lattice_A` 是逐行晶格矢量，
+`volume_A3` 为体积。原始轨迹的 `variable_cell` 针对整个文件。
+
+`trajectory-1` 按文件中相同位点号对应两帧。对每个选定位点，以抵达帧晶格作用于分数坐标之差，
+搜索指定周期方向的最短镜像。均匀晶胞变形本身不产生内部位移。仅选中区间决定分析的 `variable_cell`。
+
+- 首帧的 `step` 为空。之后各帧按原子等权报告步长的均值、均方根、最大值（Å）和对应位点号。
+  `mean_path_A` 为从起始帧逐步累加的平均路程。单帧没有行程区间，顶层路程及末帧均方位移为空。
+- `unwrapped_msd_A2` 逐原子累加最短镜像位移向量，取各向量模平方的平均值，单位 Å²。
+  以选区首帧为零点。从首次变胞或步进镜像并列时起为空。不校正质心漂移。
+- 可选的 `pair` 逐帧报告最短距离和最近镜像数，并列时 `image` 为空。配对方向不唯一不改变位点步长。
+  `ambiguous_step_count` 和 `ambiguous_pair_count` 分别统计受影响的帧数。
+- 保存帧可能跳过中间运动。不能据序号推断步长、时长或扩散系数，`elapsed_time_fs` 为空。
+  见 [ADR 0020](adr/0020-xdatcar.md) 与[资源限制](SECURITY.md#只读结构分析)。
+
+## 振动与热力学
+
+`vibrations-1` 从 OUTCAR 单次运行读取 IBRION 5、6、7 或 8 的动力学矩阵模式表。
+首表每个模式必须含同序的 N 个位置与非零整体位移向量。若文件另有除以质量平方根的副表，
+核对模式数、各频率列和位置，只计首表一次。对 IBRION 5 可按显式 DOF 读取小于 3N 的
+`reported_subspace`。有限差分中选择性位移按笛卡尔分量，不能直接套用松弛的直接坐标约束。
+其余情况要求 `full_3N`，不从对称性减少的实际位移次数推断模式总数。
+
+`mode_index` 从 1 开始。`kind` 为 `real` 或 `imaginary`。四个非负数
+`frequency_THz`、`angular_frequency_rad_per_ps`、`wavenumber_cm_inverse`、
+`energy_meV` 交叉检查，保留打印的零值。虚频能量是幅值。源文件的完整 SHA-256、
+`vasp_version`、`ibrion`、`atom_count`、`imaginary_count`、`zero_energy_count`
+和 `mass_divided_repeat` 随页给出。`completed` 只表示读到计时段。
+`diagnostics` 的 `nelm_reached` 和 `unreliable_forces` 均阻断校正。
+
+读者与两个校正结果的 `mass_evidence` 逐类记录 `ions_per_type`、实际用于投影的
+`species_masses_u` 和来源 `source`。采用单独的运行 POMASS 汇总时来源为 `outcar_summary`。
+无汇总时默认为 `unavailable`，质量和投影为空。`defaults_available` 只说明可识别一套候选默认质量。
+`assume_default_masses=true` 时，若 NIONS 之前每个 TITEL 都与唯一的 POMASS/ZVAL 记录成对、
+顺序及组数符合离子计数、无后续歧义或质量不兼容提示，才可用这些默认质量替代缺失汇总。
+此时来源为 `assumed_potential_defaults`，结果带假设警告。已有运行汇总优先。
+
+存在可用质量和每种原子的数目时，按质量平方根构造三平移和绕质心的转动基，正交化后
+计算归一化位移向量在相应子空间投影的模平方。`translation_fraction` 只计平移，
+`rigid_motion_fraction` 计平移及转动。缺质量时均为空。`rigid_motion` 提供总质量 u、
+惯量张量 u Å²、转动秩、线性分子垂轴惯量或非线性分子的三个主惯量乘积。
+排除刚性运动要求完整 3N、每个所选模式的相应投影 ≥0.99。全表在目标子空间的投影外积和
+与单位阵之差的 Frobenius 范数及迹的绝对值都须 ≤0.05。投影只作筛查，不能证明几何已正确展开。
+
+两条校正命令记录 `source_dataset_id`、温度 K、分压 Pa、`requested_exclusions` 和
+`unresolved_mode_indices`。保留模式必须全部是非零实频。缺计时段、无保留模式、失败的
+刚性校验、未解决的虚频或零能量都导致 `unknown`。候选反应坐标需指定非零虚频，
+已识别的整体平移不能充当反应坐标。`transition_state_verified` 恒为 false。
+
+- `harmonic-1` 以报告模式为范围。用打印的 meV 换算每个量子 ε（eV），x = ε/(kᵦT)。
+  `vibrations` 含 ZPE = Σ ε/2、热激发能 Σ ε/(exp(x)−1)、二者之和 U、
+  熵 S = kᵦΣ[x/(exp(x)−1)−ln(1−exp(−x))]、定容热容 kᵦΣ[x²exp(−x)/(1−exp(−x))²]、
+  TS 和 F = U−TS。熵和热容单位为 eV/K，能量为 eV。0 K 取热激发、熵、热容为零的极限。
+- `ideal-gas-rrho-1` 在振动项上加入单分子的理想气体平移、经典刚性转动和电子基态简并度 g。
+  平移配分因子为 (2πmkᵦT/h²)^(3/2) kᵦT/p。令 B = 8π²kᵦT/h²、σ 为转动对称数，
+  线性转动因子为 BI/σ，非线性为 √(πB³I₁I₂I₃)/σ。因子使用 SI 单位。
+  `ideal_gas` 逐项列能量、pV = kᵦT、各熵及总熵。焓校正为 U + (5+r)kᵦT/2，r 为转动秩。
+  `gibbs_correction_eV` 为焓校正减去 T 乘总熵，电子熵为 kᵦ ln g。
+
+电子能、完整 Gibbs 能和溶剂校正缺失时均为 null。没有频率缩放、自动截低频、
+晶体声子态密度积分或跨计算的自由能组合。见 [ADR 0019](adr/0019-vibration-thermochemistry.md)。
+
+## 静态能量与催化分析
+
+### 静态协议审计
+
+`vasp.audit_static_terms` 的 `neutral-static-pbe-v1` 是独立审计。每项的 `input_index` 从 1 开始。
+`terms` 按请求顺序返回规范相对目录、角色、版本、元素计数字典、物种序列摘要、晶格（Å）、
+Γ 网格、按元素的势元数据、部分执行设置、收敛三轴、选定的每晶胞能量（eV）、来源及对齐状态。
+每项的 `source_files` 记录本次读取的文件大小、角色、相对路径与 SHA-256。`conflicts` 和
+`unknowns` 按固定 `code` 合并涉及的 `input_indices`。缺少证据时不估算电荷、能量或缺失原子。
+
+| 检查 | 当前条件 |
+|---|---|
+| 版本及静态 | 单次 OUTCAR 运行，XML 和 OUTCAR 精确版本相同。复用 R1 的默认 PBE 证据，当前要求 6.4.3 或 6.5.0 分支。NSW=0、IBRION=−1、单离子步、OUTCAR 与 XML 均电子收敛、离子为 not_applicable、作业完成。已识别的 OUTCAR 警告和错误须先核查。 |
+| 参数 | 复用 R1 的参数与来源一致性检查，另核对 INCAR 和 XML 回显、请求截断能和 XML 执行 ENMAX。要求显式 GGA=PE、LHFCALC=false、ALGO=Normal，执行 IALGO=38、ISPIN=1、NUPDOWN=−1、ISMEAR=0、SIGMA>0 和自洽电荷。U、杂化、SOC、非共线、活动色散或偶极等分支不放行。 |
+| 能量 | OUTCAR 与 XML 必须有末步一致的同定义能量，绝对容差 10⁻⁵ eV。存在 OSZICAR 时，F 或 E0 也须相符。无熵能量不从 OSZICAR 推断。 |
+| 几何与采样 | POSCAR、XML 单步结构和存在的 CONTCAR 逐位点核对。晶格分量绝对容差 10⁻⁴ Å，按周期取模的分数坐标容差 10⁻⁴。同晶格、同组成的两个状态在去掉共同平移后若可按元素逐一重合，则视为重复。各周期项晶格和无平移 Γ 网格相同。孤立项只接受 1×1×1。网格声明与 XML 报告一致。 |
+| 势与电子 | OUTCAR 的有序元素块、TITEL、ENMAX、ions per type、ZVAL 须与原子序列和 XML 势标题相容。每个元素只有一个连续组，按共有元素核对 PAW_PBE 标题、势 ENMAX 与价电子数。XML NELECT 与总中性价电子数差不超过 10⁻⁶，OUTCAR 最终电子数与 NELECT 差不超过 10⁻⁴。势身份仍是弱证据。 |
+
+重复检查先按文件顺序消除整体平移，再以数量最少的元素为锚点，尝试其同元素配对和平移。
+每个轴按周期取模，直接坐标残差不超过 10⁻⁴。每个目标位点只能使用一次。两种方向均核查，
+任一方向能完整配对即报告 `geometry.repeated_state`。整组共用 250,000 次索引、位点和匹配边访问，
+未能完成的配对标记 `geometry.match_limit` 并阻止能量组合。此检查不涵盖旋转、点群或晶胞基变换，
+不改变轨迹和候选能垒的原始位点顺序。
+
+`protocol_status` 为 `conditional` 时返回 partial，`inconsistent` 或 `unknown` 时返回 unknown。
+审计中的原始能量观察供核查，不能据此推排名。角色由调用者声明，网格检查无法证明真空充分、
+分子基态、表面覆盖度或采样收敛。势的 ENMAX 与 XML 中表示执行截断能的 ENMAX 含义不同。
+
+### 化学计量与能量定义
+
+`catalysis-static-v1` 保留完整 `audit`。化学冲突在 `chemistry_conflicts`。组合有冲突为
+`INVALID_FOR_STATED_PURPOSE`，证据缺失为 `NOT_YET_TRUSTED`，两者均不给派生差值。
+通过时最高为 `partial / CONDITIONALLY_USABLE`。结果只包含所选电子能量差，无 ZPE 或热修正。
+
+- 吸附和反应以精确有理数文本 `coefficient` 表示每项系数。元素余量也为有理数文本。
+  `balance` 分别列元素、周期晶胞和电子余量。前两者必须严格为零，电子余量绝对值不超过 10⁻⁶。
+  `reaction_energy_eV` 为整条反应式的 ΣνᵢEᵢ，产物系数为正。不会自动约分整式或按原子归一化。
+- 每晶胞吸附 n 个时，`adsorption_energy_eV_per_adsorbate` 为
+  (E吸附态 − E洁净表面 − n×f×E参考)/n。用原子或完整分子时 f=1，用半个同核双原子分子时 f=1/2。
+  负号表示相对指定参考能量降低。分子种类、磁态和完整性仍需人工核对。
+- 候选能垒的三个周期项要求同序物种且候选不低于两端。`forward_barrier_eV` 为候选减初态，
+  `reverse_barrier_eV` 为候选减末态，`reaction_energy_eV` 为末态减初态。
+  `transition_state_verified` 固定为 false，不能代替鞍点、虚频、路径连通性和 NEB 检查。
+
+## 科学数据表
+
+`data_export.export_table` 把一个[公开命令及选择](API.md#科学数据表导出)映射成固定列。
+CSV 第一行列名，缺失的可空格子为空，布尔值为 `True` 或 `False`。
+JSON 1.0 只含 `schema_version`、`dataset_kind`、`columns`、`rows`。JSON 中缺失值为 null，
+布尔、整数和数值分别校验。列数、物理含义、单位、来源类型及顺序按
+[固定列定义](../src/dft_workbench/plugins/data_export/table_columns.py)核对。无空表、自由文本列或透传的原始文件片段。
+
+| 清单 kind | 每行的含义 | 独立回读能核对的关系 |
+|---|---|---|
+| `table.structure` | 一个有序位点，元素、分数坐标、笛卡尔坐标（Å）、可移动标记 | 晶格乘积、顺序及是否有声明。无标记为 null |
+| `table.relaxation` | 一个同序位点，末胞内位移（Å）、像、初末标记和固定轴分数变化 | 范数、最大值、RMS、体积变化、超容差及歧义计数 |
+| `table.xdatcar` | 一个保存帧的一个所选位点，分数坐标与该帧的三条晶格向量（Å） | 从每块最多 128 位点展开。检查选择次序、编号、晶格、元素与逐帧覆盖 |
+| `table.trajectory` | 一个连续保存帧的步长统计、累计平均路程（Å）、均方位移（Å²）和可选位点对 | 首帧无步长，均方位移从 0 起。检查路程、镜像、变胞或歧义后的空值及末值 |
+| `table.bader` | 一个原表积分，保留来源单位和舍入界 | 十进制求和、真空项和积分平衡。缺失真空项时保留未验证状态 |
+| `table.bader_sites` | 已通过几何核对的一个有序积分、位置误差（Å）、体积（Å³） | 声明与源角色、位置和体积界、积分余量。密度来源仍未核实 |
+| `table.vibrations` | 一个原表模式的类别、频率、角频率、波数和能量幅值，另有可空投影 | 模式次序及总数、虚频和零值计数、打印精度内的换算及质量来源 |
+| `table.qe_cycles` | 一个自洽轮次的标记总能、电子证据、标量能级、力和压力摘要 | 轮次、总步数、末轮电子状态、Ry/eV 和 kbar/GPa 换算 |
+| `table.qe_iterations` | 一个电子步的能量估计或标记总能、精度和磁矩 | 每轮从 1 重编号，`lt` 表示小于、`eq` 表示等于。标量与向量磁矩分开 |
+| `table.qe_forces` | 指定轮次的一个原子，力的三分量和范数 | 位点顺序、Ry/bohr 与 eV/Å 换算、最大值、RMS 和原文总范数一致性标志 |
+
+表清单为严格 V2。除[公共字段](#6-datasetmanifest)和[发布记录](API.md#dataset-export-publication)外，
+仅使用 `table`，与电子分析字段 `analysis` 互斥。`parser_name` 是 `vasp` 或 `qe`，插件协议版本为 `0.1.0`。
+`table` 中保存小写表名 `dataset`、公共 `command`、`layout_version`、原页 `dataset_id`、
+页记录总数 `source_rows`、展开行数 `row_count`、原科学状态 `scientific_status`、显式 `selection`、
+按种类限定的 `facts` 和 `binding_sha256`。缺省选择按[接口默认值](API.md#科学数据表导出)解释。
+仅 XDATCAR 的块数与行数可不同。来源必须来自同一相对目录，布局、角色与文件名由表种类和选择决定。
+
+绑定摘要对去掉自身摘要的表对象、顺序来源数组、警告数组组成的三元素数组计算 SHA-256，
+随后按行更新同一个摘要，每行前加一个 LF。各段使用 UTF-8、键排序、无额外空格、不转义非 ASCII
+字符的有限数 JSON，行按固定类型规范化。实现见[证据定义](../src/dft_workbench/plugins/data_export/table_contract.py)。
+此摘要可公开重算。选择真实性和归档身份仍需可信外部记录。
+
+规范行缓冲及序列化文件各不超过 16 MiB，清单不超过 192 KiB，各自再取配置上限，最多 50,000 行。
+`validate` 的 `data.status` 保留清单科学状态。文件一致时可同时返回 `status=ok`、`data.verified=true`
+和 `data.status=partial`。清单不合法时拒绝，数据与清单不一致时返回 `partial` 和 `verified=false`。
+只核对已发布的信息，不从文件重建未导出的向量、电子设置、物理时间、价电子参考或热力学结论。
 
 ## 6. DatasetManifest
 
@@ -321,6 +643,33 @@ file records file/numeric readback; `scientific_status="not_assessed"` and
 `visual_reviewed=false` (plots) or null (non-figures) remain distinct from
 `verified=true`. A successful readback does not establish physical correctness.
 
+The `kpoints_opt` source-file role identifies the exact optional path companion
+staged for a VASP XML. The band worker checks the separate path coordinates,
+spin channels and eigenvalue grid before use. For a gzip companion, `sha256`
+identifies the archive and `snapshot_sha256` identifies the expanded input.
+Orbital weights for a separate path come from `projected_kpoints_opt` in
+the same XML recorded by the band source. The validator checks its spin,
+k-point, band and ion dimensions and the declared resolved orbital columns.
+
+When a single independent path uses the validated path Fermi observation,
+`analysis.json` and `resolved_parameters` carry `band_edge_reference`.
+The fields are `source="vasprun.xml:kpoints_opt_dos_fermi"`, `value_eV`,
+`primary_fermi_eV` and `occupied_bands_per_spin`. The spin keys are `up`
+for a single channel or `up` and `down` for collinear spin. Both Fermi
+values retain their absolute XML units. The sampled gap and fits use the same
+path bands. Readback checks both reference records for agreement, requires a
+positive sampled gap and checks each fit against its spin's occupied-band count.
+
+In a typed `bandplot` with `dos_file`, `plot_data.json` records axis 0 as
+`electronic_band` and axis 1 as `electronic_dos`. Both panels use the same vertical
+energy axis in eV. The band panel has `units.distance="1/angstrom"` for x, and
+the DOS panel has `units.density="states/eV/cell"` for x.
+
+For VASP SOC and noncollinear projected bands with a single channel, the
+`channel.spin="up"` field in the plot data uses the backend spinor label.
+Projected weights are summed over spinor components. The manifest and result
+include a warning describing that interpretation.
+
 `sumo.validate` dispatches by manifest kind: it accepts legacy schema 1.0
 `sumo.plot` manifests and typed-operation schema 2.0 manifests. It verifies files
 and recorded numeric evidence without rerunning Sumo. For the spin/SOC/hybrid legacy
@@ -333,7 +682,7 @@ wrapper copies and component runs must verify.
 
 ```text
 security.output_root/knowledge/
-  raw/<document_id>/<revision_id>/content.<ext>   原始快照（只读保留）
+  raw/<document_id>/<content_sha256 前 16 位>/content.<ext>   只读原件，旧布局用 revision_id
   normalized/<document_id>/<revision_id>/
     manifest.json                                 来源、哈希、解析器/分段/分词版本、适用性、警告
     document.txt                                  可重建的规范化正文（char offset 基准）
@@ -411,6 +760,8 @@ security.output_root/knowledge/
 （`char_start/char_end/page/url/local_path`）、`applies_to`、`score{bm25,parameter_hits}`、
 `effective_version_status`、`extraction`、`warnings`）、`next_cursor`、`candidate_count`、`truncated`、`warnings`。
 
+`match_mode` 可为 `all_terms`、`relaxed_or`、`expanded`、`term_coverage` 或 `none`。`term_coverage` 表示英文问题只得到满足词项覆盖要求的候选，须看警告并复核引用。它与来源版本的 `partial` 独立。检索游标版本 4，旧游标需要从第一页重新查询。分词和修订身份不变，细则见 [匹配与扩展](KNOWLEDGE.md#7-中文与解析策略)。
+
 `extraction.method` 为 `ocr`、`native+ocr` 或 `mixed` 时，search/read 都会附加“OCR 文本，
 公式/下标/符号/数字可能误读”的警告；该警告与来源版本状态相互独立。
 
@@ -421,6 +772,23 @@ security.output_root/knowledge/
 `citation`/来源/`applies_to` 从该修订 immutable manifest 读取；`catalog_metadata` 单列当前目录的 source_id/source_type/reviewed_at/适用性，不覆盖历史引用；顶层 title 是当前目录的显示标题。
 `state/current.json` schema 1.0 为 `{schema_version, documents:{document_id:{revision_id,observed_at}}}`，记录最近成功观测；首次 fetched_at 留在不可变 manifest。legacy 基线与失败 orphan 处理见 [KNOWLEDGE](KNOWLEDGE.md)。
 实时 catalog+tombstone deny 同样作用于历史 fallback，撤回先 deny 后重建，恢复先发布后解除 deny。`source_type` 过滤使用当前目录。`target_version` 过滤检查目录和 immutable manifest，任一明确不兼容即排除。`effective_version_status` 取引用修订与当前目录中较弱的状态（`unknown`、`declared`、`verified`），未指定目标版本时为 null。返回页含 `unknown` 时结果为 `partial`。
+
+### 知识库完整性报告
+
+受信本地 `knowledge.verify` 完成时顶层 `status=ok`。`data.ok` 表示全部检查通过。仅专用 CLI `knowledge verify` 对完成但未通过的报告退出 1。报告在 `knowledge/reports/verify-<uuid>.json` 独占保存，文件另附 `run_id` 与 `report_path`。
+
+| 字段 | 含义 |
+|---|---|
+| `generation_id`、`index_revision`、`db_relative_path`、`counts` | 对应活动指针与受检数据库，计数含 documents、revisions 和 chunks。当前 `catalog_documents` 另列 |
+| `integrity`、`fts_integrity` | 私有快照上的 SQLite、FTS5 完整性检查，还核对外键及片段与 FTS 行号覆盖 |
+| `raw_snapshots_checked` | 实际完成哈希读取的修订数，另核对原始大小、预期路径和清单身份 |
+| `normalized_revisions_checked`、`legacy_revisions` | 打开规范化修订材料后进入内容核验的数量，其中旧版按修订号存原件的数量单列。现行规则重算修订号，旧规则仅核对可用的清单与索引证据 |
+| `chunk_locations_checked` | 逐条配对检查的片段数，含次序、编号、散列、文字、字符范围、标题、节路径、页码和提取信息。`chunk_locations_sampled` 作为兼容字段返回相同计数，历史报告仍是抽样值 |
+| `failure_counts` | 按 raw、normalized、chunk_location 统计问题数，同一修订可有多个问题。无法配对的后续片段按计数不一致记一次 |
+| `raw_failures`、`normalized_failures`、`chunk_location_failures` | 每组至多 `failure_limit_per_group`（100）项，仅返回修订号、可用的片段号和固定描述 |
+| `verified_at` | 完成核验的 UTC 时间 |
+
+未发布索引返回 `KNOWLEDGE_INDEX_UNAVAILABLE`。指针与索引身份不符、数据库损坏或临时副本不可用时返回 `KNOWLEDGE_SCHEMA_INVALID`。校验末尾复查活动指针，观察到切换时返回 `KNOWLEDGE_INDEX_BUSY`。不同文件的读取及报告保存并非一个原子事务。
 
 ### Knowledge benchmark report（metric v2.0）
 
@@ -458,7 +826,7 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 
 ## VASP 作业与 Slurm 观测
 
-本机 `dftw --json compute check PROFILE INPUT_SET` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。`checks` 是固定字段的对象，状态取 `ok`、`failed` 或 `skipped`。只有输入目录检查失败时，四个输入文件项为 `skipped`。所有项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
+本机 `dftw --json compute check PROFILE [INPUT_SET]` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。省略 `INPUT_SET` 时，`input_set_id` 为 `null`，`checks` 包含九个站点字段。提供 `INPUT_SET` 时，结果包含输入集合别名，并增加 `input_dir`、`INCAR`、`POSCAR`、`KPOINTS` 和 `POTCAR` 五项。站点及输入目录检查的状态取 `ok` 或 `failed`。输入目录检查失败时，四个输入文件项均为 `skipped`，其余情况取 `ok` 或 `failed`。所有返回项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
 
 `run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
 
@@ -551,7 +919,7 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 
 ## 受信本机 Setup 检查（schema 1.0）
 
-`dftw setup check` 返回 `schema_version`、`ok`、`exit_code`、`component` 与 `checks[]`。每项检查含固定 `id`、组件、`status`（`ok|warn|error|skipped`）、原因码和建议操作码，不返回本地路径、凭据或异常文本。退出码 `0` 表示就绪或可选项已跳过，`1` 表示发现可修复问题，`2` 表示参数、平台或主配置错误。不存在或空 home 可在 `starter init` 前零写入诊断。此结果是受信本机 CLI 的管理摘要，不是 MCP 工具结果。
+`dftw setup check` 返回 `schema_version`、`ok`、`exit_code`、`component` 与 `checks[]`。每项检查含固定 `id`、组件、`status`（`ok|warn|error|skipped`）、原因码和建议操作码，不返回本地路径、凭据或异常文本。退出码 `0` 表示就绪或可选项已跳过，`1` 表示发现可修复问题，`2` 表示参数、平台或主配置错误。缺少输入集合的站点返回 `compute.profile.<序号>.input_sets`，状态为 `warn`，原因码为 `no_input_sets_configured`，操作码为 `register_input_set`。不存在或空 home 可在 `starter init` 前零写入诊断。此结果是受信本机 CLI 的管理摘要，不是 MCP 工具结果。
 
 ## 三分区用户工作区与 collection manifest（schema 1.0）
 

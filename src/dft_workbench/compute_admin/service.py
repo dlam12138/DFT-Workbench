@@ -73,7 +73,7 @@ _MANIFEST_MAX_BYTES = 65_536
 
 
 class SlurmAdapter(Protocol):
-    def check(self, input_dir: str, vasp_executable: str, partition: str) -> dict[str, str]: ...
+    def check(self, input_dir: str | None, vasp_executable: str, partition: str) -> dict[str, str]: ...
 
     def submit(self, run_id: str, input_dir: str, script: bytes) -> dict[str, Any]: ...
 
@@ -287,13 +287,13 @@ class ComputeService:
         return load_compute_config(self.config.home)
 
     def check(
-        self, profile_id: str, input_set_id: str, *, expected_revision: str | None = None
+        self, profile_id: str, input_set_id: str | None = None, *, expected_revision: str | None = None
     ) -> dict[str, Any]:
         snapshot = load_compute_config_snapshot(self.config.home)
         if expected_revision is not None:
             snapshot.require_revision(expected_revision)
         profile = profile_or_error(snapshot.config, profile_id)
-        input_dir = input_set_or_error(profile, input_set_id)
+        input_dir = input_set_or_error(profile, input_set_id) if input_set_id is not None else None
         self._ensure_identity_files(profile)
         try:
             checks = self._adapter(profile).check(input_dir, profile.vasp_executable, profile.partition)

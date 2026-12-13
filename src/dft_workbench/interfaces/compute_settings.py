@@ -75,7 +75,7 @@ _OUTCOMES = {"ok": "通过", "failed": "未通过", "skipped": "已跳过"}
 def _run_site_check(
     config: Config,
     profile_id: str,
-    input_id: str,
+    input_id: str | None,
     revision: str | None,
     results: SimpleQueue[dict[str, Any] | WorkbenchError],
 ) -> None:
@@ -459,12 +459,9 @@ class _ComputeSettings:
         input_id = self._selected_input()
         if input_id is None and len(inputs) == 1:
             input_id = next(iter(inputs))
-        if input_id is None:
-            self.tabs.select(1)
-            self._status("请添加并保存一个输入集合，或选择要预检的输入集合。", error=True)
-            return
+        scope = input_id or "仅站点"
         self.check_button.state(["disabled"])
-        self._status(f"正在预检 {self.profile_id} / {input_id}…")
+        self._status(f"正在预检 {self.profile_id} / {scope}…")
         Thread(
             target=_run_site_check,
             args=(self.config, self.profile_id, input_id, self.snapshot.revision, self.check_result),
@@ -489,7 +486,8 @@ class _ComputeSettings:
             return
         checks = result["checks"]
         passed = sum(outcome == "ok" for outcome in checks.values())
-        title = f"{result['profile_id']} / {result['input_set_id']} · {passed}/{len(checks)} 项通过"
+        scope = result["input_set_id"] or "仅站点"
+        title = f"{result['profile_id']} / {scope} · {passed}/{len(checks)} 项通过"
         details = "\n".join(f"{_CHECK_NAMES.get(name, name)}    {_OUTCOMES[outcome]}" for name, outcome in checks.items())
         self._status(title, error=not result["ok"])
         show = messagebox.showinfo if result["ok"] else messagebox.showwarning

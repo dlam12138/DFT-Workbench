@@ -34,9 +34,19 @@ SITE_CHECKS = dict.fromkeys(
     ),
     "ok",
 )
-CHECK_RESPONSE = b"DFTW-SLURM-CHECK-1\nstatus=ok\n" + b"".join(
-    f"{key}={value}\n".encode("ascii") for key, value in SITE_CHECKS.items()
-)
+SITE_ONLY_CHECKS = {
+    name: outcome for name, outcome in SITE_CHECKS.items() if name not in {"input_dir", "INCAR", "POSCAR", "KPOINTS", "POTCAR"}
+}
+
+
+def check_response(checks: dict[str, str]) -> bytes:
+    return b"DFTW-SLURM-CHECK-1\nstatus=ok\n" + b"".join(
+        f"{key}={value}\n".encode("ascii") for key, value in checks.items()
+    )
+
+
+CHECK_RESPONSE = check_response(SITE_CHECKS)
+SITE_ONLY_RESPONSE = check_response(SITE_ONLY_CHECKS)
 
 
 @dataclass
@@ -146,6 +156,20 @@ def test_check_uses_the_fixed_ssh_transport(tmp_path: Path, monkeypatch: pytest.
     assert call["timeout_seconds"] == 30
 
 
+def test_site_only_check_uses_the_fixed_ssh_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = "/opt/vasp/vasp_std"
+    partition = "compute"
+    calls = serve(monkeypatch, SITE_ONLY_RESPONSE)
+    adapter = slurm.SlurmSSH(make_profile(tmp_path))
+
+    assert adapter.check(None, launcher, partition) == SITE_ONLY_CHECKS
+    (call,) = calls
+    assert remote_parts(call)[4:] == ["/srv/dftw/runs", "", launcher, partition, "alice"]
+    assert call["payload"] is None
+    assert call["stdout_limit"] == slurm._MAX_OPERATION_BYTES
+    assert call["timeout_seconds"] == 30
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -163,6 +187,25 @@ def test_check_rejects_invalid_remote_fields(
 
     with pytest.raises(WorkbenchError) as excinfo:
         adapter.check("/srv/dftw/inputs", "/opt/vasp/vasp_std", "compute")
+    assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        SITE_ONLY_RESPONSE.replace(b"bash=ok\n", b""),
+        SITE_ONLY_RESPONSE.replace(b"bash=ok\n", b"bash=skipped\n"),
+        CHECK_RESPONSE,
+    ],
+)
+def test_site_only_check_requires_exact_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: bytes
+) -> None:
+    serve(monkeypatch, response)
+    adapter = slurm.SlurmSSH(make_profile(tmp_path))
+
+    with pytest.raises(WorkbenchError) as excinfo:
+        adapter.check(None, "/opt/vasp/vasp_std", "compute")
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
@@ -746,6 +789,7 @@ def test_fetch_rejects_invalid_limits(
 # Local process runner: timeout, byte caps, payload delivery
 
 
+@pytest.mark.subprocess
 def test_run_process_delivers_payload() -> None:
     code = "import sys; data = sys.stdin.buffer.read(); sys.stdout.buffer.write(data[::-1])"
     result = slurm._run_process(
@@ -772,6 +816,7 @@ def test_child_environment_keeps_local_agent_and_strips_askpass(
     assert "DISPLAY" not in environment
 
 
+@pytest.mark.subprocess
 def test_run_process_exposes_agent_socket_to_child(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/local-agent.sock")
     monkeypatch.setenv("SSH_ASKPASS", "sentinel-askpass")
@@ -786,6 +831,7 @@ def test_run_process_exposes_agent_socket_to_child(monkeypatch: pytest.MonkeyPat
     assert result.stdout.splitlines() == [b"/tmp/local-agent.sock", b""]
 
 
+@pytest.mark.subprocess
 def test_run_process_returns_nonzero_without_echo(tmp_path: Path) -> None:
     code = "import sys; sys.stderr.write('secret-stderr'); sys.exit(7)"
     result = slurm._run_process([sys.executable, "-c", code], payload=None, timeout_seconds=30, stdout_limit=1024)
@@ -794,6 +840,7 @@ def test_run_process_returns_nonzero_without_echo(tmp_path: Path) -> None:
     assert result.stderr_bytes == len("secret-stderr")
 
 
+@pytest.mark.subprocess
 def test_run_process_enforces_overall_timeout() -> None:
     started = time.monotonic()
     with pytest.raises(WorkbenchError) as excinfo:
@@ -807,6 +854,7 @@ def test_run_process_enforces_overall_timeout() -> None:
     assert time.monotonic() - started < 20
 
 
+@pytest.mark.subprocess
 def test_run_process_terminates_child_on_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     spawn = subprocess.Popen
     children = []
@@ -841,6 +889,7 @@ def test_run_process_terminates_child_on_interrupt(monkeypatch: pytest.MonkeyPat
                 child.wait(timeout=5)
 
 
+@pytest.mark.subprocess
 def test_run_process_caps_stdout_and_hides_content() -> None:
     code = "import sys; sys.stdout.write('sensitive-stdout' * 10000)"
     with pytest.raises(WorkbenchError) as excinfo:
@@ -849,6 +898,7 @@ def test_run_process_caps_stdout_and_hides_content() -> None:
     assert "sensitive" not in excinfo.value.message
 
 
+@pytest.mark.subprocess
 def test_run_process_caps_stderr_and_hides_content() -> None:
     code = "import sys; sys.stderr.write('sensitive-stderr' * 10000)"
     with pytest.raises(WorkbenchError) as excinfo:
@@ -1027,9 +1077,11 @@ def run_local_submit(env: LocalEnv, script: bytes = b"#!/bin/sh\necho hello\n") 
     return LocalSSH(env.profile).submit(RUN_ID, env.input_dir, script)
 
 
+@pytest.mark.subprocess
 @pytest_local
+@pytest.mark.parametrize("include_inputs", [False, True])
 def test_local_site_check_is_read_only_and_scopes_scheduler_queries(
-    local_env: LocalEnv, monkeypatch: pytest.MonkeyPatch
+    local_env: LocalEnv, monkeypatch: pytest.MonkeyPatch, include_inputs: bool
 ) -> None:
     env = local_env
     monkeypatch.setenv("SINFO_ALL", "1")
@@ -1045,9 +1097,10 @@ def test_local_site_check_is_read_only_and_scopes_scheduler_queries(
         write_tool(env.bin_path, name, 'echo launched >> "$DFTW_COUNTER"\n')
     inputs = {path.name: path.read_bytes() for path in env.input_path.iterdir()}
 
-    checks = LocalSSH(env.profile).check(env.input_dir, posix_path(env.bin_path / "vasp_std"), "compute")
+    input_dir = env.input_dir if include_inputs else None
+    checks = LocalSSH(env.profile).check(input_dir, posix_path(env.bin_path / "vasp_std"), "compute")
 
-    assert checks == SITE_CHECKS
+    assert checks == (SITE_CHECKS if include_inputs else SITE_ONLY_CHECKS)
     assert scheduler_args(env.squeue_args) == ["--local", "--noheader", "--user=alice", "--format=%i"]
     assert scheduler_args(env.sacct_args) == [
         "--local", "--noheader", "--allocations", "--user=alice", "--starttime=now", "--format=JobIDRaw"
@@ -1059,6 +1112,7 @@ def test_local_site_check_is_read_only_and_scopes_scheduler_queries(
     assert not env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 @pytest.mark.parametrize("missing_directory", [False, True])
 def test_local_site_check_reports_independent_failures(local_env: LocalEnv, missing_directory: bool) -> None:
@@ -1085,6 +1139,7 @@ def test_local_site_check_reports_independent_failures(local_env: LocalEnv, miss
     assert env.counter.read_bytes() == b""
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_submit_creates_isolated_run_directory(local_env: LocalEnv) -> None:
     script = b"#!/bin/sh\nmodule load vasp\nsrun vasp_std\n"
@@ -1113,6 +1168,7 @@ def test_local_submit_creates_isolated_run_directory(local_env: LocalEnv) -> Non
     assert link_arguments == ["-s", f"{local_env.input_dir}/POTCAR", f"{local_env.root}/{RUN_ID}/POTCAR"]
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_recover_reads_only_the_fixed_receipt(local_env: LocalEnv) -> None:
     transport = LocalSSH(local_env.profile)
@@ -1122,6 +1178,7 @@ def test_local_recover_reads_only_the_fixed_receipt(local_env: LocalEnv) -> None
     assert local_env.counter.read_bytes() == b"x\n"
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_second_submit_never_overwrites_or_resubmits(local_env: LocalEnv) -> None:
     transport = LocalSSH(local_env.profile)
@@ -1135,6 +1192,7 @@ def test_local_second_submit_never_overwrites_or_resubmits(local_env: LocalEnv) 
     assert local_env.counter.read_bytes() == b"x\n"
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_lost_reply_is_recovered_without_resubmission(local_env: LocalEnv) -> None:
     class DroppingSSH(LocalSSH):
@@ -1150,6 +1208,7 @@ def test_local_lost_reply_is_recovered_without_resubmission(local_env: LocalEnv)
     assert local_env.counter.read_bytes() == b"x\n"
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_recover_accepts_only_a_complete_temporary_receipt(local_env: LocalEnv) -> None:
     write_tool(local_env.bin_path, "mv", 'case "$2" in */submit.receipt) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n')
@@ -1179,6 +1238,7 @@ def test_local_recover_accepts_only_a_complete_temporary_receipt(local_env: Loca
     assert local_env.counter.read_bytes() == b"x\n"
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_truncated_script_is_rejected_before_sbatch(local_env: LocalEnv) -> None:
     class TruncatingSSH(LocalSSH):
@@ -1299,6 +1359,7 @@ def write_status_receipt(env: LocalEnv, cluster: str, job_id: str = "7001") -> N
     )
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_queue_match(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1309,6 +1370,7 @@ def test_local_status_queue_match(local_env: LocalEnv) -> None:
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 @pytest.mark.parametrize(
     ("reason", "safe_reason"),
@@ -1346,6 +1408,7 @@ def test_local_status_pending_emits_only_bounded_queue_fields(
     assert not local_env.sacct_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_terminal_queue_defers_to_accounting(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1361,6 +1424,7 @@ def test_local_status_terminal_queue_defers_to_accounting(local_env: LocalEnv) -
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_terminal_queue_without_accounting_is_unknown(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1372,6 +1436,7 @@ def test_local_status_terminal_queue_without_accounting_is_unknown(local_env: Lo
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_accounting_command_failure_has_a_retryable_status_code(local_env: LocalEnv) -> None:
     receipt = run_local_submit(local_env)
@@ -1389,6 +1454,7 @@ def test_local_accounting_command_failure_has_a_retryable_status_code(local_env:
     assert local_env.counter.read_bytes() == b"x\n"
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_squeue_nonzero_falls_back_to_accounting(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1405,6 +1471,7 @@ def test_local_status_squeue_nonzero_falls_back_to_accounting(local_env: LocalEn
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_saved_cluster_filters_both_queries(local_env: LocalEnv) -> None:
     write_status_receipt(local_env, "alpha")
@@ -1427,6 +1494,7 @@ def test_local_status_saved_cluster_filters_both_queries(local_env: LocalEnv) ->
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_saved_cluster_never_queries_another_scope(local_env: LocalEnv) -> None:
     # Both fake programs contain a same-ID/user/name row that is emitted only
@@ -1452,6 +1520,7 @@ def test_local_status_saved_cluster_never_queries_another_scope(local_env: Local
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_terminal_queue_never_queries_another_scope(local_env: LocalEnv) -> None:
     write_status_receipt(local_env, "alpha")
@@ -1474,6 +1543,7 @@ def test_local_status_terminal_queue_never_queries_another_scope(local_env: Loca
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_without_cluster_uses_local_for_both_queries(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1496,6 +1566,7 @@ def test_local_status_without_cluster_uses_local_for_both_queries(local_env: Loc
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_without_cluster_never_queries_all(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1518,6 +1589,7 @@ def test_local_status_without_cluster_never_queries_all(local_env: LocalEnv) -> 
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_squeue_nonzero_uses_saved_cluster_for_accounting(local_env: LocalEnv) -> None:
     write_status_receipt(local_env, "alpha")
@@ -1537,6 +1609,7 @@ def test_local_status_squeue_nonzero_uses_saved_cluster_for_accounting(local_env
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_special_exit_queue_stays_nonterminal(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1547,6 +1620,7 @@ def test_local_status_special_exit_queue_stays_nonterminal(local_env: LocalEnv) 
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_special_exit_accounting_stays_nonterminal(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1561,6 +1635,7 @@ def test_local_status_special_exit_accounting_stays_nonterminal(local_env: Local
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_wrong_owner_or_duplicate_is_unknown(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1583,6 +1658,7 @@ def test_local_status_wrong_owner_or_duplicate_is_unknown(local_env: LocalEnv) -
     }
 
 
+@pytest.mark.subprocess
 @pytest_local
 @pytest.mark.parametrize(
     "row", [queue_row("PENDING", job_id="7001_0"), queue_row("PENDING", name=f"dftw-{RUN_ID}|extra")]
@@ -1598,6 +1674,7 @@ def test_local_status_rejects_nonmatching_queue_identity(local_env: LocalEnv, ro
     assert not local_env.sacct_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_no_records_is_unknown(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1611,6 +1688,7 @@ def test_local_status_no_records_is_unknown(local_env: LocalEnv) -> None:
     assert not local_env.clusters_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_without_receipt_queries_nothing(local_env: LocalEnv) -> None:
     (local_env.root_path / RUN_ID).mkdir()
@@ -1619,6 +1697,7 @@ def test_local_status_without_receipt_queries_nothing(local_env: LocalEnv) -> No
     assert not local_env.squeue_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_receipt_mismatch_is_rejected(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1627,6 +1706,7 @@ def test_local_status_receipt_mismatch_is_rejected(local_env: LocalEnv) -> None:
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_receipt_cluster_mismatch_is_rejected(local_env: LocalEnv) -> None:
     write_status_receipt(local_env, "alpha")
@@ -1636,6 +1716,7 @@ def test_local_status_receipt_cluster_mismatch_is_rejected(local_env: LocalEnv) 
     assert not local_env.squeue_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_status_all_cluster_is_rejected_before_query(
     local_env: LocalEnv, monkeypatch: pytest.MonkeyPatch
@@ -1656,6 +1737,7 @@ def test_local_status_all_cluster_is_rejected_before_query(
     assert not local_env.squeue_record.exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_recover_rejects_all_cluster_receipt(local_env: LocalEnv) -> None:
     write_status_receipt(local_env, "all")
@@ -1664,6 +1746,7 @@ def test_local_recover_rejects_all_cluster_receipt(local_env: LocalEnv) -> None:
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_submit_rejects_all_cluster_receipt(local_env: LocalEnv) -> None:
     write_tool(local_env.bin_path, "sbatch", "printf '%s\\n' '7001;all'\n")
@@ -1673,6 +1756,7 @@ def test_local_submit_rejects_all_cluster_receipt(local_env: LocalEnv) -> None:
     assert not (local_env.root_path / RUN_ID / "submit.receipt").exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_corrupt_receipt_is_rejected(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1682,6 +1766,7 @@ def test_local_corrupt_receipt_is_rejected(local_env: LocalEnv) -> None:
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_fetch_reads_only_fixed_result_names(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
@@ -1709,6 +1794,7 @@ def test_local_fetch_reads_only_fixed_result_names(local_env: LocalEnv) -> None:
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
+@pytest.mark.subprocess
 @pytest_local
 @pytest.mark.parametrize("name", ["POTCAR", "../OUTCAR", "PROCAR/.."])
 def test_local_fetch_bash_case_rejects_unlisted_names(local_env: LocalEnv, name: str) -> None:
@@ -1724,12 +1810,14 @@ def test_local_fetch_bash_case_rejects_unlisted_names(local_env: LocalEnv, name:
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_fetch_missing_is_none(local_env: LocalEnv) -> None:
     run_local_submit(local_env)
     assert LocalSSH(local_env.profile).fetch(RUN_ID, "OSZICAR", 10) is None
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_remote_root_missing_and_input_missing_are_rejected(local_env: LocalEnv) -> None:
     missing_root = local_env.root + "/absent"
@@ -1745,6 +1833,7 @@ def test_local_remote_root_missing_and_input_missing_are_rejected(local_env: Loc
     assert not (local_env.root_path / RUN_ID).exists()
 
 
+@pytest.mark.subprocess
 @pytest_local
 def test_local_malicious_paths_are_rejected_before_execution(local_env: LocalEnv) -> None:
     transport = LocalSSH(local_env.profile)

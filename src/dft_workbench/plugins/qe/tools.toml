@@ -1,0 +1,151 @@
+schema_version = "1.0"
+
+[tools."qe.inspect_calculation"]
+title = "Inspect Quantum ESPRESSO PWSCF output"
+description = "Review one PWSCF run, last SCF cycle, BFGS and termination evidence. No energy comparison or input generation."
+read_only = true
+required = ["workspace_id"]
+
+[tools."qe.inspect_calculation".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."qe.inspect_calculation".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."qe.inspect_calculation".parameters.source]
+type = "string"
+description = "Fixed PWSCF output filename in the calculation directory. No automatic file search."
+enum = ["pw.out", "pwscf.out", "qe.out", "aiida.out", "scf.out", "relax.out", "vc-relax.out"]
+default = "pw.out"
+
+[tools."qe.inspect_calculation".parameters.target_pressure_kbar]
+type = "number"
+description = "Only for a printed BFGS cell criterion. Supply the known input target pressure in kbar. No implicit zero."
+minimum = -1000000
+maximum = 1000000
+
+[tools."qe.read_scf"]
+title = "Read PWSCF self-consistency history"
+description = "Page SCF cycles or individual electronic iterations with explicit cycle boundaries and reported energy, accuracy and convergence evidence."
+read_only = true
+required = ["workspace_id"]
+
+[tools."qe.read_scf".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."qe.read_scf".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."qe.read_scf".parameters.source]
+type = "string"
+description = "Fixed PWSCF output filename in the calculation directory. No automatic file search."
+enum = ["pw.out", "pwscf.out", "qe.out", "aiida.out", "scf.out", "relax.out", "vc-relax.out"]
+default = "pw.out"
+
+[tools."qe.read_scf".parameters.target_pressure_kbar]
+type = "number"
+description = "Only for a printed BFGS cell criterion. Supply the known input target pressure in kbar. No implicit zero."
+minimum = -1000000
+maximum = 1000000
+
+[tools."qe.read_scf".parameters.view]
+type = "string"
+description = "One record per SCF cycle or per electronic iteration."
+enum = ["cycles", "iterations"]
+default = "cycles"
+
+[tools."qe.read_scf".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."qe.read_scf".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."qe.read_scf".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."qe.read_forces"]
+title = "Read PWSCF atomic forces"
+description = "Page an ordered, complete Cartesian force block from a selected converged electronic cycle. Never falls back to an earlier cycle."
+read_only = true
+required = ["workspace_id"]
+
+[tools."qe.read_forces".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."qe.read_forces".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."qe.read_forces".parameters.source]
+type = "string"
+description = "Fixed PWSCF output filename in the calculation directory. No automatic file search."
+enum = ["pw.out", "pwscf.out", "qe.out", "aiida.out", "scf.out", "relax.out", "vc-relax.out"]
+default = "pw.out"
+
+[tools."qe.read_forces".parameters.target_pressure_kbar]
+type = "number"
+description = "Only for a printed BFGS cell criterion. Supply the known input target pressure in kbar. No implicit zero."
+minimum = -1000000
+maximum = 1000000
+
+[tools."qe.read_forces".parameters.cycle_index]
+type = "integer"
+description = "1-based SCF cycle, defaulting to the last observed cycle even when it is incomplete."
+minimum = 1
+maximum = 8192
+
+[tools."qe.read_forces".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."qe.read_forces".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."qe.read_forces".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

@@ -6,14 +6,13 @@ API all validate arguments through this module and against the same declaration.
 
 from __future__ import annotations
 
+import math
 import re
+from functools import lru_cache
 from typing import Any
-
-from pydantic import FiniteFloat, TypeAdapter, ValidationError
 
 from .errors import ErrorCode, WorkbenchError
 
-_FINITE_FLOAT = TypeAdapter(FiniteFloat)
 _TYPES = {"string", "integer", "number", "boolean", "array"}
 _PARAM_KEYS = {
     "type",
@@ -35,6 +34,12 @@ _NUMERIC_BOUNDS = {"minimum", "maximum"}
 _LENGTH_BOUNDS = {"min_length", "max_length"}
 _ITEM_BOUNDS = {"min_items", "max_items"}
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+_PARAM_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+@lru_cache(maxsize=256)
+def _compiled_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern)
 
 
 def validate_command_name(name: str) -> None:
@@ -58,7 +63,7 @@ def _validate_value(rule: dict[str, Any], value: Any, path: str) -> None:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' must be a string.")
         if not (rule.get("min_length", 0) <= len(value) <= rule.get("max_length", 100_000)):
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' has invalid length.")
-        if "pattern" in rule and re.search(rule["pattern"], value) is None:
+        if "pattern" in rule and _compiled_pattern(rule["pattern"]).search(value) is None:
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' has invalid format.")
     elif expected == "integer":
         if not _is_int(value):
@@ -68,13 +73,8 @@ def _validate_value(rule: dict[str, Any], value: Any, path: str) -> None:
     elif expected == "number":
         if type(value) not in (int, float):
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' must be a number.")
-        if type(value) is float:
-            try:
-                _FINITE_FLOAT.validate_python(value, strict=True)
-            except ValidationError:
-                raise WorkbenchError(
-                    ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' must be finite."
-                ) from None
+        if type(value) is float and not math.isfinite(value):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' must be finite.")
         if value < rule.get("minimum", value) or value > rule.get("maximum", value):
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Parameter '{path}' is out of range.")
     elif expected == "boolean":
@@ -126,10 +126,17 @@ def _validate_rule(rule: Any, path: str) -> None:
                 ErrorCode.TOOL_DECLARATION_INVALID, f"Parameter '{path}' has an invalid pattern."
             ) from None
     for key in _NUMERIC_BOUNDS | _LENGTH_BOUNDS | _ITEM_BOUNDS:
-        if key in rule and not _is_int(rule[key]):
+        if key not in rule or _is_int(rule[key]):
+            continue
+        if key in _NUMERIC_BOUNDS and kind == "number":
+            if type(rule[key]) is float and math.isfinite(rule[key]):
+                continue
             raise WorkbenchError(
-                ErrorCode.TOOL_DECLARATION_INVALID, f"Parameter '{path}' bound '{key}' must be an integer."
+                ErrorCode.TOOL_DECLARATION_INVALID, f"Parameter '{path}' bound '{key}' must be a finite number."
             )
+        raise WorkbenchError(
+            ErrorCode.TOOL_DECLARATION_INVALID, f"Parameter '{path}' bound '{key}' must be an integer."
+        )
     for low, high in (
         ("minimum", "maximum"),
         ("min_length", "max_length"),
@@ -200,7 +207,7 @@ def validate_declaration(name: str, declaration: Any) -> dict[str, Any]:
         _validate_rule(rule, parameter_name)
     # Parameters must be valid simple identifiers because MCP clients display them.
     for parameter_name in parameters:
-        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", parameter_name) is None:
+        if _PARAM_NAME_RE.fullmatch(parameter_name) is None:
             raise WorkbenchError(
                 ErrorCode.TOOL_DECLARATION_INVALID,
                 f"Tool '{name}' has an invalid parameter name.",
@@ -220,16 +227,17 @@ def normalize_arguments(declaration: dict[str, Any], arguments: dict[str, Any] |
     if not isinstance(arguments, dict):
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Tool arguments must be an object.")
     declared = declaration.get("parameters", {})
-    extra = set(arguments) - set(declared)
-    if extra:
-        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Unknown argument(s).")
-    missing = set(declaration.get("required", [])) - set(arguments)
+    for key in arguments:
+        if key not in declared:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Unknown argument(s).")
+    missing = [name for name in declaration.get("required", ()) if name not in arguments]
     if missing:
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Missing required argument(s): {sorted(missing)}.")
     result = dict(arguments)
     for name, rule in declared.items():
         if name not in result and "default" in rule:
-            result[name] = rule["default"]
+            default = rule["default"]
+            result[name] = list(default) if isinstance(default, list) else default
         if name in result:
             _validate_value(rule, result[name], name)
     return result

@@ -40,6 +40,8 @@ from .manifest import (
     verify_v2_pair,
 )
 from .output_paths import guard_parent, preflight_targets
+from .table_columns import MAX_BYTES, MAX_MANIFEST, MAX_ROWS, TABLE_COLUMNS
+from .table_validation import validate_table
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ class _Operation:
     manifest_published: bool = False
     phase: str = "preflight"
     publication_state: str = "staging"
+    journal_hasher: Any = None
 
 
 def _hash_bytes(data: bytes) -> str:
@@ -299,12 +302,12 @@ def _append_journal(operation: _Operation, phase: str, state: str, objects: list
     record = operation.journal_record
     if record is None or not record.matches():
         raise OSError("recovery identity unavailable")
-    fd = os.open(operation.journal_path, os.O_WRONLY | os.O_APPEND)
+    fd = os.open(operation.journal_path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0))
     try:
         info = os.fstat(fd)
         if (info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)) != record.identity():
             raise OSError("recovery identity changed")
-        view = memoryview(_journal_payload(operation, phase, state, objects))
+        view = memoryview(payload := _journal_payload(operation, phase, state, objects))
         while view:
             written = os.write(fd, view)
             if written <= 0:
@@ -313,8 +316,12 @@ def _append_journal(operation: _Operation, phase: str, state: str, objects: list
         os.fsync(fd)
     finally:
         os.close(fd)
+    if operation.journal_hasher is not None:
+        operation.journal_hasher.update(payload)
+        record.sha256 = operation.journal_hasher.hexdigest()
+    else:
+        record.sha256 = _hash_file(operation.journal_path)
     record.size_bytes = operation.journal_path.stat().st_size
-    record.sha256 = _hash_file(operation.journal_path)
     if not record.matches():
         raise OSError("recovery content changed")
 
@@ -488,7 +495,10 @@ def publish_dataset(
     max_file_size_bytes: int | None = None,
 ) -> PublicationOutcome:
     operation_id = secrets.token_hex(16)
-    if fmt not in {"csv", "json"} or series_name not in SERIES_COLUMNS and series_name not in ELECTRONIC_COLUMNS:
+    table = series_name in TABLE_COLUMNS
+    if fmt not in {"csv", "json"} or (
+        series_name not in SERIES_COLUMNS and series_name not in ELECTRONIC_COLUMNS and not table
+    ):
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The export format or series is invalid.")
     try:
         normalized_rows = validate_rows(series_name, rows)
@@ -499,35 +509,46 @@ def publish_dataset(
     if not validate_columns([item.model_dump(mode="json") for item in columns], series_name):
         raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "The export column schema is invalid.")
     electronic = series_name in ELECTRONIC_COLUMNS
-    if electronic:
+    bounded = electronic or table
+    if bounded:
         if type(analysis) is not dict:
-            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Electronic analysis metadata is missing.")
-        if len(normalized_rows) > 50_000:
-            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Electronic export exceeds the row limit.", details={"reason": "record_limit"})
+            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Required export metadata is missing.")
+        if len(normalized_rows) > MAX_ROWS:
+            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "The export exceeds the row limit.", details={"reason": "record_limit"})
         try:
-            normalized_rows = validate_electronic_semantics(series_name, normalized_rows, analysis)
-        except (TypeError, ValueError, OverflowError):
-            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Electronic export rows do not match analysis metadata.") from None
+            if table:
+                if status.value != analysis.get("scientific_status"):
+                    raise ValueError
+                validate_table(series_name, normalized_rows, analysis, [s.model_dump() for s in sources], warnings)
+            else:
+                normalized_rows = validate_electronic_semantics(
+                    series_name, normalized_rows, analysis, already_validated=True
+                )
+        except (TypeError, ValueError, OverflowError, IndexError, KeyError, ArithmeticError):
+            raise WorkbenchError(
+                ErrorCode.CALCULATION_INVALID, "Export rows do not match the selected dataset metadata.",
+                details={"reason": "table_semantics_invalid"} if table else {},
+            ) from None
     elif analysis is not None:
         raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "P0 export cannot carry electronic analysis metadata.")
     if any(type(item) is not str or len(item) > 4000 for item in assumptions + warnings):
         raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Export assumptions or warnings are invalid.")
 
     prepared_data: bytes | None = None
-    if electronic:
+    if bounded:
         try:
             prepared_data = serialize_data(fmt, series_name, columns, normalized_rows)
         except (TypeError, ValueError, OverflowError, csv.Error):
-            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Electronic data could not be serialized.") from None
-        data_limit = min(16 * 1024 * 1024, max_file_size_bytes or 16 * 1024 * 1024)
+            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Data could not be serialized.") from None
+        data_limit = min(MAX_BYTES, max_file_size_bytes or MAX_BYTES)
         if len(prepared_data) > data_limit:
-            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "Electronic data exceeds its file-size limit.")
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The data exceeds its file-size limit.")
         try:
             analysis_bytes = json.dumps(analysis, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
         except (TypeError, ValueError, OverflowError):
-            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Electronic analysis metadata is malformed.") from None
-        if len(analysis_bytes) > 192 * 1024:
-            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "Electronic analysis metadata exceeds its size limit.")
+            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "The dataset metadata is malformed.") from None
+        if len(analysis_bytes) > min(MAX_MANIFEST, max_file_size_bytes or MAX_MANIFEST):
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The dataset metadata exceeds its size limit.")
 
     try:
         data_path, data_relative, manifest_relative, manifest_path = preflight_targets(output_root, data_relative_path)
@@ -571,6 +592,7 @@ def publish_dataset(
         }
         initial_bytes = (json.dumps(initial, separators=(",", ":")) + "\n").encode("ascii")
         operation.journal_record = _write_initial_journal(root, operation.journal_path, initial_bytes)
+        operation.journal_hasher = hashlib.sha256(initial_bytes)
         _append_journal(operation, "preflight_complete", "staging", [])
     except Exception:
         raise _failure(
@@ -588,6 +610,8 @@ def publish_dataset(
     try:
         operation.phase = "stage_data_write"
         data_bytes = prepared_data if prepared_data is not None else serialize_data(fmt, series_name, columns, normalized_rows)
+        if max_file_size_bytes is not None and len(data_bytes) > max_file_size_bytes:
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "Export data exceeds its file-size limit.")
         operation.data_stage_record = _write_stage_file(root, stage_data, data_bytes)
         _append_journal(operation, "stage_data_written", "staging", [operation.data_stage_record])
         operation.phase = "stage_data_readback"
@@ -609,10 +633,14 @@ def publish_dataset(
             data_bytes=data_bytes,
             row_count=len(normalized_rows),
             analysis=analysis,
+            data_sha256=operation.data_stage_record.sha256 if operation.data_stage_record else None,
         )
         manifest_bytes = (json.dumps(manifest_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-        if electronic and len(manifest_bytes) > min(192 * 1024, max_file_size_bytes or 192 * 1024):
-            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "Electronic manifest exceeds its size limit.")
+        manifest_limit = max_file_size_bytes
+        if bounded:
+            manifest_limit = min(MAX_MANIFEST, max_file_size_bytes or MAX_MANIFEST)
+        if manifest_limit is not None and len(manifest_bytes) > manifest_limit:
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The export manifest exceeds its size limit.")
         operation.manifest_stage_record = _write_stage_file(root, stage_manifest, manifest_bytes)
         _append_journal(
             operation,
@@ -628,7 +656,9 @@ def publish_dataset(
         code = exc.code
         if "readback" in operation.phase:
             code = ErrorCode.EXPORT_VERIFICATION_FAILED
-        elif operation.phase == "stage_manifest_write" and exc.code != ErrorCode.EXPORT_MANIFEST_INVALID:
+        elif operation.phase == "stage_manifest_write" and exc.code not in {
+            ErrorCode.EXPORT_MANIFEST_INVALID, ErrorCode.FILE_TOO_LARGE,
+        }:
             code = ErrorCode.CONFIG_WRITE_FAILED
         raise _failure(
             operation,
@@ -675,10 +705,9 @@ def publish_dataset(
         if final_data_record.identity() != operation.data_stage_record.identity() or not final_data_record.matches():
             raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Published data identity changed.")
         operation.phase = "final_data_readback"
-        final_rows, final_bytes = _readback(data_path, fmt, series_name, columns)
+        final_bytes = data_path.read_bytes()
         if (
-            not compare_rows(normalized_rows, final_rows)
-            or hashlib.sha256(final_bytes).hexdigest() != operation.data_stage_record.sha256
+            hashlib.sha256(final_bytes).hexdigest() != operation.data_stage_record.sha256
             or len(final_bytes) != operation.data_stage_record.size_bytes
         ):
             raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Published data differs from staging.")
@@ -705,14 +734,15 @@ def publish_dataset(
         )
 
         operation.phase = "final_pair_verification"
-        final_manifest = DatasetManifestV2.model_validate(json.loads(manifest_path.read_text(encoding="utf-8")))
+        manifest_raw = manifest_path.read_bytes()
+        final_manifest = DatasetManifestV2.model_validate(json.loads(manifest_raw.decode("utf-8")))
         pair_ok, _pair = verify_v2_pair(
             root, manifest_relative, final_manifest, max_file_size_bytes=max_file_size_bytes,
         )
         final_manifest_record = _OwnedObject.capture(
             root,
             manifest_path,
-            digest=_hash_file(manifest_path),
+            digest=_hash_bytes(manifest_raw),
             relative_path=operation.manifest_relative_path,
         )
         if (

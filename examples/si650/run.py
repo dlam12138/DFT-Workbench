@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -723,6 +724,106 @@ def _sumo_metrics(workbench: Workbench, output_root: Path, warnings: list[str]) 
     }
 
 
+def _mcp_metrics(config: Config, output_root: Path) -> dict[str, Any]:
+    """Use the SDK client and two independent stdio servers. Never inherit an operator's config."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    try:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+    except ImportError as exc:
+        raise DemoError("Use a Python environment with the project's mcp extra or omit --with-mcp.") from exc
+
+    stage = "starting the producer"
+    table_path = "demo/si-relax/structure.csv"
+
+    @asynccontextmanager
+    async def connect(settings: Config):
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=[
+                "-B", "-P", "-m", "dft_workbench",
+                "--home", str(settings.home), "--config", str(settings.config_path), "mcp", "serve",
+            ],
+            env={
+                "PYTHONPATH": str(REPOSITORY_ROOT / "src"),
+                "PYTHONUTF8": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+            cwd=REPOSITORY_ROOT,
+        )
+        async with stdio_client(server) as streams, ClientSession(*streams, read_timeout_seconds=135) as session:
+            await session.initialize()
+            tools = {tool.name for tool in (await session.list_tools()).tools}
+            yield session, tools
+
+    async def call(session: ClientSession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        nonlocal stage
+        stage = name
+        result = await session.call_tool(name, arguments)
+        payload = result.structured_content
+        if not isinstance(payload, dict) or json.loads(result.content[0].text) != payload:
+            raise DemoError("MCP response representations disagree.")
+        if result.is_error or payload["status"] != "ok":
+            raise DemoError("MCP did not return the expected complete result.")
+        return payload["data"]
+
+    async def workflow() -> dict[str, Any]:
+        nonlocal stage
+        workspace = {"workspace_id": "si650"}
+        structure = {**workspace, "calculation_path": "si-relax", "source": "CONTCAR"}
+        async with connect(config) as (producer, tools):
+            if not {"vasp_scan_workspace", "structure_analysis_distance", "data_export_export_table"} <= tools:
+                raise DemoError("The producer tool list is incomplete.")
+            scan = await call(producer, "vasp_scan_workspace", {**workspace, "fingerprint": "p0_sha256"})
+            distance = await call(producer, "structure_analysis_distance", {**structure, "site_a": 1, "site_b": 2})
+            exported = await call(
+                producer, "data_export_export_table",
+                {**structure, "dataset": "structure", "format": "csv", "output_path": table_path},
+            )
+
+        stage = "checking the structure export"
+        manifest = table_path + ".manifest.json"
+        if exported["output_path"] != table_path or exported["manifest_path"] != manifest:
+            raise DemoError("Unexpected structure output paths.")
+        rows = _disk_row_count(output_root / table_path, "csv")
+        stage = "starting the independent reader"
+        reader_home = config.home / "mcp-reader"
+        reader_home.mkdir()
+        reader = Config.load(home=reader_home, config_path=reader_home / "config.toml")
+        reader.raw["security"]["output_root"] = str(output_root)
+        reader.save()
+        async with connect(reader) as (consumer, tools):
+            if "structure_analysis_distance" in tools or "data_export_validate" not in tools:
+                raise DemoError("The reader tool list is unexpected.")
+            stage = "checking source isolation"
+            denied = await consumer.call_tool("vasp_scan_workspace", workspace)
+            source_denied = denied.is_error and denied.structured_content["errors"][0]["code"] == "WORKSPACE_NOT_FOUND"
+            if not source_denied:
+                raise DemoError("The reader should have no registered source workspace.")
+            verified = await call(consumer, "data_export_validate", {"manifest_path": manifest})
+        return {
+            "hashed": scan["fingerprints"]["hashed"],
+            "skipped": scan["fingerprints"]["skipped"],
+            "duplicate_groups": len(scan["fingerprints"]["identical_p0_groups"]),
+            "distance_A": distance["distance_A"],
+            "row_count": exported["row_count"],
+            "disk_row_count": rows,
+            "reader_source_denied": source_denied,
+            "verified": verified["verified"],
+            "scientific_status": verified["status"],
+            "manifest_path": manifest,
+        }
+
+    try:
+        return asyncio.run(workflow())
+    except Exception as exc:
+        raise DemoError(
+            f"MCP demo failed during {stage}. Check the project's mcp extra and use a fresh workdir."
+        ) from exc
+
+
 def _matches(expected: Any, actual: Any, prefix: str = "") -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     if isinstance(expected, dict):
@@ -752,6 +853,8 @@ def _matches(expected: Any, actual: Any, prefix: str = "") -> list[dict[str, Any
 
 
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.with_mcp and importlib.util.find_spec("mcp") is None:
+        raise DemoError("Use a Python environment with the project's mcp extra or omit --with-mcp.")
     case = _load_json(CASE_PATH)
     expected = _load_json(EXPECTED_PATH)
     workdir = _choose_workdir(args.workdir)
@@ -760,16 +863,18 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     before_hashes = _sha256_tree(inbox)
 
     enabled_plugins = ["vasp", "data_export", "electronic_structure"]
+    if args.with_mcp:
+        enabled_plugins.append("structure_analysis")
     sumo_python = None
     if args.with_sumo:
         enabled_plugins.append("sumo")
         sumo_python = _sumo_python(args.sumo_python, probe_root=output_root)
-    config = Config.load(home=home)
+    config = Config.load(home=home, config_path=home / "config.toml")
     config.raw["security"]["output_root"] = str(output_root.resolve())
     if sumo_python is not None:
         config.raw.setdefault("plugins", {})["sumo"] = {"python_executable": str(sumo_python)}
     config.save()
-    config = Config.load(home=home)
+    config = Config.load(home=home, config_path=home / "config.toml")
     config.set_enabled_plugins(enabled_plugins)
     workbench = Workbench(config=config)
     workbench.runtime.workspaces.add(name="Synthetic Si 6.5.0", path=inbox, workspace_id="si650")
@@ -894,6 +999,14 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         metrics["sumo"] = sumo_data
 
     assertion_spec = dict(expected["assertions"])
+    if args.with_mcp:
+        metrics["mcp"] = _mcp_metrics(config, output_root)
+        after_mcp_hashes = _sha256_tree(inbox)
+        input_integrity["after_mcp_sha256"] = after_mcp_hashes
+        input_integrity["verified"] = input_integrity["verified"] and after_mcp_hashes == before_hashes
+        metrics["input_integrity"]["verified"] = input_integrity["verified"]
+    else:
+        assertion_spec.pop("mcp", None)
     if not args.with_sumo:
         assertion_spec.pop("sumo", None)
     comparisons = _matches(assertion_spec, metrics)
@@ -938,6 +1051,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--workdir",
         help="Fresh work directory outside the repository or inside its ignored output directory; defaults to a system temp directory.",
     )
+    parser.add_argument(
+        "--with-mcp", action="store_true",
+        help="Use two local MCP servers to analyze Si and verify an exported table without the source workspace.",
+    )
     parser.add_argument("--with-sumo", action="store_true", help="Run the optional band plus total DOS plot workflow.")
     parser.add_argument("--sumo-python", help="Python executable containing the optional Sumo backend.")
     parser.add_argument("--json", action="store_true", help="Print a machine-readable run summary.")
@@ -962,6 +1079,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Synthetic Si demonstration {'passed' if summary['success'] else 'failed'}.")
         print(f"Basic workflow: {summary['basic_workflow_elapsed_seconds']} s")
+        if args.with_mcp:
+            mcp = summary["mcp"]
+            print(f"Si distance is {mcp['distance_A']:.6f} angstrom. Independent verification returned {mcp['verified']}.")
+            print(f"Manifest under the demo output directory is {mcp['manifest_path']}.")
         if not summary["success"]:
             print(json.dumps(summary["assertions"], ensure_ascii=False, indent=2), file=sys.stderr)
     return return_code

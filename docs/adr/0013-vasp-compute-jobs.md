@@ -30,6 +30,8 @@ DFT Workbench 目前从已有的 VASP 计算结果开始。用户希望按计算
 
 2026-11-24 增加桌面入口 `dftw compute settings`。用户通过表单管理同一份 `compute.toml`，保存使用原子文件替换和配置修订核对，预检调用同一受信本机服务。[服务器设置](../COMPUTE_JOBS.md)
 
+2026-12-06 扩展 CLI 和设置窗口的共用预检。已保存站点可先检查运行目录、程序、分区、队列和记账。选择已登记输入集合时，同时检查目录和四个输入文件的元数据。[站点检查](../COMPUTE_JOBS.md#2-检查站点并请-agent-准备作业)
+
 ## 2026-11-27 补记
 
 `compute_jobs.prepare` 新增 `result_set="band"`，采用 schema `3.0`，在七个基础取回文件后追加 `EIGENVAL` 与 `PROCAR`。文件集合仍固定且受每文件 512 MiB 和站点总量上限约束。受信本机 `workspace collect --run-id` 在归档前调用纯本地只读的已发布结果核验，再以 no-replace 方式收集产物；该流程不发起 SSH。真实新站点和真实 band 计算仍需单独验收。

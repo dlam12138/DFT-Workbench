@@ -7,6 +7,7 @@ module skips otherwise. The source tree is treated as read-only.
 Recorded expectations come from the raw OUTCAR/OSZICAR/vasprun.xml/POSCAR/
 CONTCAR files in that tree and were independently cross-checked with pymatgen
 and line-oriented regex extraction during the 2026-11-09 validation run.
+The 2026-12-12 replay checked OUTCAR diagnostics and the two version sources.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from dft_workbench import Workbench
 from dft_workbench.core.config import Config
 from dft_workbench.core.workspace import WorkspaceRegistry
 
+pytestmark = pytest.mark.external_backend
+
 _PRIVATE_ROOT = os.environ.get("DFTW_PRIVATE_GAAS_ROOT")
 if not _PRIVATE_ROOT:
     pytest.skip("DFTW_PRIVATE_GAAS_ROOT is not configured", allow_module_level=True)
@@ -38,6 +41,7 @@ if not ROOT.is_dir():
 
 CASES: dict[str, dict] = {
     "1-opt": {
+        "outcar_status": "ok",
         "encut": 400.0,
         "e_toten": -33.14075489,
         "e_without_entropy": -33.14068626,
@@ -50,6 +54,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "5-scf": {
+        "outcar_status": "ok",
         "encut": 270.0,
         "e_toten": -33.14441742,
         "e_without_entropy": -33.14441742,
@@ -62,6 +67,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "6-dos": {
+        "outcar_status": "partial",
         "encut": 270.0,
         "e_toten": -33.14882051,
         "e_without_entropy": -33.14882051,
@@ -74,6 +80,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "7-band": {
+        "outcar_status": "partial",
         "encut": 270.0,
         "e_toten": -31.43642602,
         "e_without_entropy": -31.43596559,
@@ -86,6 +93,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "2-Ktest/k-points3": {
+        "outcar_status": "partial",
         "encut": 400.0,
         "e_toten": -33.02410978,
         "e_without_entropy": -33.02374167,
@@ -98,6 +106,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "3-ENCUT/encut270": {
+        "outcar_status": "partial",
         "encut": 270.0,
         "e_toten": -33.14442268,
         "e_without_entropy": -33.14438299,
@@ -110,6 +119,7 @@ CASES: dict[str, dict] = {
         "final_a": 5.761404863092523,
     },
     "4-lattice/scale-0.94": {
+        "outcar_status": "ok",
         "encut": 270.0,
         "e_toten": -31.61730283,
         "e_without_entropy": -31.61730283,
@@ -365,7 +375,13 @@ def test_private_inspect_matches_recorded_values(
         "vasp.inspect_calculation", workspace_id="private-gaas", calculation_path=relative
     )
 
-    assert result.status.value == "partial", result.warnings
+    # The routine kinetic energy correction to EATOM is present in every run.
+    assert result.status.value == expected["outcar_status"], result.warnings
+    if expected["outcar_status"] == "ok":
+        assert not result.warnings
+    else:
+        assert "OUTCAR reports a warning." in result.warnings
+        assert "OUTCAR reports an error." not in result.warnings
     data = result.data
     assert data["structure_initial"]["formula"] == "Ga4As4"
     assert data["structure_initial"]["atom_count"] == 8
@@ -481,6 +497,7 @@ def test_private_compare_flags_kpoint_mesh_and_cell_volume(private_workbench: tu
     assert any(item["code"] == "scf_semantics" for item in settings.data["conflicts"])
 
 
+@pytest.mark.subprocess
 def test_private_three_entries_agree_on_real_inspection(private_workbench: tuple[Workbench, Path]) -> None:
     workbench, home = private_workbench
     calls = (
@@ -529,6 +546,7 @@ def test_private_three_entries_agree_on_real_inspection(private_workbench: tuple
         assert _mcp_payload(home, mcp_name, params) == python_payload
 
 
+@pytest.mark.subprocess
 def test_private_three_entries_agree_on_missing_calculation(private_workbench: tuple[Workbench, Path]) -> None:
     workbench, home = private_workbench
     params = {"workspace_id": "private-gaas", "calculation_path": "missing-calculation"}
@@ -649,8 +667,12 @@ def test_private_force_export_matrix(
         expected_rows=len(raw_blocks),
         expected_dataset="vasp.force_summary",
         expected_columns=FORCE_COLUMNS,
-        expected_status="partial",
+        expected_status=CASES[relative]["outcar_status"],
     )
+    if CASES[relative]["outcar_status"] == "ok":
+        assert not result.warnings
+    else:
+        assert "OUTCAR reports a warning." in result.warnings
     assert int(rows[-1]["block"]) == len(raw_blocks)
     assert int(rows[-1]["atom_count"]) == raw_blocks[-1]["atom_count"]
     assert float(rows[-1]["max_force_eV_per_A"]) == pytest.approx(raw_blocks[-1]["max_force"], abs=1e-10)
@@ -704,7 +726,7 @@ def test_private_export_refuses_overwrite(private_workbench: tuple[Workbench, Pa
     assert _sha256(manifest_file) == manifest_hash
 
 
-def test_private_all_outcars_report_only_the_run_header_version(
+def test_private_run_header_and_xml_generator_agree_on_version_and_identity(
     private_workbench: tuple[Workbench, Path],
 ) -> None:
     workbench, _home = private_workbench
@@ -723,12 +745,16 @@ def test_private_all_outcars_report_only_the_run_header_version(
         assert evidence["reported_versions"] == ["6.5.0"], relative
         assert evidence["marker_count"] == 1, relative
         assert evidence["unrecognized_marker_count"] == 0, relative
-        assert len(evidence["observations"]) == 1, relative
-        observation = evidence["observations"][0]
-        assert observation["version"] == "6.5.0"
-        assert observation["role"] == "OUTCAR"
-        assert observation["source_file"] == f"{relative}/OUTCAR"
-        assert re.fullmatch(r"[0-9a-f]{64}", observation["sha256"])
+        assert evidence["xml_unrecognized_count"] == 0, relative
+        assert evidence["observations"] == [
+            {
+                "version": "6.5.0",
+                "role": role,
+                "source_file": f"{relative}/{role}",
+                "sha256": _sha256(ROOT / relative / role),
+            }
+            for role in ("OUTCAR", "vasprun.xml")
+        ], relative
 
 
 def test_private_sources_are_unchanged(private_workbench: tuple[Workbench, Path]) -> None:

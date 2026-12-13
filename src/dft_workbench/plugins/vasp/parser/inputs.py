@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import math
 import re
+import warnings
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from ....core.models import Structure
 from .util import jsonable
 
 __all__ = [
+    "MissingSpeciesError",
     "parse_incar",
     "parse_incar_text",
     "parse_kpoints",
@@ -31,19 +33,37 @@ def pymatgen_version() -> str:
         return "missing"
 
 
+class MissingSpeciesError(ValueError):
+    """A POSCAR-style file supplies geometry but no reliable element labels."""
+
+    def __init__(self, atom_count: int, lattice: list[list[float]]) -> None:
+        super().__init__("Missing element labels.")
+        self.atom_count = atom_count
+        self.lattice = lattice
+
+
 def parse_structure(path: Path) -> Structure:
     return parse_structure_text(path.read_text(encoding="utf-8"), source_name=path.name)
 
 
 def parse_structure_text(text: str, *, source_name: str = "POSCAR") -> Structure:
-    from pymatgen.io.vasp.inputs import Poscar
+    from pymatgen.io.vasp.inputs import BadPoscarWarning, Poscar
 
-    poscar = Poscar.from_str(text)
+    # pymatgen assigns consecutive elements when it lacks names. Use its
+    # explicit flag, since H and He can also be genuine input labels.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message=r"^Elements in POSCAR cannot be determined\.", category=BadPoscarWarning
+        )
+        poscar = Poscar.from_str(text)
     structure = poscar.structure
+    lattice = [[float(value) for value in row] for row in structure.lattice.matrix]
+    if not poscar.true_names:
+        raise MissingSpeciesError(len(structure), lattice)
     return Structure(
         formula=structure.composition.formula.replace(" ", ""),
         atom_count=len(structure),
-        lattice=[[float(value) for value in row] for row in structure.lattice.matrix],
+        lattice=lattice,
         species=[site.species_string for site in structure],
         fractional_coordinates=[[float(value) for value in row] for row in structure.frac_coords],
         cartesian_coordinates=[[float(value) for value in row] for row in structure.cart_coords],

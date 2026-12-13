@@ -14,9 +14,13 @@ from ...core.models import ResultEnvelope, Status
 from .catalog import SOURCE_TYPES, TOPICS
 from .store import DataRoot, GenerationInfo, open_read_only, read_meta
 from .text import (
+    ENGLISH_STOPWORDS,
+    WORD_RE,
     match_expression,
     normalize_query,
+    normalize_text,
     query_terms,
+    quote_fts,
     sha256_text,
 )
 
@@ -25,7 +29,7 @@ MAX_QUERY_TERMS = 64
 MAX_CANDIDATES = 400
 DEFAULT_LIMIT = 5
 MAX_PER_DOCUMENT = 2
-SEARCH_CURSOR_VERSION = 3
+SEARCH_CURSOR_VERSION = 4
 SEARCH_RESPONSE_BYTES = 32 * 1024
 READ_RESPONSE_BYTES = 64 * 1024
 MAX_PAGE_CHARS = 16000
@@ -121,6 +125,82 @@ def _rank_list(rows: list[sqlite3.Row], *, penalty: float = 0.0) -> list[tuple[s
     return [(row, penalty + 0.8 * (index / span)) for index, row in enumerate(rows)]
 
 
+def _long_chinese_matches(
+    rows: list[sqlite3.Row], terms: list[str], segments: tuple[str, ...]
+) -> list[sqlite3.Row]:
+    """Reject a lone incidental bigram in a long question. Keep reviewed concepts."""
+    distinct = {term for term in terms if len(term) >= 2}
+    if len(distinct) < 6:
+        return rows
+    reviewed = distinct.intersection(segments)
+    anchored, other = [], []
+    for row in rows:
+        overlap = distinct.intersection(row["search_text"].split())
+        if overlap & reviewed:
+            anchored.append(row)
+        elif len(overlap) >= 2:
+            other.append(row)
+    return anchored + other
+
+
+_NEGATIONS = frozenset({"no", "not", "never", "without"})
+
+
+def _expansion_expression(expansions: list[str], segments: tuple[str, ...]) -> str:
+    """Require a complete alias inside MATCH, before the candidate limit."""
+    alternatives = []
+    remaining = MAX_QUERY_TERMS
+    for alias in expansions:
+        english, chinese = query_terms(alias, segments)
+        terms = english + chinese
+        if not terms or len(terms) > remaining:
+            continue
+        group = "(" + " AND ".join(quote_fts(term) for term in terms) + ")"
+        if group not in alternatives:
+            alternatives.append(group)
+            remaining -= len(terms)
+    return " OR ".join(alternatives)
+
+
+def _question_anchors(query: str) -> tuple[str, ...] | None:
+    """Leave keyword-only searches strict. The case of identifiers matters here."""
+    words = [m.group().strip(".:+/-_") for m in WORD_RE.finditer(normalize_text(query))]
+    if not any(word.casefold() in ENGLISH_STOPWORDS for word in words):
+        return None
+    return tuple(sorted({
+        word.casefold() for word in words
+        if len(word) >= 2 and word.casefold() not in ENGLISH_STOPWORDS
+        and (word.isupper() or not word.isalpha() or word.casefold() in _NEGATIONS)
+    }))
+
+
+def _english_fallback(
+    rows: list[sqlite3.Row], terms: list[str], anchors: tuple[str, ...]
+) -> list[sqlite3.Row]:
+    """Conservative fallback for prose. A dotted command also names its namespace."""
+    # A document can introduce a plugin in one section and discuss its evidence
+    # in another. Only admit namespaces actually observed in this revision's
+    # bounded candidate set. Never substitute a neighboring document's evidence.
+    namespaces: dict[str, set[str]] = {}
+    if anchors:
+        for row in rows:
+            names = namespaces.setdefault(row["revision_id"], set())
+            for token in row["search_text"].split():
+                prefix, _, suffix = token.partition(".")
+                if prefix in anchors and prefix not in _NEGATIONS and prefix.isalpha() and suffix.isidentifier():
+                    names.add(prefix)
+    supported = []
+    requested = set(terms)
+    for row in rows:
+        overlap = requested.intersection(row["search_text"].split())
+        if len(overlap) < 3 or 2 * len(overlap) <= len(requested):
+            continue
+        if all(term in overlap or term in namespaces.get(row["revision_id"], ()) for term in anchors):
+            supported.append((len(overlap), row))
+    # Preserve the database's deterministic BM25 order at equal coverage.
+    return [row for _, row in sorted(supported, key=lambda pair: -pair[0])]
+
+
 def _title_hits(title: str, ascii_terms: list[str]) -> int:
     lowered = (title or "").casefold()
     return sum(1 for term in ascii_terms if term and term in lowered)
@@ -165,6 +245,7 @@ class SearchService:
         self.catalog = catalog
         self.vocabulary = vocabulary
         self.options = options
+        self._manifest_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     # -- index -----------------------------------------------------------
     def active_index(self) -> ActiveIndex:
@@ -227,8 +308,10 @@ class SearchService:
             "target_version": target_version,
             "limit": limit,
         }
+        anchors = _question_anchors(query) if normalized.isascii() else None
         query_hash = sha256_text(json.dumps({
             "q": normalized,
+            "anchors": anchors,
             "f": filters,
             "catalog": self.catalog.fingerprint,
             "denied": sorted(denied_documents),
@@ -269,6 +352,8 @@ class SearchService:
                 collection_id=collection_id,
                 source_documents=source_documents,
             )
+            if not ascii_terms and not parameters:
+                primary = _long_chinese_matches(primary, cjk_terms, self.vocabulary.cjk_segments)
             warnings: list[str] = []
             match_mode = "all_terms"
             ranked: list[tuple[sqlite3.Row, float]] = _rank_list(primary)
@@ -300,28 +385,42 @@ class SearchService:
             # vocabulary expansions after page one skips or repeats hits.
             expansions = self.vocabulary.expansions(query)
             if expansions:
-                extra_ascii, extra_cjk = query_terms(" ".join(expansions), self.vocabulary.cjk_segments)
-                if extra_ascii or extra_cjk:
-                    secondary = self._run_match(
-                        connection,
-                        extra_ascii,
-                        extra_cjk,
-                        parameters,
-                        collection_id=collection_id,
-                        source_documents=source_documents,
-                        mode="or",
+                secondary = self._run_match(
+                    connection,
+                    [],
+                    [],
+                    parameters,
+                    collection_id=collection_id,
+                    source_documents=source_documents,
+                    aliases=expansions,
+                )
+                known = {row["chunk_id"] for row in primary}
+                extra_rows = [row for row in secondary if row["chunk_id"] not in known]
+                if extra_rows:
+                    # Cross-language matches rank just below an equally good
+                    # primary match instead of being appended as a last page.
+                    ranked.extend(_rank_list(extra_rows, penalty=0.2))
+                    match_mode = "expanded"
+                    warnings.append(
+                        "Results include passages matched through the reviewed bilingual vocabulary; "
+                        "primary-term matches are ranked first at equal evidence."
                     )
-                    known = {row["chunk_id"] for row in primary}
-                    extra_rows = [row for row in secondary if row["chunk_id"] not in known]
-                    if extra_rows:
-                        # Cross-language matches rank just below an equally good
-                        # primary match instead of being appended as a last page.
-                        ranked.extend(_rank_list(extra_rows, penalty=0.2))
-                        match_mode = "expanded"
-                        warnings.append(
-                            "Results include passages matched through the reviewed bilingual vocabulary; "
-                            "primary-term matches are ranked first at equal evidence."
-                        )
+            if (
+                not ranked and not parameters and not cjk_terms and 4 <= len(ascii_terms) <= 12
+                and anchors is not None and normalized.isascii() and not any(c.isdigit() for c in normalized)
+            ):
+                candidates = self._run_match(
+                    connection, ascii_terms, [], [], collection_id=collection_id,
+                    source_documents=source_documents, mode="or",
+                )
+                ranked = _rank_list(_english_fallback(candidates, ascii_terms, anchors))
+                if ranked:
+                    match_mode = "term_coverage"
+                    warnings.append(
+                        "No passage matched all terms. Partial matches cover at least three and a majority of terms. "
+                        "A command prefix may be in another section of the same revision. "
+                        "Check the cited text for missing conditions."
+                    )
             ranked.sort(key=lambda item: (-int(item[0]["param_hits"]), -_title_hits(item[0]["title"], ascii_terms), item[1]))
             ranked = ranked[:MAX_CANDIDATES]
             rows = [row for row, _ in ranked]
@@ -408,6 +507,12 @@ class SearchService:
             warnings=warnings,
         )
 
+    @staticmethod
+    def _row_dict(row: sqlite3.Row | _RowView) -> dict[str, Any]:
+        if isinstance(row, _RowView):
+            return dict(row._payload)
+        return dict(row)
+
     def _revision_metadata(self, row: sqlite3.Row | _RowView) -> _RowView:
         """Recover the immutable citation independently of mutable catalog fields.
 
@@ -416,24 +521,29 @@ class SearchService:
         applicability declaration must not rewrite the source of an old chunk.
         This is read only for returned hits, not for every search candidate.
         """
-        relative = self.data.data_path(
-            "normalized", str(row["document_id"]), str(row["revision_id"]), "manifest.json"
-        )
-        path = self.data.resolve(relative, must_exist=True)
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            raise WorkbenchError(
-                ErrorCode.KNOWLEDGE_SCHEMA_INVALID, "The cited revision manifest is unreadable."
-            ) from None
-        if (
-            not isinstance(manifest, dict)
-            or manifest.get("document_id") != row["document_id"]
-            or manifest.get("revision_id") != row["revision_id"]
-            or manifest.get("content_sha256") != row["content_sha256"]
-        ):
-            raise WorkbenchError(ErrorCode.KNOWLEDGE_SCHEMA_INVALID, "The cited revision manifest is inconsistent.")
-        payload = {key: row[key] for key in row.keys()}
+        document_id = str(row["document_id"])
+        revision_id = str(row["revision_id"])
+        content_sha256 = str(row["content_sha256"])
+        cache_key = (document_id, revision_id, content_sha256)
+        manifest = self._manifest_cache.get(cache_key)
+        if manifest is None:
+            relative = self.data.data_path("normalized", document_id, revision_id, "manifest.json")
+            path = self.data.resolve(relative, must_exist=True)
+            try:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                raise WorkbenchError(
+                    ErrorCode.KNOWLEDGE_SCHEMA_INVALID, "The cited revision manifest is unreadable."
+                ) from None
+            if (
+                not isinstance(manifest, dict)
+                or manifest.get("document_id") != document_id
+                or manifest.get("revision_id") != revision_id
+                or manifest.get("content_sha256") != content_sha256
+            ):
+                raise WorkbenchError(ErrorCode.KNOWLEDGE_SCHEMA_INVALID, "The cited revision manifest is inconsistent.")
+            self._manifest_cache[cache_key] = manifest
+        payload = self._row_dict(row)
         for key in ("source_id", "url", "local_path", "reviewed_at", "version_status", "version_evidence"):
             payload[key] = manifest.get(key, "")
         payload["versions"] = json.dumps(manifest.get("versions", []), ensure_ascii=False)
@@ -448,9 +558,16 @@ class SearchService:
                 denied.setdefault(document_id, entry.withdrawn_reason or "withdrawn by the current catalog")
         return denied
 
-    @staticmethod
-    def _apply_catalog_metadata(row: sqlite3.Row | _RowView, entry) -> _RowView:
-        payload = {key: row[key] for key in row.keys()}
+    @classmethod
+    def _apply_catalog_metadata(
+        cls,
+        row: sqlite3.Row | _RowView,
+        entry,
+        *,
+        versions_json: str | None = None,
+        topics_json: str | None = None,
+    ) -> _RowView:
+        payload = cls._row_dict(row)
         payload.update(
             {
                 "source_id": entry.source_id,
@@ -461,9 +578,17 @@ class SearchService:
                 "local_path": entry.local_path,
                 "reviewed_at": entry.reviewed_at,
                 "version_status": entry.version_status,
-                "versions": json.dumps(list(entry.versions), ensure_ascii=False),
+                "versions": (
+                    versions_json
+                    if versions_json is not None
+                    else json.dumps(list(entry.versions), ensure_ascii=False)
+                ),
                 "version_evidence": entry.version_evidence,
-                "topics": json.dumps(list(entry.topics), ensure_ascii=False),
+                "topics": (
+                    topics_json
+                    if topics_json is not None
+                    else json.dumps(list(entry.topics), ensure_ascii=False)
+                ),
                 "access": entry.access,
                 "redistribution": entry.redistribution,
             }
@@ -480,8 +605,12 @@ class SearchService:
         collection_id: str | None,
         source_documents: list[str] | None,
         mode: str = "and",
+        aliases: list[str] | None = None,
     ) -> list[sqlite3.Row]:
-        expression = match_expression(ascii_terms, cjk_terms, mode=mode)
+        expression = (
+            _expansion_expression(aliases, self.vocabulary.cjk_segments)
+            if aliases is not None else match_expression(ascii_terms, cjk_terms, mode=mode)
+        )
         if not expression.strip():
             return []
         clauses = ["chunks_fts MATCH ?", "r.doc_status = 'active'", "r.is_current = 1"]
@@ -503,10 +632,12 @@ class SearchService:
             clauses.append("c.document_id IN (SELECT value FROM json_each(?))")
             values.append(json.dumps(source_documents))
         values.append(MAX_CANDIDATES)
+        # Only coverage filters need the indexed token stream.
+        include_tokens = (not ascii_terms and len(cjk_terms) >= 6) or (mode == "or" and not parameters)
         sql = f"""
             SELECT c.chunk_id, c.revision_id, c.document_id, c.collection_id, c.ordinal, c.heading,
                    c.section_path, c.body, c.char_start, c.char_end, c.page, c.extraction,
-                   c.body_sha256,
+                   c.body_sha256, {"c.search_text," if include_tokens else ""}
                    r.title, r.url, r.local_path, r.fetched_at, r.reviewed_at, r.version_status,
                    r.versions, r.version_evidence, r.topics, r.source_type, r.doc_status,
                    r.tombstone_reason, r.content_sha256, r.parser_name,
@@ -539,31 +670,44 @@ class SearchService:
         seen_bodies: set[str] = set()
         per_document: dict[str, int] = {}
         revision_compatible: dict[str, bool] = {}
+        catalog_compatible: dict[str, bool] = {}
+        encoded_catalog_meta: dict[str, tuple[str, str]] = {}
         filtered_out = {"incompatible": 0, "tombstoned": 0, "topic": 0, "duplicate": 0}
         for row in rows:
-            entry = self.catalog.documents.get(str(row["document_id"]))
+            doc_id = str(row["document_id"])
+            entry = self.catalog.documents.get(doc_id)
             if (
                 row["doc_status"] != "active"
-                or row["document_id"] in denied_documents
+                or doc_id in denied_documents
                 or entry is None
                 or entry.ingest != "fetch"
                 or entry.collection_id != row["collection_id"]
             ):
                 filtered_out["tombstoned"] += 1
                 continue
-            row = self._apply_catalog_metadata(row, entry)
-            if source_type and row["source_type"] != source_type:
+            if source_type and entry.kind != source_type:
                 continue
-            if topic:
-                try:
-                    topics = json.loads(row["topics"] or "[]")
-                except (ValueError, TypeError):
-                    topics = []
-                if topic not in topics:
-                    filtered_out["topic"] += 1
-                    continue
-            applies = applicability(row, target_version)
-            if not applies["compatible"]:
+            if topic and topic not in entry.topics:
+                filtered_out["topic"] += 1
+                continue
+            encoded_meta = encoded_catalog_meta.get(doc_id)
+            if encoded_meta is None:
+                encoded_meta = (
+                    json.dumps(list(entry.versions), ensure_ascii=False),
+                    json.dumps(list(entry.topics), ensure_ascii=False),
+                )
+                encoded_catalog_meta[doc_id] = encoded_meta
+            row = self._apply_catalog_metadata(
+                row,
+                entry,
+                versions_json=encoded_meta[0],
+                topics_json=encoded_meta[1],
+            )
+            cat_ok = catalog_compatible.get(doc_id)
+            if cat_ok is None:
+                cat_ok = applicability(row, target_version)["compatible"]
+                catalog_compatible[doc_id] = cat_ok
+            if not cat_ok:
                 filtered_out["incompatible"] += 1
                 continue
             if target_version:
@@ -583,10 +727,9 @@ class SearchService:
             if body_key in seen_bodies:
                 filtered_out["duplicate"] += 1
                 continue
-            document_id = row["document_id"]
-            if per_document.get(document_id, 0) >= MAX_PER_DOCUMENT:
+            if per_document.get(doc_id, 0) >= MAX_PER_DOCUMENT:
                 continue
-            per_document[document_id] = per_document.get(document_id, 0) + 1
+            per_document[doc_id] = per_document.get(doc_id, 0) + 1
             seen_bodies.add(body_key)
             kept.append(row)
         return kept, filtered_out

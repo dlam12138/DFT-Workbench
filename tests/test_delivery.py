@@ -32,25 +32,33 @@ EXPECTED_SDIST_EXCLUDES = {
 }
 
 
+def test_pwscf_smoke_dispatch_on_source_tree(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("smoke_delivery", ROOT / "scripts/smoke_delivery.py")
+    assert spec and spec.loader
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    smoke.smoke_pwscf(tmp_path)
+
+
 def test_wheel_resources_and_public_sdist_allowlist() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     targets = project["tool"]["hatch"]["build"]["targets"]
     mapping = targets["wheel"]["force-include"]
     sdist = targets["sdist"]
 
-    assert project["project"]["version"] == "0.3.1"
+    assert project["project"]["version"] == "0.4.0"
     assert WORKBENCH_VERSION == project["project"]["version"]
     assert project["project"]["license"] == "AGPL-3.0-only"
-    assert len(BUILD.RUNTIME_FILES) == 22
+    assert len(BUILD.RUNTIME_FILES) == 34
     assert len(RESOURCE_PATHS) == 8
-    assert len(mapping) == 30
+    assert len(mapping) == 42
     assert mapping == {
         **{f"knowledge/{name}": f"dft_workbench/_starter_resources/{name}" for name in RESOURCE_PATHS},
         **{f"src/dft_workbench/{name}": f"dft_workbench/{name}" for name in BUILD.RUNTIME_FILES},
     }
     assert all(
         f"plugins/{plugin}/{name}" in BUILD.RUNTIME_FILES
-        for plugin in ("electronic_structure", "convergence")
+        for plugin in ("electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe")
         for name in ("plugin.toml", "tools.toml", "agent.md")
     )
 

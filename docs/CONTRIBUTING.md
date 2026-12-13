@@ -25,6 +25,8 @@ $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid()
 .\.venv\Scripts\dftw.exe --home $dftwReviewRoot --config (Join-Path $dftwReviewRoot 'config.toml') --json call core.echo --params '{"message":"hello"}'
 ```
 
+`tests/` 的 pytest 用例默认清除继承的 `DFTW_CONFIG`。要验证环境配置，使用 `monkeypatch` 指向用例自己的临时文件。独立脚本和子进程仍须同时指定 home 及配置文件，单独指定 home 不会覆盖环境中的配置路径。
+
 这个诊断 home 不用于 starter init。starter 另选新空 home，且先确认当前进程没有 DFTW_CONFIG；不能为初始化清空已有 home。示例路径/JSON 是占位或诊断输入，不代表当前用户的科学数据。
 
 ## 2. 变更流程和验证选择
@@ -42,19 +44,22 @@ $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid()
 | CLI/Python/MCP | test_interfaces；MCP 限额/进程再加 test_mcp_limits |
 | VASP/导出 | test_vasp_p0、test_vasp_vasprun、test_potcar_metadata、test_data_export |
 | Sumo | test_sumo、test_sumo_operations；真实后端执行和图像审核另列 |
-| 知识库/资料 | test_knowledge；资源变化加 test_starter、test_delivery |
+| 知识库/资料 | test_knowledge、test_knowledge_mineru、test_knowledge_lifecycle、test_knowledge_bench，资源变化加 test_starter、test_delivery。源码示例另跑 [工作流卡回归](../knowledge/workflow_cards/README.md#开发核对) |
+| 计算作业 / Slurm | test_compute_jobs、test_compute_jobs_cli、test_compute_settings、test_slurm_transport |
 | starter/打包/Skills | test_starter、test_delivery、test_skill_package；发布需完整隔离交付验证 |
 | 文档/指令 | 本页只读检查、命令/签名核对；影响 sdist 输入加 test_delivery，技能资料加 test_skill_package |
 
-上表的 test 名均指对应 `test_*.py`，不是 pytest marker。运行示例：
+上表的 test 名均指对应 `test_*.py`；已注册的 pytest marker 包括 `unit`（未标其他 marker 时由 `tests/conftest.py` 自动赋予的纯进程内快速测试）、`subprocess`（子进程 / CLI / MCP / worker / shell 集成用例）与 `external_backend`（可选本地后端或私有数据用例）。日常开发可先跑 `-m unit` 快速回归，全量验证仍运行不带筛选的 `pytest -q`。运行示例：
 
 ```powershell
+.\.venv\Scripts\python.exe -m pytest -q -m unit
+.\.venv\Scripts\python.exe -m pytest -q -m subprocess
 .\.venv\Scripts\python.exe -m pytest -q tests/test_delivery.py tests/test_skill_package.py
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\ruff.exe check --no-cache src tests
 ```
 
-原有 `scripts/dev.ps1` 可执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 在面向任意分支的 pull request 和推送到 `main` 时运行。GitHub 托管的 Windows x64 runner 使用 CPython 3.13.3，执行 Ruff、公开测试、使用 Git for Windows `sh` 的合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项。测试和交付报告随运行保留。成功的运行同时保存已验证的 wheel 和 sdist，取用流程见 [DELIVERY](DELIVERY.md#公开发行复验)。
+原有 `scripts/dev.ps1` 可执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 在面向任意分支的 pull request 和推送到 `main` 时运行。GitHub 托管的 Windows x64 runner 使用 CPython 3.13.3，执行 Ruff、公开测试、使用 Git for Windows `sh` 的合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项。测试和交付报告随运行保留。成功运行还会保存直建 wheel、第一份 sdist 和清单。取用时按 [DELIVERY](DELIVERY.md#公开发行复验) 核对提交、运行身份和 SHA-256。
 
 ### 可选与真实环境
 

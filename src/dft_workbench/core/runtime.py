@@ -3,15 +3,8 @@
 from __future__ import annotations
 
 import contextvars
-import importlib.metadata
-import importlib.util
-import platform
-import sqlite3
-import sys
-import tempfile
 import time
 import tomllib
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +17,7 @@ from .plugin_manager import PluginManager
 from .registry import CommandRegistry, ToolSpec
 from .workspace import WorkspaceRegistry
 
-WORKBENCH_VERSION = "0.3.1"
+WORKBENCH_VERSION = "0.4.0"
 
 
 class Runtime:
@@ -34,6 +27,8 @@ class Runtime:
         *,
         plugin_root: Path | None = None,
         workspace_registry: WorkspaceRegistry | None = None,
+        lazy_plugins: bool = False,
+        allowed_plugins: frozenset[str] | None = None,
     ) -> None:
         require_windows_platform()
         self._call_storage: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
@@ -45,28 +40,49 @@ class Runtime:
         self.registry = CommandRegistry()
         self.workspaces = WorkspaceRegistry(config) if workspace_registry is None else workspace_registry
         self.workspaces.load()
+        self._contexts: dict[str, PluginContext] = {}
         self.plugin_manager = PluginManager(
             config=config,
             registry=self.registry,
             runtime=self,
             plugin_root=plugin_root,
         )
+        self._lazy_plugins = bool(lazy_plugins)
+        self._allowed_lazy_plugins: frozenset[str] = (
+            frozenset(allowed_plugins) if allowed_plugins is not None else frozenset(config.enabled_plugins)
+        )
         self._register_core_commands()
         self._load_core_tools()
-        self.plugin_manager.load_all()
+        if not self._lazy_plugins:
+            self.plugin_manager.load_all()
         self.audit.set_registered_commands({command.name: command.owner for command in self.registry.commands()})
+
+    def ensure_plugin_loaded(self, name: str) -> bool:
+        """Ensure an allowed plugin (and its dependencies) is loaded in lazy mode."""
+        if not self._lazy_plugins or name == "core":
+            return True
+        if name not in self._allowed_lazy_plugins:
+            return False
+        loaded = self.plugin_manager.load_plugin(name, allowed=self._allowed_lazy_plugins)
+        if loaded:
+            self.audit.set_registered_commands({command.name: command.owner for command in self.registry.commands()})
+        return loaded
 
     @property
     def plugin_errors(self) -> list[WorkbenchError]:
         return list(self.plugin_manager.errors)
 
     def _context(self, owner: str = "core") -> PluginContext:
-        return PluginContext(
-            plugin_name=owner,
-            config=self.config,
-            workspaces=self.workspaces,
-            runtime=self,
-        )
+        context = self._contexts.get(owner)
+        if context is None:
+            context = PluginContext(
+                plugin_name=owner,
+                config=self.config,
+                workspaces=self.workspaces,
+                runtime=self,
+            )
+            self._contexts[owner] = context
+        return context
 
     def _temporary_storage_for(self, owner: str) -> dict[str, Any]:
         storage = self._call_storage.get()
@@ -87,7 +103,13 @@ class Runtime:
 
     def _load_core_tools(self) -> None:
         try:
-            raw_text = resources.files("dft_workbench.core").joinpath("tools.toml").read_text(encoding="utf-8")
+            tools_path = Path(__file__).with_name("tools.toml")
+            if tools_path.is_file():
+                raw_text = tools_path.read_text(encoding="utf-8")
+            else:
+                from importlib import resources
+
+                raw_text = resources.files("dft_workbench.core").joinpath("tools.toml").read_text(encoding="utf-8")
             raw = tomllib.loads(raw_text)
         except (OSError, UnicodeError, tomllib.TOMLDecodeError):
             raise WorkbenchError(ErrorCode.TOOL_DECLARATION_INVALID, "Core tools.toml is unreadable.") from None
@@ -96,12 +118,19 @@ class Runtime:
         for name, declaration in raw["tools"].items():
             self.registry.register_tool("core", name, declaration)
 
+    def _ensure_command_namespace(self, name: str) -> None:
+        if self._lazy_plugins and type(name) is str and "." in name:
+            namespace = name.split(".", 1)[0]
+            if namespace in self._allowed_lazy_plugins and not self.registry.has_command(name):
+                self.ensure_plugin_loaded(namespace)
+
     def call_native(self, name: str, params: dict[str, Any] | None = None) -> Any:
         """Call a command and return the handler value; used by plugins and adapters."""
         token = None
         if self._call_storage.get() is None:
             token = self._call_storage.set({})
         try:
+            self._ensure_command_namespace(name)
             command = self.registry.get_command(name)
             arguments = self.registry.validate_arguments(name, params)
             context = self._context(command.owner)
@@ -121,6 +150,7 @@ class Runtime:
         try:
             if type(name) is not str:
                 raise WorkbenchError(ErrorCode.COMMAND_UNKNOWN, "Unknown command.")
+            self._ensure_command_namespace(name)
             command = self.registry.get_command(name)
             result_command = command.name
             command_owner = command.owner
@@ -218,6 +248,13 @@ class Runtime:
         return self.plugin_manager.list_statuses()
 
     def doctor(self) -> dict[str, Any]:
+        import importlib.metadata
+        import importlib.util
+        import platform
+        import sqlite3
+        import sys
+        import tempfile
+
         checks: list[dict[str, Any]] = []
 
         def add(name: str, ok: bool, detail: str) -> None:
@@ -279,7 +316,7 @@ class Runtime:
             command_names = set()
         if "knowledge.status" in command_names:
             try:
-                status = self.call_native("knowledge.status", {})
+                status = self.call_native("knowledge.status", {"summary_only": True})
             except WorkbenchError as exc:
                 add("knowledge_index", False, exc.code)
             else:

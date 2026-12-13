@@ -50,7 +50,7 @@ def prepare(args: argparse.Namespace) -> None:
     source_home = Path(args.source_home).resolve(strict=True)
     from dft_workbench.core.config import Config
 
-    validated = Config.load(home=source_home)
+    validated = Config.load(home=source_home, config_path=source_home / "config.toml")
     source_output = validated.security.output_root
     expected_output = (project / "output").resolve(strict=True)
     if source_output != expected_output:
@@ -140,7 +140,7 @@ def serve(args: argparse.Namespace) -> None:
         os._exit(86)
 
     threading.Thread(target=disconnect_when_requested, daemon=True).start()
-    sys.argv = ["dftw", "--home", str(home), "mcp", "serve"]
+    sys.argv = ["dftw", "--home", str(home), "--config", str(home / "config.toml"), "mcp", "serve"]
     from dft_workbench.interfaces.cli import main
 
     raise SystemExit(main())

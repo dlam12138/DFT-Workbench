@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-import tomli_w
-
 from .config import Config
 from .errors import ErrorCode, WorkbenchError
 from .models import WorkspaceInfo
@@ -118,18 +116,31 @@ class WorkspaceRegistry:
         self.config = config
         self.path = config.home / "workspaces.toml"
         self._snapshot = None if snapshot is None else {item.workspace_id: item for item in snapshot}
-        self._workspaces: dict[str, Workspace] = {}
+        self._workspaces: dict[str, Workspace] = dict(self._snapshot) if self._snapshot is not None else {}
+        self._cached_raw: bytes | None = None
 
     def load(self) -> None:
-        self._workspaces.clear()
         if self._snapshot is not None:
-            self._workspaces.update(self._snapshot)
-            return
-        if not self.path.is_file():
+            if not self._workspaces:
+                self._workspaces.update(self._snapshot)
             return
         try:
-            payload = tomllib.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            raw = self.path.read_bytes()
+        except FileNotFoundError:
+            self._workspaces.clear()
+            self._cached_raw = None
+            return
+        except OSError:
+            self._workspaces.clear()
+            self._cached_raw = None
+            raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "The workspace registry is unreadable.") from None
+        if raw == self._cached_raw:
+            return
+        self._workspaces.clear()
+        self._cached_raw = None
+        try:
+            payload = tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeError, tomllib.TOMLDecodeError):
             raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "The workspace registry is unreadable.") from None
         if payload.get("schema_version") != "1.0":
             raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "The workspace registry schema is unsupported.")
@@ -148,13 +159,16 @@ class WorkspaceRegistry:
                 root=canonical_path(Path(root)),
                 created_at=created_at,
             )
+        self._cached_raw = raw
 
     def _ensure_loaded(self) -> None:
-        if not self._workspaces and self.path.is_file():
-            self.load()
+        self.load()
 
     def _save(self) -> None:
+        import tomli_w
+
         self.config.ensure_home()
+        self._cached_raw = None
         payload = {
             "schema_version": "1.0",
             "workspaces": {

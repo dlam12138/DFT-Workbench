@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "structure_analysis"
+version = "0.1.0"
+api_version = "1"
+kind = "analysis"
+description = "Periodic site distances, cutoff coordination, selective dynamics, trajectory and Bader site checks."
+entrypoint = "dft_workbench.plugins.structure_analysis.plugin:register"
+depends = ["vasp"]
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

@@ -6,6 +6,8 @@ from typing import Any
 
 from ...core.models import ConvergenceStatus
 
+IONIC_SETTING_NAMES = ("NSW", "IBRION")
+
 
 def convergence_from_flags(
     outcar: Any, xml: Any, *, allow_xml_fallback: bool = True,
@@ -23,6 +25,62 @@ def convergence_from_flags(
 def allow_companion_convergence(outcar: dict[str, Any], completed: bool) -> bool:
     # A newer, unfinished OUTCAR run or step cannot inherit a companion's last result.
     return not outcar.get("unfinished_iteration") and (completed or (outcar.get("vasp_version_marker_count") or outcar.get("version_marker_count", 0)) <= 1)
+
+
+def ionic_convergence_from_evidence(
+    requested: dict[str, Any],
+    outcar: dict[str, Any],
+    vasprun: dict[str, Any],
+    *,
+    outcar_reached_accuracy: bool | None,
+    allow_fallback: bool,
+    oszicar_ionic_steps: int = 0,
+) -> tuple[ConvergenceStatus, bool, list[str]]:
+    reports: dict[str, list[tuple[str, Any]]] = {}
+    conflicts: set[str] = set()
+    sources = [("OUTCAR", outcar)]
+    if allow_fallback:
+        sources.append(("vasprun.xml", vasprun))
+    for role, source in sources:
+        parameters = source.get("parameters", {})
+        for name in IONIC_SETTING_NAMES:
+            if name in source.get("parameter_conflicts", ()):
+                conflicts.add(name)
+            if name in parameters:
+                reports.setdefault(name, []).append((role, parameters[name]))
+    if not reports and not conflicts:
+        reports = {name: [("INCAR", requested[name])] for name in IONIC_SETTING_NAMES if name in requested}
+
+    values: dict[str, int] = {}
+    evidence = []
+    for name, observations in reports.items():
+        value = observations[0][1]
+        if any(type(other) is not type(value) or other != value for _, other in observations[1:]):
+            conflicts.add(name)
+        if name not in conflicts and type(value) is int:
+            values[name] = value
+            roles = " and ".join(role for role, _ in observations)
+            evidence.append(f"{name}={value} from {roles}.")
+
+    if conflicts:
+        evidence.append("Conflicting ionic execution settings: " + ", ".join(sorted(conflicts)) + ".")
+    if values.get("NSW") == 0 or values.get("IBRION") == -1:
+        return ConvergenceStatus.NOT_APPLICABLE, False, evidence
+    if conflicts:
+        return ConvergenceStatus.UNKNOWN, True, evidence
+
+    xml_ionic = vasprun.get("converged_ionic")
+    ionic, conflict = convergence_from_flags(
+        True if outcar_reached_accuracy else None, xml_ionic, allow_xml_fallback=allow_fallback,
+    )
+    if outcar_reached_accuracy:
+        evidence.append("OUTCAR contains 'reached required accuracy' in the final step.")
+    if type(xml_ionic) is bool:
+        evidence.append(f"vasprun.xml reports converged_ionic={str(xml_ionic).lower()}.")
+    nsw = values.get("NSW")
+    if not conflict and ionic == ConvergenceStatus.UNKNOWN and allow_fallback and nsw is not None and oszicar_ionic_steps >= nsw > 0:
+        ionic = ConvergenceStatus.NOT_CONVERGED
+    return ionic, conflict, evidence
 
 
 def evaluate_handoff_convergence(
@@ -98,7 +156,7 @@ def evaluate_handoff_convergence(
 
 
 def inspect_convergence(
-    parameters: dict[str, Any],
+    requested: dict[str, Any],
     outcar: dict[str, Any] | None,
     oszicar: dict[str, Any] | None,
     vasprun: dict[str, Any] | None,
@@ -106,8 +164,6 @@ def inspect_convergence(
     outcar = outcar or {}
     vasprun = vasprun or {}
     oszicar = oszicar or {}
-    nsw = parameters.get("NSW")
-    ibrion = parameters.get("IBRION")
     ionic_steps = len(oszicar.get("ionic_steps", []))
     completion = outcar.get("completion", {})
     completed = completion.get("general_timing_block") is True
@@ -129,29 +185,18 @@ def inspect_convergence(
     if electronic_conflict:
         conflicts.append("electronic")
 
-    if nsw == 0 or ibrion == -1:
-        ionic = ConvergenceStatus.NOT_APPLICABLE
-        if nsw == 0:
-            evidence.append("NSW=0: no ionic relaxation was requested.")
-        if ibrion == -1:
-            evidence.append("IBRION=-1: VASP does not update ions.")
-    else:
-        outcar_ionic = True if completion.get("reached_required_accuracy") else None
-        xml_ionic = vasprun.get("converged_ionic")
-        ionic, ionic_conflict = convergence_from_flags(outcar_ionic, xml_ionic, allow_xml_fallback=allow_fallback)
-        if outcar_ionic:
-            evidence.append("OUTCAR contains 'reached required accuracy' in the final step.")
-        if type(xml_ionic) is bool:
-            evidence.append(f"vasprun.xml reports converged_ionic={str(xml_ionic).lower()}.")
-        if ionic_conflict:
-            conflicts.append("ionic")
-        elif ionic == ConvergenceStatus.UNKNOWN and allow_fallback and type(nsw) is int and nsw > 0 and ionic_steps >= nsw:
-            ionic = ConvergenceStatus.NOT_CONVERGED
+    ionic, ionic_conflict, ionic_evidence = ionic_convergence_from_evidence(
+        requested, outcar, vasprun, outcar_reached_accuracy=completion.get("reached_required_accuracy"),
+        allow_fallback=allow_fallback, oszicar_ionic_steps=ionic_steps,
+    )
+    evidence.extend(ionic_evidence)
+    if ionic_conflict:
+        conflicts.append("ionic")
 
     if completed:
         evidence.append("OUTCAR contains the general timing/accounting block in the latest run.")
     if conflicts:
-        evidence.append("OUTCAR and vasprun.xml convergence evidence disagrees.")
+        evidence.append("Convergence evidence disagrees.")
     if not allow_fallback:
         evidence.append("OUTCAR has an unfinished run or step. Companion files alone cannot establish convergence.")
     if oszicar:

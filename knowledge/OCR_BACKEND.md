@@ -13,6 +13,8 @@ RapidOCR). An optional PDF-only MinerU 4.2.3 backend is documented below and in
 trusted `pdf_backend = "mineru"` configuration and never falls back to this
 worker.
 
+For a source checkout with no OCR environment, run `python -B knowledge/workflow_cards/evaluate.py` from the repository root. This example uses only local Markdown, has its own output directory and exercises neither PDF extraction nor OCR.
+
 ## Chosen backend
 
 | Item | Value |

@@ -1,0 +1,107 @@
+schema_version = "1.0"
+strategy_version = "cjk-seg-v1"
+
+[[terms]]
+canonical = "electronic convergence"
+en = ["SCF convergence"]
+zh = ["电子收敛", "自洽收敛", "电子步"]
+
+[[terms]]
+canonical = "ionic relaxation"
+en = ["geometry optimization"]
+zh = ["离子弛豫", "结构优化", "离子收敛"]
+
+[[terms]]
+canonical = "adsorption energy"
+en = ["surface adsorption"]
+zh = ["吸附能", "表面吸附"]
+
+[[terms]]
+canonical = "clean slab"
+en = ["bare slab"]
+zh = ["洁净表面", "清洁表面", "裸表面"]
+
+[[terms]]
+canonical = "spin orbit coupling"
+en = ["SOC"]
+zh = ["自旋轨道耦合", "自旋轨道相互作用"]
+
+[[terms]]
+canonical = "magnetic moment"
+en = ["magnetic moments"]
+zh = ["磁矩", "初始磁矩"]
+
+[[terms]]
+canonical = "imaginary mode"
+en = ["imaginary frequency"]
+zh = ["虚频", "虚模"]
+
+[[terms]]
+canonical = "vibrational modes"
+en = ["normal modes"]
+zh = ["振动模式", "简正模式"]
+
+[[terms]]
+canonical = "ideal gas"
+en = ["gas phase"]
+zh = ["理想气体", "气相分子"]
+
+[[terms]]
+canonical = "zero point energy"
+en = ["ZPE"]
+zh = ["零点能", "零点振动能"]
+
+[[terms]]
+canonical = "dielectric function"
+en = ["optical response"]
+zh = ["介电函数", "光学响应"]
+
+[[terms]]
+canonical = "spectral broadening"
+en = ["peak width"]
+zh = ["光谱展宽", "谱峰展宽", "峰宽"]
+
+[[terms]]
+canonical = "Bader analysis"
+en = ["basin integral"]
+zh = ["盆积分", "原子盆", "电荷分区"]
+
+[[terms]]
+canonical = "saved frames"
+en = ["trajectory"]
+zh = ["保存帧", "轨迹"]
+
+[[terms]]
+canonical = "mean squared displacement"
+en = ["MSD"]
+zh = ["均方位移"]
+
+[[terms]]
+canonical = "target pressure"
+en = ["external pressure"]
+zh = ["目标压力", "外压"]
+
+[[terms]]
+canonical = "Quantum ESPRESSO"
+en = ["PWSCF"]
+zh = []
+
+[[terms]]
+canonical = "data verification"
+en = ["manifest"]
+zh = ["清单核验", "文件校验"]
+
+[[terms]]
+canonical = "band gap"
+en = ["band edges"]
+zh = ["带隙", "带边"]
+
+[[terms]]
+canonical = "energy reference"
+en = ["energy zero"]
+zh = ["能量零点", "能量参考"]
+
+[[terms]]
+canonical = "stage handoff"
+en = ["structure transfer"]
+zh = ["结构交接", "阶段交接"]

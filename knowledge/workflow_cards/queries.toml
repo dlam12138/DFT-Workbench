@@ -1,0 +1,433 @@
+# Authored challenge set. Keep labels stable across runs and report misses.
+# Each expected document is an alternative, not a mandatory member of a set.
+# A no-answer query is correct only with zero results and no service error.
+schema_version = "1.0"
+created_at = "2026-12-12"
+
+[[queries]]
+id = "wf01"
+language = "zh"
+query = "静态单点没有离子步，能说离子不收敛吗"
+expect = ["workflow-stopping"]
+
+[[queries]]
+id = "wf02"
+language = "en"
+query = "Why did the electronic loop reach NELM?"
+expect = ["workflow-stopping"]
+
+[[queries]]
+id = "wf03"
+language = "zh"
+query = "EDIFFG 负值检查的是能量还是力"
+expect = ["workflow-stopping"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf04"
+language = "en"
+query = "electronic convergence and ionic stopping criteria"
+expect = ["workflow-stopping"]
+topic = "scf"
+
+[[queries]]
+id = "wf05"
+language = "zh"
+query = "吸附两个氢原子时，氢气参考要扣几份"
+expect = ["workflow-adsorption"]
+
+[[queries]]
+id = "wf06"
+language = "en"
+query = "adsorption energy per adsorbate clean slab"
+expect = ["workflow-adsorption"]
+
+[[queries]]
+id = "wf07"
+language = "zh"
+query = "半个氢分子作参考该怎么配平"
+expect = ["workflow-adsorption"]
+
+[[queries]]
+id = "wf08"
+language = "en"
+query = "Can I mix TOTEN and energy without entropy for adsorption?"
+expect = ["workflow-adsorption"]
+topic = "scf"
+
+[[queries]]
+id = "wf09"
+language = "zh"
+query = "磁性计算重启后局域磁矩为什么消失"
+expect = ["workflow-spin"]
+
+[[queries]]
+id = "wf10"
+language = "en"
+query = "MAGMOM symmetry on magnetic restart"
+expect = ["workflow-spin"]
+
+[[queries]]
+id = "wf11"
+language = "zh"
+query = "开 SOC 后 up 就是自旋向上吗"
+expect = ["workflow-spin"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf12"
+language = "en"
+query = "SAXIS spinor basis and magnetic moments"
+expect = ["workflow-spin"]
+topic = "scf"
+
+[[queries]]
+id = "wf13"
+language = "zh"
+query = "虚频能直接取绝对值算零点能吗"
+expect = ["workflow-modes"]
+
+[[queries]]
+id = "wf14"
+language = "en"
+query = "imaginary frequency in OUTCAR"
+expect = ["workflow-modes"]
+
+[[queries]]
+id = "wf15"
+language = "zh"
+query = "只给了局部 Hessian 可以判断整个晶体稳定吗"
+expect = ["workflow-modes"]
+
+[[queries]]
+id = "wf16"
+language = "en"
+query = "Does one imaginary mode prove a saddle point?"
+expect = ["workflow-modes"]
+topic = "relaxation"
+
+[[queries]]
+id = "wf17"
+language = "zh"
+query = "光学谱峰变宽要核对哪些展宽"
+expect = ["workflow-optics"]
+
+[[queries]]
+id = "wf18"
+language = "en"
+query = "LOPTICS Gaussian Lorentzian broadening"
+expect = ["workflow-optics"]
+
+[[queries]]
+id = "wf19"
+language = "zh"
+query = "空带数不足对介电函数有什么影响"
+expect = ["workflow-optics"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf20"
+language = "en"
+query = "Why check NBANDS for optical response?"
+expect = ["workflow-optics"]
+topic = "scf"
+
+[[queries]]
+id = "wf21"
+language = "zh"
+query = "线性分子要排除几个平移和转动模式"
+expect = ["workflow-gas"]
+
+[[queries]]
+id = "wf22"
+language = "en"
+query = "ideal gas symmetry number"
+expect = ["workflow-gas"]
+
+[[queries]]
+id = "wf23"
+language = "zh"
+query = "缺少 POMASS 运行汇总能直接套默认质量吗"
+expect = ["workflow-gas"]
+
+[[queries]]
+id = "wf24"
+language = "en"
+query = "Does a molecular Gibbs correction include electronic energy?"
+expect = ["workflow-gas"]
+topic = "scf"
+
+[[queries]]
+id = "wf25"
+language = "zh"
+query = "为什么不能把原子盆积分直接叫作净电荷"
+expect = ["workflow-basins"]
+
+[[queries]]
+id = "wf26"
+language = "en"
+query = "Bader charge transfer reference"
+expect = ["workflow-basins"]
+
+[[queries]]
+id = "wf27"
+language = "zh"
+query = "ACF.dat 用错长度单位会有什么迹象"
+expect = ["workflow-basins"]
+
+[[queries]]
+id = "wf28"
+language = "en"
+query = "vacuum charge and rounding balance"
+expect = ["workflow-basins"]
+topic = "scf"
+
+[[queries]]
+id = "wf29"
+language = "zh"
+query = "轨迹中某一步发生变胞，均方位移为什么变空"
+expect = ["workflow-trajectory"]
+
+[[queries]]
+id = "wf30"
+language = "en"
+query = "XDATCAR saved frames physical time"
+expect = ["workflow-trajectory"]
+
+[[queries]]
+id = "wf31"
+language = "zh"
+query = "相邻两帧有并列最近像怎么办"
+expect = ["workflow-trajectory"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf32"
+language = "en"
+query = "Does POTIM give time in a relaxation?"
+expect = ["workflow-trajectory"]
+topic = "relaxation"
+
+[[queries]]
+id = "wf33"
+language = "zh"
+query = "末轮没有力，能沿用前轮吗"
+expect = ["workflow-pwscf"]
+
+[[queries]]
+id = "wf34"
+language = "en"
+query = "PWSCF pressure target for variable cell BFGS"
+expect = ["workflow-pwscf"]
+
+[[queries]]
+id = "wf35"
+language = "zh"
+query = "电子步的能量估计和标记总能有什么区别"
+expect = ["workflow-pwscf"]
+
+[[queries]]
+id = "wf36"
+language = "en"
+query = "Is JOB DONE proof of ionic convergence?"
+expect = ["workflow-pwscf"]
+topic = "scf"
+
+[[queries]]
+id = "wf37"
+language = "zh"
+query = "文件核验通过为什么仍然是部分证据"
+expect = ["workflow-verification"]
+
+[[queries]]
+id = "wf38"
+language = "en"
+query = "CSV manifest verified partial"
+expect = ["workflow-verification"]
+
+[[queries]]
+id = "wf39"
+language = "zh"
+query = "导出中断只剩数据文件该怎么办"
+expect = ["workflow-verification"]
+
+[[queries]]
+id = "wf40"
+language = "en"
+query = "Can I overwrite a file after OUTPUT_EXISTS?"
+expect = ["workflow-verification"]
+topic = "troubleshooting"
+
+[[queries]]
+id = "wf41"
+language = "zh"
+query = "路径带隙能说明整个布里渊区绝缘吗"
+expect = ["workflow-edges"]
+
+[[queries]]
+id = "wf42"
+language = "en"
+query = "sampled path band gap"
+expect = ["workflow-edges"]
+
+[[queries]]
+id = "wf43"
+language = "zh"
+query = "能带图和态密度用了不同的能量零点怎么办"
+expect = ["workflow-edges"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf44"
+language = "en"
+query = "Fermi energy alignment for bands and DOS"
+expect = ["workflow-edges"]
+topic = "bands"
+
+[[queries]]
+id = "wf45"
+language = "zh"
+query = "优化后的末态如何核对静态计算起点"
+expect = ["workflow-handoff"]
+
+[[queries]]
+id = "wf46"
+language = "en"
+query = "CONTCAR POSCAR stage handoff"
+expect = ["workflow-handoff"]
+
+[[queries]]
+id = "wf47"
+language = "zh"
+query = "只有换行符不一样，能证明两次结构相同吗"
+expect = ["workflow-handoff"]
+target_version = "6.5.0"
+
+[[queries]]
+id = "wf48"
+language = "en"
+query = "Can a successful scheduler state prove a relaxation converged?"
+expect = ["workflow-handoff"]
+topic = "relaxation"
+
+[[queries]]
+id = "wf49"
+language = "zh"
+query = "结构交接前要不要核对电子收敛"
+expect = ["workflow-handoff", "workflow-stopping"]
+notes = "Either workflow identifies the convergence check before accepting a stage."
+
+[[queries]]
+id = "wf50"
+language = "en"
+query = "imaginary mode exclusions for a molecule"
+expect = ["workflow-gas", "workflow-modes"]
+notes = "Check the physical identity of a mode before excluding it."
+
+[[queries]]
+id = "wf51"
+language = "zh"
+query = "自旋轨道耦合投影怎样解释"
+expect = ["workflow-spin"]
+notes = "A spinor label cannot be used as an independent spin channel."
+
+[[queries]]
+id = "wf52"
+language = "en"
+query = "SCF pressure and enthalpy in QE"
+expect = ["workflow-pwscf"]
+notes = "Keep optimization and final SCF quantities separate."
+
+[[queries]]
+id = "wf53"
+language = "zh"
+query = "只有部分证据的吸附能是否可以直接排名"
+expect = ["workflow-adsorption"]
+notes = "Check the static gate and reference before ranking."
+
+[[queries]]
+id = "wf54"
+language = "en"
+query = "why is a trajectory partial even after export"
+expect = ["workflow-trajectory", "workflow-verification"]
+notes = "Sampling limits and file verification are distinct."
+
+[[queries]]
+id = "wf55"
+language = "en"
+query = "CP2K Quickstep GPW multigrid"
+no_answer = true
+notes = "This corpus has no CP2K setup reference."
+
+[[queries]]
+id = "wf56"
+language = "zh"
+query = "高压相图凸包的构造方法"
+no_answer = true
+notes = "No phase diagram or convex hull procedure is available."
+
+[[queries]]
+id = "wf57"
+language = "en"
+query = "Wannier90 disentanglement windows"
+no_answer = true
+notes = "No Wannierization settings are covered."
+
+[[queries]]
+id = "wf58"
+language = "zh"
+query = "如何选择弹性常数应变张量"
+no_answer = true
+notes = "No elasticity workflow is included."
+
+[[queries]]
+id = "wf59"
+language = "en"
+query = "Bethe Salpeter exciton binding energies"
+no_answer = true
+notes = "The response card cannot teach an exciton calculation."
+
+[[queries]]
+id = "wf60"
+language = "zh"
+query = "锂离子迁移的攀爬弹性带插值脚本"
+no_answer = true
+notes = "No interpolation script or migration calculation is provided."
+
+[[queries]]
+id = "wf61"
+language = "en"
+query = "LAMMPS ReaxFF force field training"
+no_answer = true
+notes = "No force-field training documentation."
+
+[[queries]]
+id = "wf62"
+language = "zh"
+query = "核磁共振化学位移标定"
+no_answer = true
+notes = "No spectroscopy calibration for nuclear magnetic resonance."
+
+[[queries]]
+id = "wf63"
+language = "zh"
+query = "数据完整就能比较吗"
+notes = "Deliberately underspecified. May refer to several layers of evidence."
+
+[[queries]]
+id = "wf64"
+language = "en"
+query = "Which pressure should I use?"
+notes = "Context could refer to a gas or a variable cell."
+
+[[queries]]
+id = "wf65"
+language = "zh"
+query = "能量不一致"
+notes = "Missing the file, state and reference."
+
+[[queries]]
+id = "wf66"
+language = "en"
+query = "How accurate is this calculation?"
+notes = "No system or tolerance is given."

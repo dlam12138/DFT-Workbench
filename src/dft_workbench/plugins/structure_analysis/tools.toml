@@ -1,0 +1,312 @@
+schema_version = "1.0"
+
+[tools."structure_analysis.distance"]
+title = "Measure a site-to-site distance"
+description = "Get the shortest separation between two sites, or select a specific periodic image. The image is applied to the second site."
+read_only = true
+required = ["workspace_id", "site_a", "site_b"]
+
+[tools."structure_analysis.distance".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."structure_analysis.distance".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."structure_analysis.distance".parameters.source]
+type = "string"
+description = "Read the selected structure file only, with no fallback to a different geometry."
+enum = ["POSCAR", "CONTCAR"]
+default = "POSCAR"
+
+[tools."structure_analysis.distance".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or none for an isolated molecule."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+default = "abc"
+
+[tools."structure_analysis.distance".parameters.site_a]
+type = "integer"
+description = "One-based starting site index in the source file."
+minimum = 1
+maximum = 4096
+
+[tools."structure_analysis.distance".parameters.site_b]
+type = "integer"
+description = "One-based target site index in the source file."
+minimum = 1
+maximum = 4096
+
+[tools."structure_analysis.distance".parameters.image]
+type = "array"
+description = "Optional three integer translations along a, b, c. Nonperiodic components must be zero."
+min_items = 3
+max_items = 3
+items = { type = "integer", minimum = -100, maximum = 100 }
+
+[tools."structure_analysis.neighbors"]
+title = "Inspect coordination at a site"
+description = "Enumerate all periodic neighbors within the supplied radius. Counts include distinct images and imply no bond order."
+read_only = true
+required = ["workspace_id", "site_index", "cutoff_a"]
+
+[tools."structure_analysis.neighbors".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."structure_analysis.neighbors".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."structure_analysis.neighbors".parameters.source]
+type = "string"
+description = "Read the selected structure file only, with no fallback to a different geometry."
+enum = ["POSCAR", "CONTCAR"]
+default = "POSCAR"
+
+[tools."structure_analysis.neighbors".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or none for an isolated molecule."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+default = "abc"
+
+[tools."structure_analysis.neighbors".parameters.site_index]
+type = "integer"
+description = "One-based site index in the source file."
+minimum = 1
+maximum = 4096
+
+[tools."structure_analysis.neighbors".parameters.cutoff_a]
+type = "number"
+description = "Inclusive geometric cutoff in angstrom."
+minimum = 0.000001
+maximum = 50
+
+[tools."structure_analysis.neighbors".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."structure_analysis.neighbors".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."structure_analysis.neighbors".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."structure_analysis.relaxation"]
+title = "Check relaxation displacements and constraints"
+description = "Match POSCAR and CONTCAR by site order. Measure internal displacements in the final cell and check initial direct-coordinate constraints."
+read_only = true
+required = ["workspace_id"]
+
+[tools."structure_analysis.relaxation".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."structure_analysis.relaxation".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."structure_analysis.relaxation".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or none for an isolated molecule."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+default = "abc"
+
+[tools."structure_analysis.relaxation".parameters.constraint_tolerance]
+type = "number"
+description = "Allowed absolute change per fixed fractional component (dimensionless)."
+minimum = 0
+maximum = 0.1
+default = 0.000001
+
+[tools."structure_analysis.relaxation".parameters.check_site_order]
+type = "boolean"
+description = "Also compare the minimum-RMS one-to-one assignment of like elements. Never changes file-order constraints. Up to 128 sites per element and 32768 pairs."
+default = false
+
+[tools."structure_analysis.relaxation".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."structure_analysis.relaxation".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."structure_analysis.relaxation".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."structure_analysis.trajectory"]
+title = "Track saved-frame displacements and pair distances"
+description = "Calculate per-frame internal shifts, mean path and fixed-cell unwrapped mean squared displacement for selected XDATCAR sites. No physical time or diffusion measurement."
+read_only = true
+required = ["workspace_id"]
+
+[tools."structure_analysis.trajectory".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."structure_analysis.trajectory".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."structure_analysis.trajectory".parameters.start_frame]
+type = "integer"
+description = "First saved frame in file order, one-based. The printed configuration number can differ."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."structure_analysis.trajectory".parameters.end_frame]
+type = "integer"
+description = "Last saved frame in file order, inclusive. Defaults to the last complete frame."
+minimum = 1
+maximum = 16384
+
+[tools."structure_analysis.trajectory".parameters.site_indices]
+type = "array"
+description = "Optional distinct one-based site indices in output order. Defaults to all sites."
+min_items = 1
+max_items = 128
+items = { type = "integer", minimum = 1, maximum = 4096 }
+
+[tools."structure_analysis.trajectory".parameters.pair]
+type = "array"
+description = "Optional two distinct site indices in the selected set. Report their minimum-image distance in every frame."
+min_items = 2
+max_items = 2
+items = { type = "integer", minimum = 1, maximum = 4096 }
+
+[tools."structure_analysis.trajectory".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or none for an isolated molecule."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+default = "abc"
+
+[tools."structure_analysis.trajectory".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."structure_analysis.trajectory".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."structure_analysis.trajectory".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64
+
+[tools."structure_analysis.bader_sites"]
+title = "Check and label ACF.dat sites"
+description = "Check ordered coordinates, cell volume and reported charge balance against an explicit structure. Return assigned integrals only for a consistent table."
+read_only = true
+required = ["workspace_id", "source", "length_unit", "density_kind"]
+
+[tools."structure_analysis.bader_sites".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."structure_analysis.bader_sites".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."structure_analysis.bader_sites".parameters.source]
+type = "string"
+description = "Explicit ordered geometry to compare with ACF.dat in this calculation directory."
+enum = ["POSCAR", "CONTCAR"]
+
+[tools."structure_analysis.bader_sites".parameters.length_unit]
+type = "string"
+description = "Independently established unit of ACF.dat coordinates and distances. Its cube is used for volumes."
+enum = ["angstrom", "bohr"]
+
+[tools."structure_analysis.bader_sites".parameters.density_kind]
+type = "string"
+description = "Independently established input density type. Values are raw partition integrals, with no valence subtraction."
+enum = ["electron_density", "spin_density"]
+
+[tools."structure_analysis.bader_sites".parameters.periodic_axes]
+type = "string"
+description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or none for an isolated molecule."
+enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
+default = "abc"
+
+[tools."structure_analysis.bader_sites".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."structure_analysis.bader_sites".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."structure_analysis.bader_sites".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

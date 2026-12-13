@@ -86,6 +86,7 @@ max_length = 64
 参数类型支持 `string`、`integer`、`number`、`boolean`、`array`（标量元素）。
 支持 `enum`、`pattern`、`minimum/maximum`、`min_length/max_length`、
 `min_items/max_items`、`nullable`、`default`。不支持任意嵌套对象。
+`number` 的 `minimum/maximum` 支持有限小数，整数参数和长度、数量上下限仍要求整数。
 `number` 在 Python 调用中接受精确的内建 `int` 或 `float` 类型，浮点值必须有限；
 数组元素沿用其 item 类型规则。NaN 和正负无穷作为调用参数返回
 `ARGUMENT_INVALID`；工具声明中的非有限 default/enum 使声明无效并返回
@@ -108,6 +109,9 @@ dftw plugins enable vasp
 
 - `data_export.export`：把 `ionic_energy` / `scf_energy` / `force_summary` 导出为 CSV 或 JSON。
 - `data_export.export_electronic`：把 `dos` / `pdos` / `bands` / `d_band_center_summary` 导出为 CSV 或 JSON。它按需调用 `electronic_structure`，不是该插件的硬依赖；插件关闭时在 staging 前报 `PLUGIN_DEPENDENCY_MISSING`。
+- `data_export.export_table` 按[选择表](API.md#科学数据表导出)调用 `vasp`、`structure_analysis` 或 `qe` 的公共页。
+  只在选中对应表时需要这些可选提供方。固定列和严格 V2 `table` 证据沿用下述电子导出的行数和大小限制。
+  [独立校验](DATA_SCHEMA.md#科学数据表)无需启用对应分析或 QE 插件。
 - `data_export.validate`：重新校验 manifest 与输出文件的 size/SHA256。
 
 导出只写 `security.output_root`，保持现有数据文件名和 JSON 数据 schema `1.0`，并在成功前回读数据逐值核对。新 manifest 使用严格 schema `2.0`；V1 旧 manifest 可验证并标记 `legacy_untracked`。新发布先独占 staging、再以同卷 hard-link no-replace 发布数据，最后发布 manifest 作为 commit 点。该两文件序列不是原子事务；失败时最终文件不自动删除，验证/恢复边界见 [DATA_SCHEMA](DATA_SCHEMA.md) 与 [SECURITY](SECURITY.md)。
@@ -121,6 +125,36 @@ dftw plugins enable vasp
 ### 5.3 内置 `convergence`
 
 `convergence.analyze` 是依赖 `vasp` 的可选只读分析工具。它通过 `PluginContext.call` 取得一次公开比较的采样、收敛和来源证据，再计算每原子能量及采样范围内的阈值判定。入口与结果见 [API](API.md#跨目录收敛分析) 和 [DATA_SCHEMA](DATA_SCHEMA.md#54-跨目录收敛分析)。
+
+### 5.4 内置 `structure_analysis`
+
+可选只读分析插件。`bader_sites` 将 `vasp.read_bader` 和结构页配对，核对[位点积分](DATA_SCHEMA.md#bader-积分)。
+通过 `vasp.read_xdatcar` 获取[轨迹块](DATA_SCHEMA.md#轨迹检查)，按帧统计位移和间距。
+使用 `vasp.read_structure` 时按来源身份和连续位点页检查晶格、元素和
+选择性动力学标记，计算周期距离、截断配位及松弛位移。可选的同元素几何配对只作顺序复核。
+结构读取依赖 pymatgen。见
+[几何定义](DATA_SCHEMA.md#结构几何与松弛)。
+
+### 5.5 内置 `catalysis`
+
+可选只读插件依赖 `vasp`。通过 `PluginContext.call` 取得完整的 `vasp.audit_static_terms`，
+基于声明的参考态和反应系数核对组合。无配置写入和工作区写入权限。
+[静态能量与催化分析](API.md#静态能量与催化分析)
+
+### 5.6 内置 `thermodynamics`
+
+可选只读插件只依赖 `vasp`。通过 `PluginContext.call` 取得连续的 `vasp.read_vibrations` 页，
+核对质量来源、类型计数及总质量，保留显式默认质量假设，
+检查索引、质量与投影证据。不接受手工频率或任意源文件名，不选择低频剔除阈值。
+[振动与热力学](API.md#振动与热力学)
+
+### 5.7 内置 `qe`
+
+可选只读 engine，无插件或第三方依赖。单独启用时只有 Core 与三个 [PWSCF 工具](API.md#quantum-espresso)。
+`reader.py` 负责受控文件与哈希，`records.py` 负责数值、力和应力，
+`cycles.py` 绑定电子步，`pwscf.py` 管理运行证据，`optimization.py` 检查优化终态。
+无 VASP 回退、跨引擎能量比较、网络访问或执行权限。使用边界见
+[能力说明](../src/dft_workbench/plugins/qe/agent.md) 和 [ADR 0022](adr/0022-qe-pwscf.md)。
 
 ## 6. `agent.md`
 
@@ -137,9 +171,10 @@ Origin，也不会自动安装 optional dependencies。上游参数覆盖、输�
 
 内置可选 `knowledge` 提供 `knowledge.search` / `knowledge.read` 两个只读模型工具，
 以及只在本机 CLI/Python 中注册的维护命令（`fetch`、`rebuild`、`tombstone`、`verify`、
-`bench`、`status`、`sources`）。来源、术语表和六专题知识卡在仓库 `knowledge/`；
+`bench`、`status`、`sources`）。来源、术语表、入门卡和补充资料在仓库 `knowledge/`。
 原始快照、规范化文本与 SQLite 在 `security.output_root/knowledge`。维护命令只读取目录中
 已登记的 URL/本地路径，模型工具不接受 URL、SQL、shell、代码或任意绝对路径。
+`knowledge.verify` 在隔离副本核对活动数据库，逐修订核验快照、正文与全部片段。只读模型权限保持不变。
 starter init 只启用 knowledge，最小 MCP 工具为 core.echo、knowledge.search/read；不等于生产四插件配置。显式资源和交付边界见 [DELIVERY](DELIVERY.md)。
 文本 PDF 优先原生抽取，缺失页可选离线 OCR（固定 worker + 本地模型清单）；OCR 段落带
 提取方式与置信度，并在检索结果中显式警告公式/下标可能误读。
@@ -152,7 +187,13 @@ VASP 另外公开四个只读原生电子结构命令：`read_electronic_context
 
 `vasp.check_stage_handoff` 检查受限阶段交接：固定 basename allowlist 仅含 CONTCAR、POSCAR、INCAR、KPOINTS、OUTCAR、OSZICAR 和 vasprun.xml，并沿用 workspace 单文件大小守卫。它不读取 POTCAR、WAVECAR、CHG 或 CHGCAR；字节完全相同也只证明文件字节相同，不证明结构几何等价。结果分列报告结构交接、源收敛证据、参数检查、冲突和差异。
 
-VASP owner 的公开工具为 `vasp.plugin_info`、`vasp.scan_workspace`、`vasp.inspect_calculation`、`vasp.check_convergence`、`vasp.extract_series`、`vasp.compare_calculations`、`vasp.check_stage_handoff`、`vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval` 和 `vasp.read_procar`。每项输入仍由唯一 `tools.toml` schema 声明；本机 workspace 管理命令不在此模型工具列表中。
+`vasp.read_electronic_context` 的 `site_magnetization` 视图将 OUTCAR 最新迭代的完整 x/y/z 自旋磁矩表转换为有界位点页，页内保留来源身份与 spinor 基底。字段与错误见 [DATA_SCHEMA](DATA_SCHEMA.md#51-原生电子结构读取结果phase-3-pr-1)。
+
+同一命令的 `spinor_projections` 从 `vasprun.xml` 逐页读取标准非共线 `LORBIT=11` 轨道投影，并附上 XML 报告的 `SAXIS`。[受支持布局](adr/0015-electronic-structure-phase3.md#spinor-轨道投影)
+
+VASP 的 `vasp.scan_workspace` 默认只查元数据。显式[归档指纹](adr/0024-archive-fingerprints.md)在插件内完成，复用工作区守卫，不建立永久索引，不能用作能量比较依据。
+
+VASP owner 的公开工具为 `vasp.plugin_info`、`vasp.scan_workspace`、`vasp.inspect_calculation`、`vasp.check_convergence`、`vasp.extract_series`、`vasp.compare_calculations`、`vasp.audit_static_terms`、`vasp.read_vibrations`、`vasp.check_stage_handoff`、`vasp.read_structure`、`vasp.read_xdatcar`、`vasp.read_bader`、`vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval` 和 `vasp.read_procar`。每项输入仍由唯一 `tools.toml` schema 声明；本机 workspace 管理命令不在此模型工具列表中。
 
 每个插件必须说明：
 

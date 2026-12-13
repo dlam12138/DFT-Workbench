@@ -1,0 +1,106 @@
+schema_version = "1.0"
+
+[tools."thermodynamics.harmonic"]
+title = "Harmonic vibrational contributions"
+description = "Calculate ZPE, vibrational entropy, heat capacity and fixed-geometry Helmholtz correction from reported OUTCAR modes. No implicit removal of zero or imaginary modes."
+read_only = true
+required = ["workspace_id", "temperature_k"]
+
+[tools."thermodynamics.harmonic".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."thermodynamics.harmonic".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."thermodynamics.harmonic".parameters.assume_default_masses]
+type = "boolean"
+description = "If the run mass summary is absent, explicitly assume the ordered OUTCAR potential masses were not overridden. Verify this independently. Defaults to false."
+default = false
+
+[tools."thermodynamics.harmonic".parameters.temperature_k]
+type = "number"
+description = "Absolute temperature in kelvin."
+minimum = 0
+maximum = 10000
+
+[tools."thermodynamics.harmonic".parameters.translation_modes]
+type = "array"
+description = "Explicit indices of three verified translations in a full 3N table. No modes excluded by default."
+min_items = 3
+max_items = 3
+items = { type = "integer", minimum = 1, maximum = 3072 }
+
+[tools."thermodynamics.harmonic".parameters.reaction_coordinate]
+type = "integer"
+description = "Optional index of a single nonzero imaginary mode for a candidate transition-state calculation. Does not verify the saddle."
+minimum = 1
+maximum = 3072
+
+[tools."thermodynamics.ideal_gas"]
+title = "Ideal-gas Gibbs correction"
+description = "Use an isolated molecule's complete OUTCAR modes and masses for a rigid-rotor ideal-gas correction. Confirm the molecule is whole in the printed coordinates and identify its rigid modes."
+read_only = true
+required = ["workspace_id", "temperature_k", "pressure_pa", "geometry", "symmetry_number", "electronic_degeneracy", "rigid_modes"]
+
+[tools."thermodynamics.ideal_gas".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."thermodynamics.ideal_gas".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."thermodynamics.ideal_gas".parameters.assume_default_masses]
+type = "boolean"
+description = "If the run mass summary is absent, explicitly assume the ordered OUTCAR potential masses were not overridden. Verify this independently. Defaults to false."
+default = false
+
+[tools."thermodynamics.ideal_gas".parameters.temperature_k]
+type = "number"
+description = "Absolute temperature in kelvin."
+minimum = 1
+maximum = 10000
+
+[tools."thermodynamics.ideal_gas".parameters.pressure_pa]
+type = "number"
+description = "Positive gas partial pressure in pascals. One bar is 100000 Pa."
+minimum = 1e-30
+maximum = 1e12
+
+[tools."thermodynamics.ideal_gas".parameters.geometry]
+type = "string"
+description = "Isolated molecule geometry. Requires a complete, unwrapped molecule."
+enum = ["linear", "nonlinear"]
+
+[tools."thermodynamics.ideal_gas".parameters.symmetry_number]
+type = "integer"
+description = "Rotational symmetry number of this molecule, for example 2 for H2."
+minimum = 1
+maximum = 10000
+
+[tools."thermodynamics.ideal_gas".parameters.electronic_degeneracy]
+type = "integer"
+description = "Ground-state electronic degeneracy for the selected gas species."
+minimum = 1
+maximum = 10000
+
+[tools."thermodynamics.ideal_gas".parameters.rigid_modes]
+type = "array"
+description = "Explicit translation and rotation mode indices, five for a linear molecule or six for a nonlinear one."
+min_items = 5
+max_items = 6
+items = { type = "integer", minimum = 1, maximum = 3072 }

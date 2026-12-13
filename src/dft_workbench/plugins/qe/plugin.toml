@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "qe"
+version = "0.1.0"
+api_version = "1"
+kind = "engine"
+description = "Read bounded PWSCF text outputs, SCF history, geometry convergence and atomic forces."
+entrypoint = "dft_workbench.plugins.qe.plugin:register"
+depends = []
+optional_dependencies = []
+
+[permissions]
+workspace_read = true
+workspace_write = false
+output_write = false
+network = false

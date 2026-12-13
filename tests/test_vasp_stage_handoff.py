@@ -709,6 +709,7 @@ def test_structure_replacement_while_hashing_fails_closed(
     assert result.errors[0].details["reason"] == "source_changed"
 
 
+@pytest.mark.subprocess
 def test_symlink_and_workspace_escape_are_rejected(config: Config, tmp_path: Path) -> None:
     workbench, source_root, target_root = _setup(config, tmp_path)
     outside = tmp_path / "outside-poscar"
@@ -766,6 +767,7 @@ def test_forbidden_calculation_files_are_never_opened_or_reported(
     assert not (forbidden & {item["role"] for item in result.data["source_files"]})
 
 
+@pytest.mark.subprocess
 def test_stage_handoff_is_identical_through_python_cli_and_mcp(
     config: Config, dftw_home: Path, tmp_path: Path
 ) -> None:

@@ -3,11 +3,13 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -44,8 +46,12 @@ def _sha256_tree(root: Path) -> dict[str, str]:
     }
 
 
-def _run_demo(workdir: Path, *, with_sumo: bool = False, sumo_python: Path | None = None) -> dict[str, Any]:
+def _run_demo(
+    workdir: Path, *, with_sumo: bool = False, sumo_python: Path | None = None, with_mcp: bool = False
+) -> dict[str, Any]:
     command = [sys.executable, str(RUN_SCRIPT), "--workdir", str(workdir), "--json"]
+    if with_mcp:
+        command.append("--with-mcp")
     if with_sumo:
         command.append("--with-sumo")
     if sumo_python is not None:
@@ -134,12 +140,89 @@ def test_public_demo_files_are_synthetic_and_contain_no_raw_or_local_paths() -> 
     assert case["generated_files"]["potcar_body"] is False
 
 
+@pytest.mark.subprocess
 def test_public_demo_runs_base_workflow_and_preserves_generated_inputs(tmp_path: Path) -> None:
     workdir = tmp_path / "si650-base"
     summary = _run_demo(workdir)
     _assert_expected_results(summary, workdir)
+    assert "mcp" not in summary and "after_mcp_sha256" not in summary["input_integrity"]
 
 
+@pytest.mark.subprocess
+def test_public_demo_mcp_transfers_verified_structure_without_source_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("mcp")
+    ambient = tmp_path / "external.toml"
+    ambient.write_bytes(b"invalid inherited setting")
+    monkeypatch.setenv("DFTW_CONFIG", str(ambient))
+    workdir = tmp_path / "Si MCP 演示"
+    summary = _run_demo(workdir, with_mcp=True)
+    _assert_expected_results(summary, workdir)
+    assert ambient.read_bytes() == b"invalid inherited setting"
+    assert summary["input_integrity"]["after_mcp_sha256"] == _sha256_tree(workdir / "inbox")
+    assert not (workdir / "home" / "mcp-reader" / "workspaces.toml").exists()
+
+    metrics = summary["mcp"]
+    assert metrics["hashed"] == 2 and metrics["skipped"] == metrics["duplicate_groups"] == 0
+    assert metrics["reader_source_denied"] is True and metrics["verified"] is True
+    assert metrics["scientific_status"] == "ok"
+    path = workdir / "output" / "demo" / "si-relax" / "structure.csv"
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == metrics["row_count"] == metrics["disk_row_count"] == 2
+    assert [(row["site_index"], row["element"]) for row in rows] == [("1", "Si"), ("2", "Si")]
+    sites = [[float(row["cartesian_" + axis]) for axis in "xyz"] for row in rows]
+    assert sites == [[0.0, 0.0, 0.0], [1.3575, 1.3575, 1.3575]]
+    assert math.dist(*sites) == pytest.approx(metrics["distance_A"], abs=1e-12)
+    manifest = json.loads((workdir / "output" / metrics["manifest_path"]).read_bytes())
+    assert manifest["dataset_kind"] == "table.structure"
+    assert manifest["table"]["scientific_status"] == metrics["scientific_status"]
+
+
+@pytest.mark.subprocess
+def test_mcp_demo_without_sdk_reports_recovery_before_creating_files(tmp_path: Path) -> None:
+    workdir = tmp_path / "missing-sdk"
+    # Only hide the optional SDK in a child process. The user's Python environment remains intact.
+    code = """
+import importlib.util, runpy, sys
+find_spec = importlib.util.find_spec
+importlib.util.find_spec = lambda name, *a, **kw: None if name == "mcp" else find_spec(name, *a, **kw)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", code, str(RUN_SCRIPT), "--workdir", str(workdir), "--with-mcp", "--json"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert completed.returncode == 1
+    assert "omit --with-mcp" in json.loads(completed.stdout)["error"]
+    assert not workdir.exists()
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("ambient", [None, b"not valid TOML!", b'[core]\nenabled_plugins = ["vasp"]\n'])
+def test_public_demo_ignores_external_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ambient: bytes | None
+) -> None:
+    external = tmp_path / "unrelated.toml"
+    ambient_home = tmp_path / "unrelated-home"
+    if ambient is not None:
+        external.write_bytes(ambient)
+    monkeypatch.setenv("DFTW_CONFIG", str(external))
+    monkeypatch.setenv("DFTW_HOME", str(ambient_home))
+
+    workdir = tmp_path / "isolated"
+    summary = _run_demo(workdir)
+    _assert_expected_results(summary, workdir)
+    assert not ambient_home.exists()
+    assert (external.read_bytes() if external.exists() else None) == ambient
+    local = tomllib.loads((workdir / "home" / "config.toml").read_text(encoding="utf-8"))
+    assert Path(local["security"]["output_root"]) == (workdir / "output").resolve()
+    assert local["core"]["enabled_plugins"] == ["vasp", "data_export", "electronic_structure"]
+
+
+@pytest.mark.subprocess
 def test_public_demo_runs_under_ignored_repository_output(tmp_path: Path) -> None:
     repository_output = REPOSITORY_ROOT / "output"
     created_output_root = not repository_output.exists()
@@ -168,6 +251,7 @@ def test_public_demo_runs_under_ignored_repository_output(tmp_path: Path) -> Non
                 pass
 
 
+@pytest.mark.subprocess
 @pytest.mark.parametrize(
     "tracked_path",
     [RUN_SCRIPT, REPOSITORY_ROOT / "src" / "dft_workbench" / "__init__.py"],
@@ -201,6 +285,8 @@ def _find_sumo_python() -> Path:
     pytest.skip("No DFTW_SUMO_PYTHON or repository .venv-sumo Python is available.")
 
 
+@pytest.mark.external_backend
+@pytest.mark.subprocess
 def test_public_demo_sumo_workflow_when_backend_can_write_to_isolated_temp(tmp_path: Path) -> None:
     sumo_python = _find_sumo_python()
     imports = subprocess.run(

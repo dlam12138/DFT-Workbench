@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -24,8 +23,9 @@ from .search import (
     generation_list,
     knowledge_age_seconds,
 )
-from .store import DataRoot, open_read_only, utc_now, verify_generation
-from .text import STRATEGY_VERSION, sha256_text
+from .store import DataRoot, utc_now
+from .text import STRATEGY_VERSION, empty_vocabulary, sha256_text
+from .verification import verify_archive
 
 MAINTENANCE_OPTION_KEYS = {
     "workspace_id",
@@ -245,7 +245,30 @@ class KnowledgeService:
         return self.search_service().search(params)
 
     def read(self, params: dict[str, Any]) -> ResultEnvelope:
-        return self.search_service().read(params)
+        return SearchService(
+            data=self.data,
+            catalog=self.catalog(),
+            vocabulary=empty_vocabulary(),
+            options=self.options,
+        ).read(params)
+
+    def index_summary(self) -> dict[str, Any]:
+        active = self.data.read_active()
+        index_payload = None
+        if active:
+            index_payload = {
+                "generation_id": active.get("generation_id"),
+                "index_revision": active.get("index_revision"),
+                "published_at": active.get("published_at"),
+                "counts": active.get("counts", {}),
+                "db_relative_path": active.get("db_relative_path"),
+                "age_seconds": knowledge_age_seconds(str(active.get("published_at", ""))),
+            }
+        return {
+            "configured": bool(self.workspace_id),
+            "workspace_id": self.workspace_id or None,
+            "index": index_payload,
+        }
 
     # -- maintenance -----------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -560,74 +583,9 @@ class KnowledgeService:
         active = self.data.read_active()
         if not active:
             raise WorkbenchError(ErrorCode.KNOWLEDGE_INDEX_UNAVAILABLE, "No published knowledge index is available.")
-        relative = str(active.get("db_relative_path", ""))
-        path = self.data.resolve(relative)
-        verification = verify_generation(path)
         catalog = self.catalog()
-        connection = open_read_only(path)
-        try:
-            revisions = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT revision_id, document_id, raw_relative, normalized_relative, content_sha256, "
-                    "fetched_at, doc_status FROM revisions ORDER BY document_id"
-                ).fetchall()
-            ]
-            chunk_samples = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT chunk_id, revision_id, body, char_start, char_end FROM chunks "
-                    "ORDER BY document_id, ordinal"
-                ).fetchall()
-            ]
-        finally:
-            connection.close()
-        raw_checks = 0
-        raw_failures = []
-        for revision in revisions:
-            raw_relative = str(revision.get("raw_relative") or "")
-            if not raw_relative:
-                continue
-            raw_path = self.data.resolve(raw_relative)
-            if not raw_path.is_file():
-                raw_failures.append({"revision_id": revision["revision_id"], "error": "raw snapshot missing"})
-                continue
-            digest = hashlib.sha256(raw_path.read_bytes()).hexdigest()
-            raw_checks += 1
-            if digest != revision["content_sha256"]:
-                raw_failures.append({"revision_id": revision["revision_id"], "error": "raw hash mismatch"})
-        text_failures = []
-        sampled = 0
-        for revision_id, records in _group_by(chunk_samples, "revision_id").items():
-            document_path = next(self.data.normalized_dir.glob(f"*/{revision_id}/document.txt"), None)
-            if document_path is None:
-                continue
-            document_text = document_path.read_text(encoding="utf-8")
-            for record in (records[0], records[-1]):
-                sampled += 1
-                if document_text[record["char_start"] : record["char_end"]] != record["body"]:
-                    text_failures.append(
-                        {"chunk_id": record["chunk_id"], "error": "chunk text does not match its location"}
-                    )
-        report = {
-            "generation_id": active.get("generation_id"),
-            "index_revision": active.get("index_revision"),
-            "db_relative_path": relative,
-            "integrity": verification["integrity"],
-            "fts_integrity": verification["fts_integrity"],
-            "counts": {
-                "documents": verification["documents"],
-                "revisions": verification["revisions"],
-                "chunks": verification["chunks"],
-            },
-            "raw_snapshots_checked": raw_checks,
-            "raw_failures": raw_failures,
-            "chunk_locations_sampled": sampled,
-            "chunk_location_failures": text_failures,
-            "catalog_documents": len(catalog.documents),
-            "ok": not raw_failures and not text_failures and verification["integrity"] == "ok",
-            "verified_at": utc_now(),
-        }
+        report = verify_archive(self.data, active, self.ctx.config.security.max_file_size_bytes)
+        report["catalog_documents"] = len(catalog.documents)
         self._write_report("verify", report)
         return report
 
@@ -827,10 +785,3 @@ class KnowledgeService:
             return self.data.write_new_file(relative, encoded)
         except (OSError, WorkbenchError, TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
             raise WorkbenchError(ErrorCode.KNOWLEDGE_SCHEMA_INVALID, "Could not save the Knowledge report.") from None
-
-
-def _group_by(records: list[dict], key: str) -> dict[str, list[dict]]:
-    grouped: dict[str, list[dict]] = {}
-    for record in records:
-        grouped.setdefault(str(record[key]), []).append(record)
-    return grouped

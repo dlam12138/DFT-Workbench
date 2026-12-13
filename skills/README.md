@@ -22,4 +22,6 @@ On Windows, scripts/install-skills.ps1 lists public candidates and installs the 
 
 The installer copies only manifest-listed files and verifies their SHA-256 values. It refuses an existing destination by default. With -Force, it stages and checks the replacement and keeps the previous directory as a sibling backup. The plot Skills do not currently have installer manifests; load or install them using your host's supported method.
 
+The [offline workflow cards](../knowledge/workflow_cards/README.md) are a separate checkout example. Run their evaluator locally to check citations. Installing a Skill leaves knowledge collections unchanged. Confirm the configured collection and version applicability before citing any passage.
+
 See [Agent compatibility](../docs/AGENT_COMPATIBILITY.md), [delivery scope](../docs/DELIVERY.md) and [current validation](../docs/P0_STATUS.md).

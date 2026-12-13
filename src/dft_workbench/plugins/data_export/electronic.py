@@ -348,12 +348,18 @@ def _expected_row_keys(kind: str, analysis: ElectronicAnalysisV2) -> list[tuple[
     raise ValueError("unknown electronic dataset")
 
 
-def validate_electronic_semantics(kind: str, rows: list[dict[str, Any]], analysis_raw: Any) -> list[dict[str, Any]]:
+def validate_electronic_semantics(
+    kind: str,
+    rows: list[dict[str, Any]],
+    analysis_raw: Any,
+    *,
+    already_validated: bool = False,
+) -> list[dict[str, Any]]:
     analysis = analysis_raw if isinstance(analysis_raw, ElectronicAnalysisV2) else ElectronicAnalysisV2.model_validate(analysis_raw)
     expected_dataset = kind.removeprefix("electronic_structure.")
     if analysis.dataset != expected_dataset:
         raise ValueError("analysis dataset does not match kind")
-    normalized = validate_electronic_rows(kind, rows)
+    normalized = rows if already_validated else validate_electronic_rows(kind, rows)
     if len(normalized) != analysis.row_count:
         raise ValueError("analysis row count differs")
     if kind == "electronic_structure.dos":
@@ -389,12 +395,14 @@ def validate_electronic_semantics(kind: str, rows: list[dict[str, Any]], analysi
         if any(row["group_id"] not in group_ids for row in normalized):
             raise ValueError("PDOS row references an unknown group")
     elif kind == "electronic_structure.bands":
-        segment_ids = {item.segment_index for item in analysis.segments}
+        segments_by_id = {item.segment_index: item for item in analysis.segments}
+        coverage_by_id = {item.segment_index: item for item in analysis.row_coverage.segment_ranges}
         for row in normalized:
-            if row["segment_index"] not in segment_ids:
+            segment_id = row["segment_index"]
+            segment = segments_by_id.get(segment_id)
+            if segment is None:
                 raise ValueError("band row references an unknown segment")
-            segment = next(item for item in analysis.segments if item.segment_index == row["segment_index"])
-            coverage = next(item for item in analysis.row_coverage.segment_ranges if item.segment_index == row["segment_index"])
+            coverage = coverage_by_id[segment_id]
             if not coverage.k_first <= row["k_index"] <= coverage.k_last or not segment.k_first <= row["k_index"] <= segment.k_last:
                 raise ValueError("band row k index is outside its segment")
         if analysis.selection.with_projections is False and any(row["projection_weight"] is not None for row in normalized):

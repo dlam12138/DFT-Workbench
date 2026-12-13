@@ -57,22 +57,27 @@ flowchart LR
 | `workspace_layout/` | `configuration.py` 管理布局和注册，`collection.py` 核对与组织归档，`paths.py` 检查路径，`publication.py` 管理 Windows 句柄与无覆盖发布 |
 | `setup_admin.py` | 受信本机冷启动组件诊断与 Sumo 设置引导服务 |
 | `core/security.py` | 路径边界、symlink/junction、大小和输出保护 |
+| `core/pagination.py` | 为限定规模的数据表生成带来源与选择身份的整行页。只深复制最终页，使调用方的嵌套字典和列表与上游缓存隔离 |
 | `core/tool_schema.py` | 工具参数 Schema 校验和 JSON Schema 生成 |
 | `core/models.py` | 统一数据模型、状态、来源类型、Manifest |
 | `core/provenance.py` | SHA256、SourceFile、DatasetManifest 构造 |
-| `interfaces/cli.py` | `dftw` 适配层 |
+| `interfaces/cli.py` | `dftw` 主入口与参数解析，`cli_compute.py` 与 `cli_knowledge.py` 分别承载 `compute` 与 `knowledge` 子命令 |
 | `interfaces/mcp_server.py` | 官方 MCP SDK stdio 适配层 |
 | `interfaces/python_api.py` | `Workbench` Python API |
-| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，以及有界 DOSCAR/EIGENVAL/PROCAR 原生读取和电子上下文 |
+| `plugins/qe` | 独立 PWSCF 文本引擎。校验单文件，按 SCF 轮绑定电子步、力、应力及 BFGS 复算证据。见 [ADR 0022](adr/0022-qe-pwscf.md) |
+| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，有界 DOSCAR/EIGENVAL/PROCAR/电子上下文，`elements.py` 与 `electronic_xml.py` 分离元素符号表和流式 XML 解析 |
 | `plugins/vasp/*_evidence.py` | 版本与参数来源、能量定义与末步对齐、收敛与交接证据各自维护 |
 | `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
-| `plugins/convergence` | 可选分析插件，基于 VASP 公共比较结果整理多目录采样及能量阈值判定 |
+| `plugins/thermodynamics` | 校验 VASP 振动模式页，计算谐振与分子理想气体校正。见 [ADR 0019](adr/0019-vibration-thermochemistry.md) |
+| `plugins/catalysis` | `services.py` 通过 VASP 静态项审计核对表面反应配平、每个吸附物的参考系数与候选能垒，`plugin.py` 注册入口，见 [ADR 0018](adr/0018-static-chemistry.md) |
+| `plugins/structure_analysis` | `services.py` 提供距离/近邻/松弛服务，连同 `bader.py`、`trajectory.py`、`geometry.py`、`site_order.py` 与薄 `plugin.py` 组成公开结构/轨迹/Bader 分析，见 [ADR 0017](adr/0017-structure-analysis.md)、[0020](adr/0020-xdatcar.md)、[0021](adr/0021-bader-tables.md) |
+| `plugins/convergence` | 可选分析插件：`assessment.py` 执行多点收敛判定与局部五点二次拟合，`services.py` 核验比较证据并编排 `convergence.analyze`，`plugin.py` 注册命令 |
 | `plugins/data_export` | `services.py` 编排，`dataset_format.py` 处理 CSV/JSON，`manifest.py` 核验已发布清单，`output_paths.py` 和 `publication.py` 管理目标与发布 |
 | `plugins/sumo` | 隔离 worker 由 `operations_worker.py` 调度固定操作，`worker_*.py` 分管各类操作、输入校验、绘图与产物回读 |
-| `plugins/knowledge` | 目录、不可变修订和 FTS5 检索，`benchmark.py` 编排评测，`benchmark_state.py` 固定评测输入和运行前后状态 |
+| `plugins/knowledge` | 目录、不可变修订和 FTS5 检索，`benchmark.py` 编排评测，`benchmark_state.py` 固定评测输入和运行前后状态，`verification.py` 在临时副本和只读原件上核验活动代次 |
 | `plugins/compute_jobs` | 可选作业插件：服务器别名、离线 Slurm 脚本和本地作业状态 |
-| `compute_admin/` | 本机服务器配置、作业账本、授权核对与固定 Slurm over SSH 操作 |
+| `compute_admin/` | 本机服务器配置、作业账本、授权核对，`slurm.py` 执行固定 Slurm over SSH 传输并由 `slurm_scripts.py` 维护远端 POSIX shell 脚本 |
 | `interfaces/compute_settings.py` | 本机服务器设置窗口，复用站点配置模型及只读预检 |
 
 目录前缀为 `src/dft_workbench/`。`__main__.py`/pyproject 的 console entry 指向 CLI；包顶层导出 Workbench。`starter.py` 是受信本地初始化流程，不是插件/模型工具。`knowledge/` 是人工资料输入，`skills/` 是研究方法，`scripts/` 是开发/交付/显式本地维护；这些层不参与插件动态发现。
@@ -105,7 +110,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     Workspace["Register Workspace"]
-    Scan["vasp.scan_workspace - file names / size / integrity clues"]
+    Scan["vasp.scan_workspace - names, sizes and optional P0 byte comparison"]
     Inspect["vasp.inspect_calculation - structure / settings / energy / forces / stress / moments / completion"]
     Convergence["vasp.check_convergence - electronic / ionic / completion states"]
     Series["vasp.extract_series - ionic energy / SCF / force summary"]
@@ -116,14 +121,40 @@ flowchart TB
     Readers["vasp.read_doscar / read_eigenval / read_procar / read_electronic_context"]
     Analysis["electronic_structure.dos / bands / band_gap / d_band_center"]
     ElectronicExport["data_export.export_electronic - strict V2 analysis manifest / independent read-back"]
+    Tables["data_export.export_table · fixed scalar columns / V2 table evidence"]
     Validate["data_export.validate - re-hash manifest and output files"]
     Consumers["Origin / Python / other tools"]
 
+    Workspace --> PW["qe.inspect_calculation · PWSCF text"]
+    PW --> History["qe.read_scf · cycles / iterations"]
+    PW --> ForcePage["qe.read_forces · selected cycle"]
     Workspace --> Scan --> Inspect --> Convergence --> Series --> Compare --> Export
+    Frequencies["vasp.read_vibrations"] --> Thermal["thermodynamics.harmonic / ideal_gas"]
+    StaticTerms["vasp.audit_static_terms"] --> Catalysis["catalysis.adsorption_energy / reaction_energy / barrier"]
+    ACF["vasp.read_bader"] --> Basins["structure_analysis.bader_sites"]
+    Structure --> Basins
+    Frames["vasp.read_xdatcar"] --> Motion["structure_analysis.trajectory"]
+    Structure["vasp.read_structure"] --> Geometry["structure_analysis.distance / neighbors / relaxation"]
+    History --> Tables
+    ForcePage --> Tables
+    Structure --> Tables
+    Geometry -->|relaxation| Tables
+    ACF --> Tables
+    Basins --> Tables
+    Frames --> Tables
+    Motion --> Tables
+    Frequencies --> Tables
+    Tables --> Validate
     Inspect --> Handoff
     Compare --> ScanAssessment
     Export --> Readers --> Analysis --> ElectronicExport --> Validate --> Consumers
 ```
+
+松弛端点分析可在同一批已验证的结构页上按元素求最小代价指派，复用最终晶格和周期镜像预算。
+候选配对只作附加核查，约束、轨迹和表格仍使用原始位点编号。见 [ADR 0025](adr/0025-relaxation-site-order.md)。
+
+目录扫描由 VASP 服务限制深度和结果数量。只有显式请求时，`scan_fingerprints.py` 才通过工作区守卫读取
+允许的 P0 文件并在调用内比较，结果不写入知识索引或计算目录。见 [ADR 0024](adr/0024-archive-fingerprints.md)。
 
 ## 6. 当前阶段
 
@@ -177,6 +208,10 @@ flowchart LR
     Export -->|PluginContext.call| VASP
     Electronic -->|PluginContext.call| VASP
     Export -->|on-demand PluginContext.call| Electronic
+    Export -->|on-demand PluginContext.call| EngineQE["qe"]
+    Export -->|on-demand PluginContext.call| StructureAnalysis["structure_analysis"]
+    StructureAnalysis -->|PluginContext.call| VASP
+    EngineQE --> Guard
     Registry --> Sumo["Sumo services"]
     Sumo --> SumoWorker["Fixed optional Sumo worker"]
     Registry --> Knowledge["KnowledgeService"]
@@ -189,12 +224,16 @@ flowchart LR
 
 图中的 Runtime 节点表示共享实现，不表示 MCP 与 CLI 在同一进程；MCP 每个调用在固定 worker 中依据连接启动快照执行。路径守卫由实际读取服务逐文件调用，不能只依赖 Runtime 自动替插件保护 I/O。Manifest 权限是声明；受限入口和固定 worker 不构成对任意恶意 Python 插件的通用安全沙箱。
 
-插件的硬依赖边为 `data_export -> vasp` 与 `electronic_structure -> vasp`。电子导出只在调用时增加 `data_export -> electronic_structure` 公共命令边，不把分析插件设为 data_export 硬依赖；缺失时在 staging 前失败。VASP 的电子 reader 仍在 VASP owner 内，analysis 插件只通过 `PluginContext.call` 消费其有界页。Sumo 通过自身固定可选环境调用上游 API，不 import VASP 插件内部；knowledge 不依赖科学解析插件。Core 和 interfaces 不静态依赖科学插件；Core 临时存储只提供调用期、按 owner 隔离的生命周期，不存科学业务。内置发现由 PluginManager 的受限动态导入实现。修改上游序列/模型/守卫时要复核下游导出、接口、绘图和检索消费者。
+`data_export`、`electronic_structure`、`convergence`、`structure_analysis`、`thermodynamics` 和 `catalysis` 各自只硬依赖 `vasp`。电子导出只在调用时增加 `data_export -> electronic_structure` 公共命令边，不把分析插件设为 data_export 硬依赖；缺失时在 staging 前失败。VASP 的电子 reader 仍在 VASP owner 内，analysis 插件只通过 `PluginContext.call` 消费其有界页。Sumo 通过自身固定可选环境调用上游 API，不 import VASP 插件内部；knowledge 不依赖科学解析插件。Core 和 interfaces 不静态依赖科学插件；Core 临时存储只提供调用期、按 owner 隔离的生命周期，不存科学业务。内置发现由 PluginManager 的受限动态导入实现。修改上游序列/模型/守卫时要复核下游导出、接口、绘图和检索消费者。
+
+[科学数据表](adr/0023-scientific-table-export.md)按选择连接三个提供方，使用同一个发布器。
+分页期间分别由 VASP、结构分析、QE 的 owner 持有结构、轨迹计算和 PWSCF 解析结果。
+读取页只暴露独立副本。文件身份、选择和页头逐页校验，调用结束后释放。独立回读从同一份有界字节核对摘要及数值。
 
 > [!IMPORTANT]
-> 三条不同的数据流不得混写。以下条目分别说明 VASP 导出、Sumo worker 与 knowledge generation 的边界。
+> 三条不同的数据流不得混写。以下条目分别说明数据导出、Sumo worker 与 knowledge generation 的边界。
 
-1. VASP 原始文件 → 守卫 → parser/service → 科学状态/来源 → export rows → 独占 staging 与数值回读 → 同卷 no-replace 数据发布 → manifest-last commit → 最终 pair 验证。`data_export.validate` 分流 legacy V1 与严格 V2 manifest，重核磁盘数据关系，不重算科学结果。
+1. VASP 或 PWSCF 原始文件 → 守卫 → parser/service → 科学状态/来源 → export rows → 独占 staging 与数值回读 → 同卷 no-replace 数据发布 → manifest-last commit → 最终 pair 验证。`data_export.validate` 分流 legacy V1 与严格 V2 manifest，重核磁盘数据关系，不重算科学结果。
 2. Sumo 的已登记源/companions → 大小/身份/hash 检查 → 新 run 快照 → 固定上游 API → 图/科学坐标/统计或 k 点 → operation-specific 回读 → manifest。源目录不作 worker cwd。
 3. knowledge 的受信 catalog → fetch/本地读取 → 不可变修订 → 规范化正文/chunks → staging DB/验证 → 发布 generation/active 指针；模型查询读取活动索引并同时施加当前 catalog/tombstone 守卫。PDF/OCR 只在维护提取路径运行。
 
