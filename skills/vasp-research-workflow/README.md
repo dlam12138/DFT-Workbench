@@ -2,21 +2,35 @@
 
 This is an independently written, cross-agent Skill for planning and reviewing VASP calculations. Its scientific method notes and official links are derived only from public VASP Wiki pages opened and checked on **2026-11-27**; the index is in [references/vasp.md](references/vasp.md).
 
-The Skill distinguishes VASP's published methods from DFT Workbench's implemented and accepted scope. The latter is maintained in `docs/P0_STATUS.md` in a Workbench checkout. As checked on 2026-11-27, Workbench's reviewed VASP version is exactly 6.5.0; real-data electronic-structure evidence is limited to GaAs with ISPIN=1 and without SOC or hybrid functionals. Read the current status before describing any Workbench result as validated.
+The Skill distinguishes VASP's published methods from DFT Workbench's implemented and accepted scope. Current reviewed VASP versions, real-data evidence, materials, layouts, and optional backend coverage are maintained in `docs/P0_STATUS.md` in a Workbench checkout. Read the current status before describing any Workbench result as validated.
+
+This package also includes:
+
+- [references/interpretation-guide.md](references/interpretation-guide.md) — negative results, blind spots, and pre-conclusion guardrails.
+- [references/citation.bib](references/citation.bib) — BibTeX citations for core software and methods.
+- [references/licenses.md](references/licenses.md) — license separation, offline boundaries, and zero-leak credential rules.
 
 ## Install with the Workbench installer
 
-Run these commands in Windows PowerShell from the DFT Workbench checkout:
+Run these commands from the DFT Workbench checkout:
 
 ```powershell
+# Windows (PowerShell)
 .\scripts\install-skills.ps1 -List
 .\scripts\install-skills.ps1 -Skill vasp-research-workflow -Target codex
 .\scripts\install-skills.ps1 -Skill vasp-research-workflow -Target dsh
 ```
 
-`-TargetDir <PATH>` selects one exact destination directory, including the Skill directory itself. `-Check` verifies that directory without writing: the files must exactly match the manifest and their SHA-256 hashes must match. A normal install refuses an existing destination. `-Force` stages and verifies a replacement, then keeps the prior directory in a sibling backup.
+```bash
+# Linux / macOS (bash + python3)
+./scripts/install-skills.sh --list
+./scripts/install-skills.sh --skill vasp-research-workflow --target codex
+./scripts/install-skills.sh --skill vasp-research-workflow --target dsh
+```
 
-The installer requires a public `manifest.json` and copies only its listed paths. `-List` does not create directories or install files. A repository Skill is not registered for installation merely because it has a `SKILL.md`.
+`-TargetDir <PATH>` (`--target-dir <PATH>`) selects one exact destination directory, including the Skill directory itself. `-Check` (`--check`) verifies that directory without writing: the files must exactly match the manifest and their SHA-256 hashes must match. A normal install refuses an existing destination. `-Force` (`--force`) stages and verifies a replacement, then keeps the prior directory in a sibling backup.
+
+The installer requires a public `manifest.json` and copies only its listed paths. `-List` (`--list`) does not create directories or install files. A repository Skill is not registered for installation merely because it has a `SKILL.md`.
 
 ## Load explicitly in an agent host
 

@@ -1,6 +1,6 @@
 {
   "package_id": "vasp-research-workflow",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "redistribution": "public",
   "redistribution_basis": "Independently written workflow text using only public VASP Wiki sources checked on 2026-11-27.",
   "verified_at": "2026-11-27",
@@ -8,20 +8,38 @@
     {
       "path": "SKILL.md",
       "purpose": "Agent entry point, public tool routing, evidence boundaries, and safety rules.",
-      "sha256": "cb7c8c76eacf4b19c3c51f36430e4aec1b1689632f0e31e31133fd64ac9acef3",
-      "sha256_crlf": "33a486e53ee67dee479a5ce814973592e7435cb4242d879c9202b4bd1dfffd0b"
+      "sha256": "34a7f9766363c628505df0d3f117ca0f705fa6ef1e90681943dea02074b175e6",
+      "sha256_crlf": "2081cba1cf5fa8affcab712abda38de056e7ce632cf515bfbd443e8cf0c49fa8"
     },
     {
       "path": "README.md",
       "purpose": "Package scope, installation, and explicit cross-agent loading guidance.",
-      "sha256": "5f8796f8eec2c83f8eac9b7eb0c316982a9a8808bf67b7c0e7d4230d73eae49a",
-      "sha256_crlf": "cb3a4c3a089b7ef9bc59064a230ea422b19a4cd0ef5b250af44affee70a9ffcf"
+      "sha256": "043505b469effd9ce15364cb254d811895f55b5f0a21e13a2067609040dc7942",
+      "sha256_crlf": "81849d90e81708108cbfa1d33b4b736adca498c43301141e35114087003ae0fd"
     },
     {
       "path": "references/vasp.md",
       "purpose": "Topic-indexed, verified public VASP Wiki references.",
       "sha256": "3ab109ba03daefaa1363c8a8a62dccec5b567843d380d3e8142ab4010b2b01b4",
       "sha256_crlf": "a80f7b548de696ab2c8f6d83c6dd7dff7dfc71ab64e571722949d0355245cd03"
+    },
+    {
+      "path": "references/interpretation-guide.md",
+      "purpose": "Negative results, structural blind spots, and pre-conclusion misinterpretation guardrails.",
+      "sha256": "6d7e8c548c5dfda9c78e494fc0bdb57bca3d05111a6d916c1af579d0f90f4a57",
+      "sha256_crlf": "6681bb25b9692ba439c4915b23015b9d34b5ccf488c227e5a1e9a3f0e6b09cdc"
+    },
+    {
+      "path": "references/citation.bib",
+      "purpose": "BibTeX citations for core DFT Workbench, VASP, pymatgen, and Sumo software and methods.",
+      "sha256": "125c7bb6b6026618834c4d13ac23eddb2ca6e860223d0f069228272daf534147",
+      "sha256_crlf": "8f3d4c3535bfef87a6cbda03bf7e718fca227cd2662da03eea44b907fe103522"
+    },
+    {
+      "path": "references/licenses.md",
+      "purpose": "License separation, offline installation rules, and zero-leak credential boundaries.",
+      "sha256": "46196d67f86c72135368df4f78cfdf9f3c3ed2765f6e9abaa4d4ccc0c8c6c138",
+      "sha256_crlf": "067b81d4ccfc5d467967311fedb7a6c7ea6ac84e06cabd57b117b1c2368f6c58"
     },
     {
       "path": "templates/review.md",

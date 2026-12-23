@@ -2,7 +2,7 @@
 
 ## Public skills
 
-- `vasp-research-workflow` — general VASP workflow and evidence review, independently written from public references. Skills own discovery, methodology boundaries, and judgment stations; repeatable multi-step execution belongs in deterministic local recipes (`dftw workflow run/verify`, see [WORKFLOWS](../docs/WORKFLOWS.md) and [ADR 0028](../docs/adr/0028-engineered-workflows-and-policy-seam.md)).
+- `vasp-research-workflow` — general VASP workflow and evidence review, independently written from public references, including negative-result interpretation guardrails (`references/interpretation-guide.md`), software/method BibTeX citations (`references/citation.bib`), and license/offline credential boundaries (`references/licenses.md`). Skills own discovery, methodology boundaries, and judgment stations; repeatable multi-step execution belongs in deterministic local recipes (`dftw workflow run/verify`, see [WORKFLOWS](../docs/WORKFLOWS.md) and [ADR 0028](../docs/adr/0028-engineered-workflows-and-policy-seam.md)).
 - `vasp-sumo-plots` — Sumo plotting and analysis operations; see [the Sumo guide](../docs/SUMO_AGENT_GUIDE.md).
 - `vasp-origin-tutorial-plots` — optional Origin tutorial figures and editable OPJU workflow.
 

@@ -78,7 +78,14 @@ _AS_POTCAR_FULL = b"   TITEL  = PAW_PBE As 22Sep2009\n" + _AS_POTCAR
 
 
 def _posix(path: Path) -> str:
-    return path.resolve().as_posix()
+    assert SH is not None
+    completed = subprocess.run(
+        [SH, "-c", 'cd "$1" && pwd -P', "sh", path.parent.as_posix()],
+        capture_output=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return completed.stdout.decode("utf-8").strip() + "/" + path.name
 
 
 def _write_tool(bin_path: Path, name: str, body: str) -> None:
@@ -144,12 +151,26 @@ def _setup_local_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     job_seq = base / "job.seq"
     job_seq.write_text("8000\n", encoding="utf-8")
 
+    path_entries = [str(bin_dir)]
+    if os.name == "nt":
+        sh_path = Path(SH).resolve()
+        git_usr_bin = sh_path.parent.parent / "usr" / "bin"
+        if sh_path.parent.name.lower() == "bin" and git_usr_bin.is_dir():
+            path_entries.append(str(git_usr_bin))
+    existing_path = os.environ.get("PATH", "")
+    if existing_path:
+        path_entries.append(existing_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(path_entries))
+
+    if shutil.which("awk") is None:
+        pytest.skip("awk is required for local derived-submit script tests.")
+
     # Provide sha256sum shim only if absent on the host.
     if shutil.which("sha256sum") is None:
         _write_tool(
             bin_dir,
             "sha256sum",
-            f'exec {shlex.quote(sys.executable)} -c "import hashlib, sys; '
+            f'exec {shlex.quote(_posix(Path(sys.executable)))} -c "import hashlib, sys; '
             'p=sys.argv[1]; print(hashlib.sha256(open(p,\'rb\').read()).hexdigest(), p)" "$1"\n',
         )
 
@@ -174,7 +195,6 @@ def _setup_local_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
         'printf \'%s|COMPLETED|0:0|dftw-test|%s\\n\' "${DFTW_FAKE_JOB_ID:-8001}" "$USER"\n',
     )
 
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("DFTW_COUNTER", _posix(counter))
     monkeypatch.setenv("DFTW_JOB_SEQ", _posix(job_seq))
     monkeypatch.setenv("SBATCH_PARTITION", "must-not-leak")
@@ -267,13 +287,18 @@ def test_local_check_potcar_and_submit_derived_metadata_only(tmp_path: Path, mon
     assert "NO_HEADER_BODY_SECRET" not in json.dumps(bad_alias)
 
     link_alias = lib_dir / "LinkAlias"
-    link_alias.symlink_to(lib_dir / "Ga_d", target_is_directory=True)
-    assert adapter.check_potcar(_posix(lib_dir), ["LinkAlias"])["aliases"]["LinkAlias"]["status"] == "failed"
-
     link_pot_dir = lib_dir / "LinkPot"
-    link_pot_dir.mkdir()
-    (link_pot_dir / "POTCAR").symlink_to(lib_dir / "Ga_d" / "POTCAR")
-    assert adapter.check_potcar(_posix(lib_dir), ["LinkPot"])["aliases"]["LinkPot"]["status"] == "failed"
+    symlink_supported = False
+    try:
+        link_alias.symlink_to(lib_dir / "Ga_d", target_is_directory=True)
+        link_pot_dir.mkdir()
+        (link_pot_dir / "POTCAR").symlink_to(lib_dir / "Ga_d" / "POTCAR")
+        symlink_supported = True
+    except (OSError, NotImplementedError):
+        pass
+    if symlink_supported:
+        assert adapter.check_potcar(_posix(lib_dir), ["LinkAlias"])["aliases"]["LinkAlias"]["status"] == "failed"
+        assert adapter.check_potcar(_posix(lib_dir), ["LinkPot"])["aliases"]["LinkPot"]["status"] == "failed"
 
     with pytest.raises(WorkbenchError):
         adapter.check_potcar(_posix(runs_dir), ["Ga_d"])
@@ -305,9 +330,10 @@ def test_local_check_potcar_and_submit_derived_metadata_only(tmp_path: Path, mon
     # 4. Existing run_dir and symlink POTCAR abort before sbatch.
     with pytest.raises(WorkbenchError):
         adapter.submit_derived(RUN_ID, _posix(lib_dir), ["Ga_d"], incar, poscar, kpoints, script)
-    with pytest.raises(WorkbenchError):
-        adapter.submit_derived(OTHER_RUN_ID, _posix(lib_dir), ["LinkPot"], incar, poscar, kpoints, script)
-    assert not (runs_dir / OTHER_RUN_ID).exists()
+    if symlink_supported:
+        with pytest.raises(WorkbenchError):
+            adapter.submit_derived(OTHER_RUN_ID, _posix(lib_dir), ["LinkPot"], incar, poscar, kpoints, script)
+        assert not (runs_dir / OTHER_RUN_ID).exists()
     assert counter.read_text(encoding="utf-8").splitlines() == ["x"]
 
 

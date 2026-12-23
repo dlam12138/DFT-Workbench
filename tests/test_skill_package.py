@@ -19,7 +19,9 @@ SH_INSTALLER = ROOT / "scripts" / "install-skills.sh"
 INSTALLABLE_SKILL = "vasp-research-workflow"
 SKILLS = {
     "vasp-research-workflow": {
-        "SKILL.md", "README.md", "references/vasp.md", "templates/review.md",
+        "SKILL.md", "README.md", "references/vasp.md",
+        "references/interpretation-guide.md", "references/citation.bib", "references/licenses.md",
+        "templates/review.md",
         "workflows/relax-static.md", "workflows/convergence.md", "workflows/surfaces.md",
         "workflows/electronic.md", "workflows/stability.md", "workflows/troubleshooting.md",
         "manifest.json",
