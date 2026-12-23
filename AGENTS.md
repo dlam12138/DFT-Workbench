@@ -21,6 +21,7 @@
 | `src/dft_workbench/core/` | Runtime、配置、命令所有权、Schema、路径守卫、模型、溯源/审计 | [Core AGENTS](docs/agents/core/AGENTS.md) |
 | `src/dft_workbench/interfaces/` | CLI、Python API、MCP stdio/进程/传输限额 | [Interfaces AGENTS](docs/agents/interfaces/AGENTS.md) |
 | `src/dft_workbench/workflows/` | 受信本机确定性科研工序、研究任务看板与审批闸 Policy Seam | [WORKFLOWS](docs/WORKFLOWS.md)、[ADR 0028](docs/adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](docs/adr/0029-controlled-derived-input-generation.md) |
+| `src/dft_workbench/plugins/workflow_board/` | 默认禁用的只读 MCP 研究任务看板与暂停门禁投影 | [使用说明](src/dft_workbench/plugins/workflow_board/agent.md) 与 [ADR 0030](docs/adr/0030-readonly-mcp-workflow-board.md) |
 | `src/dft_workbench/plugins/qe/` | 独立的 Quantum ESPRESSO PWSCF 文本读取、收敛与力 | [使用说明](src/dft_workbench/plugins/qe/agent.md) 与 [ADR 0022](docs/adr/0022-qe-pwscf.md) |
 | `src/dft_workbench/plugins/vasp/` | P0 文件、收敛证据、序列与可比性 | [VASP AGENTS](docs/agents/vasp/AGENTS.md) |
 | `src/dft_workbench/plugins/structure_analysis/` | 周期几何、松弛约束、XDATCAR 轨迹与 ACF 位点核查 | [结构使用说明](src/dft_workbench/plugins/structure_analysis/agent.md) 与 [ADR 0017](docs/adr/0017-structure-analysis.md)、[ADR 0020](docs/adr/0020-xdatcar.md)、[ADR 0021](docs/adr/0021-bader-tables.md) |

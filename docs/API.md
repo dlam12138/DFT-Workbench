@@ -59,7 +59,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 ## 2. 当前模型工具索引
 
-十一个内置插件全部启用时，此表对应 55 个工具。默认配置启用 vasp/data_export，共 23 个工具并包含原生结构、离子帧、轨迹、Bader 表、振动、电子结构读取、阶段交接检查、电子与科学表导出及受门禁 `extxyz` 导出入口。分析插件由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
+十二个内置插件全部启用时，此表对应 57 个工具。默认配置启用 vasp/data_export，共 23 个工具并包含原生结构、离子帧、轨迹、Bader 表、振动、电子结构读取、阶段交接检查、电子与科学表导出及受门禁 `extxyz` 导出入口。分析插件与只读 `workflow_board` 投影由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
 
 | 命令 | Schema 必填参数 | 返回与重要约定 |
 |---|---|---|
@@ -118,6 +118,8 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `compute_jobs.profiles` | 无 | 已配置站点与输入集合的别名，及作业资源上限 |
 | `compute_jobs.prepare` | profile_id, input_set_id, memory_mib_per_node, walltime_min | 离线生成 Slurm 脚本、计划和本地作业号。`result_set=basic` 为 7 个基础文件（schema 1.0）；`dos` 在基础集合上增加 `DOSCAR`（schema 2.0）；`band` 增加 `EIGENVAL`、`PROCAR`（schema 3.0） |
 | `compute_jobs.status` | run_id | 本地已保存的作业状态与调度观测 |
+| `workflow_board.list` | workspace_id | 可选 `workflow_board`；只读枚举 `runs/` 下研究任务板摘要，支持 `state`/`recipe_name` 过滤与分页，不含备注与本机绝对路径 |
+| `workflow_board.status` | workspace_id, task_name | 可选 `workflow_board`；只读投影单任务状态、`pause_reasons`、摘要哈希及可选经哈希链校验的事件尾部 |
 
 `vasp.extract_series` 的 `scf_energy` 和 `ionic_energy` 在 OSZICAR 存在但因权限拒绝无法读取时返回
 `FILE_UNREADABLE`，失败信封含 Runtime 生成的 `errors[].details.event_id`。缺失文件或读取阶段确认文件已消失，
@@ -489,7 +491,7 @@ VASP 作业的配置、站点检查、批准与 SSH 操作通过受信本机 CLI
 
 本机 `dftw --json compute list-scan-reports` 返回当前输出根中的报告摘要，支持用 `--after NAME` 翻页。将返回的报告名传给 `dftw compute verify-scan-report NAME` 可核验完整报告，加 `--verify-inputs` 时也核对本机作业归档。[查找报告](COMPUTE_JOBS.md#查找扫描报告) · [返回字段](DATA_SCHEMA.md#扫描报告schema-10)
 
-受信本机 `dftw workflow`（`prepare`、`approve`、`reject`、`run`、`review`、`link-run`、`status`、`list`、`verify`）编排版本化确定性科研工序并维护 `runs/<task>/` 研究任务看板；它不属于 54 个 MCP 模型工具，未来如需模型观察任务板仅允许另立提案暴露只读投影。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)
+受信本机 `dftw workflow`（`prepare`、`approve`、`reject`、`run`、`review`、`link-run`、`status`、`list`、`verify`）编排版本化确定性科研工序并维护 `runs/<task>/` 研究任务看板；写操作与审批跃迁不注册为 MCP 模型工具。如需模型只读观察任务板与暂停门禁，可显式启用默认禁用的 `workflow_board` 插件（仅 `list`/`status`）。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) · [ADR 0030](adr/0030-readonly-mcp-workflow-board.md)
 
 `compute analyze-scan --watch` 可先按现有作业回执跟踪和取回。只有整组作业完成并通过归档验证后才调用科学分析。JSON 同时返回跟踪摘要和科学信封。[跟踪分析用法](COMPUTE_JOBS.md#按作业号分析收敛扫描)
 

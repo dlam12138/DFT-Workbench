@@ -103,10 +103,16 @@ def init_user_workspace(
     return get_user_workspace_paths(config, workspace_id)
 
 
-def get_user_workspace_paths(config: Config, workspace_id: str) -> dict[str, Any]:
+def get_user_workspace_paths(
+    config: Config,
+    workspace_id: str,
+    *,
+    workspace_registry: WorkspaceRegistry | None = None,
+) -> dict[str, Any]:
     """Read and cross-check a persisted three-directory workspace mapping."""
     require_supported_platform()
     validate_workspace_id(workspace_id)
+    registered = workspace_registry.get(workspace_id) if workspace_registry is not None else None
     record = _read_layouts(config).get(workspace_id)
     if record is None:
         raise WorkbenchError(ErrorCode.WORKSPACE_NOT_FOUND, "User workspace layout was not found.")
@@ -132,8 +138,9 @@ def get_user_workspace_paths(config: Config, workspace_id: str) -> dict[str, Any
         default_checkout=False,
     )
     try:
-        registry = WorkspaceRegistry(config)
-        registered = registry.get(workspace_id)
+        registry = workspace_registry if workspace_registry is not None else WorkspaceRegistry(config)
+        if registered is None:
+            registered = registry.get(workspace_id)
     except WorkbenchError:
         raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "Workspace inbox is not registered.") from None
     if not _same_path(registered.root, inbox):

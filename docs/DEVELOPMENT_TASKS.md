@@ -123,8 +123,7 @@
     - **方向 B：催化过渡态与自旋审计**：扩展 CI-NEB / Dimer 路径读取，将候选势垒与唯一虚频振动分析联动校验（明确区分既有三单点 `catalysis.barrier`），并补充过渡金属体系磁矩与自旋态异常突变告警。
     - **工程化编排与治理底座（已立项 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)，2026-12-22）**：在不新增 MCP 插件与写工具的前提下落地受信本机 `src/dft_workbench/workflows/` 与 `dftw workflow`（`relax_to_static`、`electronic_bundle` 确定性配方、`runs/<task>/` 研究任务看板与哈希链事件流、统一审批闸 Policy Seam），并同步收束 Skills 与建立 [三层治理承重审查](LOAD_BEARING_AUDIT.md) 及 `tests/test_governance_audit.py`。
 13. **对外展示收口、公开仓库同步与协议确认**
-    - 2026-12-23 已完成 MIT 协议切换，并按授权推进 `0.5.0.dev0`（含 [ADR 0026](adr/0026-cross-platform-local-host.md)–[0029](adr/0029-controlled-derived-input-generation.md) 与催化压测案例）向公开仓库的脱敏投影同步。
-    - 后续待托管 macOS CI（`.github/workflows/posix-ci.yml` 的 `macos-15` 作业；本地 macOS arm64 实机验收已于 2026-12-23 完成）实跑通过，并继续收口中英文 README 叙事定位（突出「Agent-native 计算审计护栏 + 催化/MLIP 数据治理」主线）。
+    - **已完成（2026-12-23）**：已切换为 MIT 协议、完成 [ADR 0030](adr/0030-readonly-mcp-workflow-board.md) 只读 MCP 任务板投影插件、收口中英文 README 叙事并准备 `v0.5.0` 正式版本与公开 GitHub Release（`windows-2025`、`ubuntu-24.04` 与 `macos-15` CI 证据见 [P0_STATUS](P0_STATUS.md) 与外置交付报告）。
 
 ---
 

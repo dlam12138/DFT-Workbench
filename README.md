@@ -38,19 +38,18 @@ DFT Workbench keeps scientific file access, command execution, and evidence boun
 - **Scientific states stay distinct.** `converged`, `not_converged`, `not_applicable`, and `unknown` are not interchangeable.
 - **Missing data stays missing.** Unavailable values remain `null` or absent; they are never coerced to zero.
 - **Exports are checked.** CSV/JSON output is accompanied by a manifest and read-back verification; file verification does not establish scientific validity.
-- **Cross-platform local host (Windows, Linux, macOS).** Unsupported operating systems fail early with `PLATFORM_UNSUPPORTED`. All three platforms use the local OpenSSH client to connect to remote POSIX/Bash Slurm sites ([ADR 0026](docs/adr/0026-cross-platform-local-host.md); Windows x64, WSL2 Linux x86_64 and macOS arm64 verified locally; hosted `macos-15` CI pending in `.github/workflows/posix-ci.yml`).
+- **Cross-platform local host (Windows, Linux, macOS).** Unsupported operating systems fail early with `PLATFORM_UNSUPPORTED`. All three platforms use the local OpenSSH client to connect to remote POSIX/Bash Slurm sites ([ADR 0026](docs/adr/0026-cross-platform-local-host.md); verified locally and in public GitHub Actions CI across `windows-2025`, `ubuntu-24.04`, and `macos-15`).
+- **Deterministic workflows & Policy Seam.** Trusted local `dftw workflow` chains repeatable `relax_to_static`, `electronic_bundle`, and controlled `derived_inputs` recipes with hash-chained event logs and explicit approval/review gates; optional `workflow_board` exposes a sanitized read-only MCP view.
 
 > [!NOTE]
 > The project is local-first and agent-agnostic. MCP is a local stdio interface; it does not expose a remote HTTP service.
 
 ## Features
 
-- Read and compare bounded VASP records through an explicitly registered workspace.
-- Analyze DOS/PDOS, bands, sampled-path band gaps, and d-band centers with the optional `electronic_structure` plugin.
-- Export selected datasets as CSV or JSON with provenance manifests and independent read-back checks.
-- Use the optional Sumo adapter for fixed plotting and analysis operations.
-- Search a local, cited knowledge corpus; optional PDF/OCR workers support native extraction and local OCR.
-- Prepare Slurm job plans and scripts locally, then use the trusted `dftw compute` commands for checks, approval, SSH submission, status sync, and result retrieval.
+- **Computational audit guardrails:** Read and compare bounded VASP records (plus standalone QE PWSCF outputs) through an explicitly registered workspace, with strict three-axis convergence checks and exact-version comparability gates (`6.4.0`–`6.4.3`, `6.5.0`).
+- **Catalysis & MLIP data governance:** Page `OUTCAR` ionic frames via `vasp.read_ionic_frames`, filter and export Extended XYZ (`extxyz`) via `data_export.export_extxyz` with stress conversion (`-0.1 / 160.2176634`) and independent semantic readback, and replay catalysis edge cases with the zero-raw-data `examples/catalysis_audit/` case study.
+- **Deterministic workflows & controlled derived inputs:** Orchestrate `relax_to_static`, `electronic_bundle`, and offline `derived_inputs` v1.0 recipes through trusted local `dftw workflow` with dual Policy Seam gates (`potcar_file_present=false`), optionally observe paused gates via read-only `workflow_board`, and assemble site-side `POTCAR` files over Slurm with `dftw compute check-potcar` / `prepare-derived` (schema `4.0`).
+- **Analysis, plotting & cited knowledge:** Analyze DOS/PDOS, bands, sampled-path band gaps, and d-band centers (`electronic_structure`), export verified CSV/JSON tables (`data_export`), run fixed Sumo plotting/analysis operations (`sumo`), and search a local cited knowledge corpus with optional PDF/OCR workers (`knowledge`).
 
 ## Architecture Overview
 
@@ -104,7 +103,7 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 | Component | Default status | What it provides |
 |---|---|---|
 | Core | Always loaded | Runtime, configuration, workspace registry, shared result envelopes, path guards, provenance, CLI/Python/MCP interfaces, and `core.echo`. |
-| `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
+| `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, `read_ionic_frames` (`OUTCAR` per-step audit), and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
 | `data_export` | Enabled by default | Verified CSV/JSON for VASP series, electronic analyses, ten scientific tables, and gated Extended XYZ (`extxyz`) export for MLIP curation. |
 | `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
 | `thermodynamics` | Optional | Inspect [reported OUTCAR vibrations](docs/CLI.md#振动与热力学) and calculate harmonic or molecular ideal-gas corrections at a specified temperature. |
@@ -114,9 +113,10 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 | `convergence` | Optional | Compare energy across existing ENCUT, regular Γ mesh, and uniform lattice scans. |
 | `sumo` | Optional | Sumo 3.0.0 capability discovery, six typed operations, and compatible `sumo.plot` / `sumo.validate` tools. |
 | `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
-| `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
+| `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets (plus schema `4.0` derived-input batch submission via `dftw compute prepare-derived`); SSH checks and job lifecycle actions use the local `dftw compute` interface. |
+| `workflow_board` | Optional | Sanitized, read-only projection of `runs/<task>/` workflow task boards, pause gates, and optional hash-verified event tails (`workflow_board.list`, `workflow_board.status`) under frozen MCP workspace snapshots ([ADR 0030](docs/adr/0030-readonly-mcp-workflow-board.md)). |
 
-With the default `vasp` and `data_export` plugins, the model tool catalog has **23 tools**. Enabling all eleven built-in plugins exposes **55 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
+With the default `vasp` and `data_export` plugins, the model tool catalog has **23 tools**. Enabling all twelve built-in plugins exposes **57 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
 
 > [!IMPORTANT]
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
@@ -132,21 +132,63 @@ With the default `vasp` and `data_export` plugins, the model tool catalog has **
 ![Workbench compute settings window](docs/assets/demo/compute-settings.png)
 *Example-cluster placeholder values in an isolated temporary settings window; this is not a live site setup or acceptance, and the paths are illustrative.*
 
-## v0.2 Workflow Highlights
+## Workflow Highlights
 
 ### 5-Minute Public Demo (`examples/si650`)
 
 Run the self-contained synthetic Si workflow from the repository root. It demonstrates convergence, electronic analysis, exports, and read-back checks using generated fixtures; it is not a VASP run or evidence of scientific acceptance.
 
 ```powershell
+# Windows PowerShell
 $work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
 .\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
+```
+
+```bash
+# Linux / macOS
+work=$(mktemp -d "${TMPDIR:-/tmp}/dftw-si650-XXXXXX")
+.venv/bin/python examples/si650/run.py --workdir "$work" --json
 ```
 
 Add `--with-mcp` in an environment with the MCP extra to export the Si coordinates through one local server
 and [verify the handoff](examples/si650/README.md#check-an-mcp-handoff) through a second server with no registered workspace.
 
 See the [demo instructions](examples/si650/README.md) and [expected results](examples/si650/expected.json).
+
+### Zero-Raw-Data Catalysis Stress Audit (`examples/catalysis_audit`)
+
+Exercise dirty-`OUTCAR` withholding, XML-only fallback, and cross-version refusal offline (`--mode synthetic`) or against public CC-BY-4.0 NOMAD archives (`--mode nomad`) without committing raw VASP files:
+
+```bash
+work=$(mktemp -d "${TMPDIR:-/tmp}/dftw-cat-XXXXXX")
+.venv/bin/python examples/catalysis_audit/run.py --mode synthetic --workdir "$work" --json
+```
+
+See [examples/catalysis_audit/README.md](examples/catalysis_audit/README.md).
+
+### Gated MLIP `extxyz` Curation
+
+Inspect `OUTCAR` ionic steps and export filtered Extended XYZ datasets with explicit energy definitions, VASP `in kB` → `eV/Å³` stress conversion, and independent semantic manifest verification:
+
+```bash
+dftw --json call vasp.read_ionic_frames --params '{"workspace_id":"project","calculation_path":"md-run","limit":16}'
+dftw --json call data_export.export_extxyz --params '{"workspace_id":"project","calculation_path":"md-run","max_force_ev_per_a":1.0}'
+dftw --json call data_export.validate --params '{"manifest_path":"exports/project/md-run/ionic_frames.extxyz.manifest.json"}'
+```
+
+### Deterministic Workflows, Derived Inputs & Read-Only Observation
+
+Use trusted local `dftw workflow` for versioned `relax_to_static`, `electronic_bundle`, and dual-gated offline `derived_inputs` recipes (`potcar_file_present=false`), then verify site-side `POTCAR` aliases and submit schema `4.0` batches through `dftw compute`:
+
+```bash
+dftw --json workflow prepare project --task gaas-encut --recipe derived_inputs --source-path gaas --calc-type static --scan-mode encut --encut-values 400,500,600 --kmesh 4x4x4 --potcar-alias Ga=Ga_d --potcar-alias As=As
+dftw --json workflow approve project --task gaas-encut --spec-sha256 <SPEC_SHA256> --reason "Reviewed scan settings"
+dftw --json workflow run project --task gaas-encut
+dftw --json workflow verify project --task gaas-encut
+dftw --json compute check-potcar SITE_ID LIB_ID --alias Ga_d --alias As
+```
+
+Optionally enable `workflow_board` (`dftw plugins enable workflow_board`) for sanitized read-only `workflow_board.list` and `workflow_board.status` MCP queries. See [WORKFLOWS](docs/WORKFLOWS.md) and [ADR 0030](docs/adr/0030-readonly-mcp-workflow-board.md).
 
 ### Isolated 3-Zone User Workspace
 
@@ -189,7 +231,7 @@ dftw --json call compute_jobs.prepare --params '{"profile_id":"SITE_ID","input_s
 
 ### Public Research Skill
 
-The independently written [VASP research workflow Skill](skills/vasp-research-workflow/README.md) is based on public VASP Wiki material. Use the manifest-driven installer with `-List`, `-Check`, or `-TargetDir`, then explicitly ask the target Agent to load the Skill; installing files does not update an active session.
+The independently written [VASP research workflow Skill](skills/vasp-research-workflow/README.md) (`0.3.0`, including negative-result interpretation guardrails, BibTeX citations, and license boundaries) is based on public VASP Wiki material. Use the manifest-driven installer (`scripts/install-skills.ps1` with `-List`/`-Check`/`-TargetDir` on Windows, or `scripts/install-skills.sh` with `--list`/`--check`/`--target-dir` on Linux/macOS), then explicitly ask the target Agent to load the Skill; installing files does not update an active session.
 
 ## Quick Start
 
@@ -427,6 +469,8 @@ These public projects are scientific or architectural references, not DFT Workbe
 | Guide | Purpose |
 |---|---|
 | [Slurm jobs](docs/COMPUTE_JOBS.md) | Desktop setup, headless configuration, review, submission, and retrieval |
+| [Deterministic workflows](docs/WORKFLOWS.md) | Versioned recipes, task board, Policy Seam, `derived_inputs`, and read-only `workflow_board` |
+| [Catalysis audit example](examples/catalysis_audit/README.md) | Zero-raw-data offline and NOMAD CC-BY-4.0 stress replay |
 | [Sumo workflow](docs/SUMO_WORKFLOW.md) | Setup and fixed plotting/analysis operations |
 | [Sumo agent guide](docs/SUMO_AGENT_GUIDE.md) | Choosing operations and reading their outputs |
 | [Knowledge corpus](docs/KNOWLEDGE.md) | Sources, revisions, citations, retrieval, and maintenance |
@@ -445,6 +489,7 @@ These public projects are scientific or architectural references, not DFT Workbe
 | [Current status](docs/P0_STATUS.md) | Authoritative implementation and validation matrix |
 | [Agent compatibility](docs/AGENT_COMPATIBILITY.md) | Instruction discovery and host-specific limits |
 | [ADR index](docs/adr/README.md) | Architecture decisions and their status |
+| [Load-bearing audit](docs/LOAD_BEARING_AUDIT.md) | Three-tier governance gates, prose byte budgets, and review checklist |
 
 ### History & Planning
 

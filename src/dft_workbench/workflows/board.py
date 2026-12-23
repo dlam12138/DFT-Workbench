@@ -19,7 +19,7 @@ from ..core.config import Config, require_supported_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.runtime import Runtime
 from ..core.security import canonical_path, is_within, safe_relative_path, sha256_file
-from ..core.workspace import validate_workspace_id, workspace_registry_lock
+from ..core.workspace import WorkspaceRegistry, validate_workspace_id, workspace_registry_lock
 from ..workspace_layout.configuration import get_user_workspace_paths
 from ..workspace_layout.paths import _ensure_directory, _reject_link_chain, _validate_output_path
 from ..workspace_layout.publication import (
@@ -100,12 +100,18 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def task_directory(config: Config, workspace_id: str, task_name: str) -> tuple[Path, Path, dict[str, Any]]:
+def task_directory(
+    config: Config,
+    workspace_id: str,
+    task_name: str,
+    *,
+    workspace_registry: WorkspaceRegistry | None = None,
+) -> tuple[Path, Path, dict[str, Any]]:
     """Resolve and validate ``<runs_path>/<task_name>`` within ``output_root``."""
     require_supported_platform()
     validate_workspace_id(workspace_id)
     validate_task_name(task_name)
-    paths = get_user_workspace_paths(config, workspace_id)
+    paths = get_user_workspace_paths(config, workspace_id, workspace_registry=workspace_registry)
     output_root = canonical_path(config.security.output_root)
     runs_root = canonical_path(Path(paths["runs_path"]))
     task_dir = runs_root / task_name
@@ -135,9 +141,20 @@ def _read_json_regular(path: Path, allowed_root: Path, *, max_bytes: int, error_
     return data, content, digest
 
 
-def read_workflow_state(config: Config, workspace_id: str, task_name: str) -> WorkflowStateRecord:
+def read_workflow_state(
+    config: Config,
+    workspace_id: str,
+    task_name: str,
+    *,
+    workspace_registry: WorkspaceRegistry | None = None,
+) -> WorkflowStateRecord:
     """Load and validate ``workflow_state.json`` for one task."""
-    output_root, task_dir, _paths = task_directory(config, workspace_id, task_name)
+    output_root, task_dir, _paths = task_directory(
+        config,
+        workspace_id,
+        task_name,
+        workspace_registry=workspace_registry,
+    )
     state_path = task_dir / STATE_FILENAME
     _validate_output_path(state_path, output_root)
     if not state_path.exists():
@@ -211,9 +228,20 @@ def _parse_and_verify_events(
     return events
 
 
-def read_workflow_events(config: Config, workspace_id: str, task_name: str) -> list[WorkflowEventRecord]:
+def read_workflow_events(
+    config: Config,
+    workspace_id: str,
+    task_name: str,
+    *,
+    workspace_registry: WorkspaceRegistry | None = None,
+) -> list[WorkflowEventRecord]:
     """Read and hash-verify ``events.jsonl`` for one task."""
-    output_root, task_dir, _paths = task_directory(config, workspace_id, task_name)
+    output_root, task_dir, _paths = task_directory(
+        config,
+        workspace_id,
+        task_name,
+        workspace_registry=workspace_registry,
+    )
     return _parse_and_verify_events(task_dir / EVENTS_FILENAME, output_root, error_code=ErrorCode.WORKFLOW_STATE_INVALID)
 
 
@@ -372,11 +400,16 @@ def append_event_and_save_state(
         return updated_state, event
 
 
-def list_workflow_tasks(config: Config, workspace_id: str) -> dict[str, Any]:
+def list_workflow_tasks(
+    config: Config,
+    workspace_id: str,
+    *,
+    workspace_registry: WorkspaceRegistry | None = None,
+) -> dict[str, Any]:
     """Enumerate workflow task boards under ``runs/`` without mutating anything."""
     require_supported_platform()
     validate_workspace_id(workspace_id)
-    paths = get_user_workspace_paths(config, workspace_id)
+    paths = get_user_workspace_paths(config, workspace_id, workspace_registry=workspace_registry)
     output_root = canonical_path(config.security.output_root)
     runs_root = canonical_path(Path(paths["runs_path"]))
     _validate_output_path(runs_root, output_root)
@@ -417,7 +450,7 @@ def list_workflow_tasks(config: Config, workspace_id: str) -> dict[str, Any]:
             # Plain workspace-collect archive directories without a workflow board are skipped.
             continue
         try:
-            state = read_workflow_state(config, workspace_id, name)
+            state = read_workflow_state(config, workspace_id, name, workspace_registry=workspace_registry)
             result["tasks"].append(
                 {
                     "task_name": state.task_name,
@@ -425,6 +458,9 @@ def list_workflow_tasks(config: Config, workspace_id: str) -> dict[str, Any]:
                     "recipe_version": state.recipe_version,
                     "state": state.state.value,
                     "execution_status": state.execution_status,
+                    "require_approval": state.require_approval,
+                    "spec_sha256": state.spec_sha256,
+                    "manifest_sha256": state.manifest_sha256,
                     "visual_reviewed": state.visual_reviewed,
                     "pending_gates": [gate.value for gate in state.pending_gates],
                     "updated_at": state.updated_at,

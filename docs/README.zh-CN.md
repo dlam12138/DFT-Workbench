@@ -39,19 +39,18 @@
 - **科学状态彼此区分。** `converged`、`not_converged`、`not_applicable` 和 `unknown` 不能互换。
 - **缺失值保持缺失。** 不可用的数据保持 `null` 或省略，不会被转换为 0。
 - **导出后执行核验。** CSV/JSON 数据带有 manifest，并进行回读验证；文件验证不等于科学有效性验证。
-- **支持 Windows、Linux 与 macOS 本机宿主。** 其他不受支持操作系统会在早期以 `PLATFORM_UNSUPPORTED` 拒绝；三平台均通过本机 OpenSSH 客户端连接远端 POSIX/Bash Slurm 站点（[ADR 0026](adr/0026-cross-platform-local-host.md)；当前已在 Windows x64 与 WSL2 Ubuntu-24.04 Linux x86_64 完成本地验证，macOS CI 见 `.github/workflows/posix-ci.yml`）。
+- **支持 Windows、Linux 与 macOS 本机宿主。** 其他不受支持操作系统会在早期以 `PLATFORM_UNSUPPORTED` 拒绝；三平台均通过本机 OpenSSH 客户端连接远端 POSIX/Bash Slurm 站点（[ADR 0026](adr/0026-cross-platform-local-host.md)；已在本地与公开 GitHub Actions CI 完成 `windows-2025`、`ubuntu-24.04` 与 `macos-15` 验证）。
+- **确定性科研工序与 Policy Seam。** 受信本机 `dftw workflow` 固化 `relax_to_static`、`electronic_bundle` 与受控 `derived_inputs` 配方，配哈希链事件流与审批/审阅门禁；可选 `workflow_board` 提供脱敏只读 MCP 任务板投影。
 
 > [!NOTE]
 > 本项目以本地运行为主，且不依赖特定 Agent。MCP 使用本地 stdio，不提供远程 HTTP 服务。
 
 ### 功能概览
 
-- 通过显式登记的 workspace 读取和比较有界 VASP 数据。
-- 使用可选的 `electronic_structure` 插件分析 DOS/PDOS、能带、采样路径带隙和 d 带中心。
-- 将选定数据集导出为 CSV 或 JSON，并生成溯源 manifest、独立回读核验。
-- 通过可选 Sumo 适配器执行固定绘图和分析操作。
-- 搜索带引用的本地科研资料库；可选 PDF/OCR worker 支持原生文本提取和本地 OCR。
-- 在本机准备 Slurm 作业计划与脚本，再通过受信的 `dftw compute` 命令执行站点检查、逐作业批准、SSH 提交、状态同步和结果取回。
+- **计算审计护栏**：通过显式登记的 workspace 只读检查与比较有界 VASP（及独立 QE PWSCF）记录，执行三轴收敛检查与精确版本可比性门禁（`6.4.0`–`6.4.3`、`6.5.0`）。
+- **催化与 MLIP 数据治理**：通过 `vasp.read_ionic_frames` 分页读取 `OUTCAR` 离子帧，经 `data_export.export_extxyz` 执行显式清洗门禁、应力单位换算（`-0.1 / 160.2176634`）与独立语义回读；随附零原始数据的 `examples/catalysis_audit/` 压测案例。
+- **确定性工作流与受控派生输入**：通过受信本机 `dftw workflow` 编排 `relax_to_static`、`electronic_bundle` 与离线 `derived_inputs` v1.0 双闸配方（`potcar_file_present=false`），可选启用只读 `workflow_board` 观察暂停门禁，并由 `dftw compute check-potcar` / `prepare-derived` 完成站端 `POTCAR` 别名装配与 schema `4.0` Slurm 批量提交。
+- **分析、绘图与可引用资料库**：提供 DOS/PDOS、能带、采样路径带隙与 d 带中心分析（`electronic_structure`）、可校验 CSV/JSON 导出（`data_export`）、固定 Sumo 操作（`sumo`）以及带引用的本地资料库与可选 PDF/OCR worker（`knowledge`）。
 
 <a id="architecture-overview"></a>
 ## 架构概览
@@ -107,8 +106,8 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 | 组件 | 默认状态 | 能力 |
 |---|---|---|
 | Core | 始终加载 | Runtime、配置、workspace 注册表、统一结果信封、路径守卫、溯源，以及 CLI/Python/MCP 接口和 `core.echo`。 |
-| `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较、阶段交接检查，以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
-| `data_export` | 默认启用 | VASP 序列、电子分析及十种科学表的 CSV/JSON 导出、清单和独立回读。 |
+| `vasp` | 默认启用 | 有界 P0 读取、workspace 扫描、计算检查、收敛证据、序列提取、计算比较、阶段交接检查、`read_ionic_frames`（`OUTCAR` 逐帧审计），以及原生 DOSCAR/EIGENVAL/PROCAR/电子上下文读取。 |
+| `data_export` | 默认启用 | VASP 序列、电子分析、十种科学表及受门禁 MLIP `extxyz` 的导出、清单和独立回读。 |
 | `electronic_structure` | 可选 | 经 VASP 公共命令派生 DOS/PDOS、能带、采样路径带隙和 d 带中心。 |
 | `thermodynamics` | 可选 | [检查振动模式，计算指定温度的零点能、熵和分子理想气体 Gibbs 校正](CLI.md#振动与热力学)。 |
 | `catalysis` | 可选 | [审查中性 PBE 单点，整理吸附能、表面反应能和候选能垒](CLI.md#静态能量与催化分析)。 |
@@ -117,9 +116,10 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 | `convergence` | 可选 | 汇总 ENCUT、规则 Γ 网格和均匀晶格扫描。按用户给定的单原子能量阈值判定采样结果，见 [使用说明](CLI.md#跨目录收敛分析)。 |
 | `sumo` | 可选 | Sumo 3.0.0 能力发现、六个类型化操作，以及兼容的 `sumo.plot` / `sumo.validate` 工具。 |
 | `knowledge` | 可选 | 通过 `knowledge.search` 和 `knowledge.read` 进行带引用的本地检索；维护命令仍是受信本地操作。 |
-| `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本，支持 basic、DOS 和 band 结果集；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
+| `compute_jobs` | 可选 | 通过模型工具接口离线准备 Slurm 作业计划与脚本，支持 basic、DOS 和 band 结果集（及受信本机 `dftw compute prepare-derived` 的 schema `4.0` 批量装配提交）；SSH 检查及作业生命周期操作由本机 `dftw compute` 接口执行。 |
+| `workflow_board` | 可选 | 默认禁用的脱敏只读任务板投影插件（`workflow_board.list`、`workflow_board.status`），在冻结 MCP 工作区快照下返回暂停门禁、摘要哈希与可选哈希校验事件尾部（[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)）。 |
 
-默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **21 个工具**。启用全部十一个内置插件时共 **53 个工具**。独立 starter 提供 **3 个工具**，即 `core.echo`、`knowledge.search` 和 `knowledge.read`。
+默认启用 `vasp` 和 `data_export` 时，模型工具目录含 **23 个工具**。启用全部十二个内置插件时共 **57 个工具**。独立 starter 提供 **3 个工具**，即 `core.echo`、`knowledge.search` 和 `knowledge.read`。
 
 > [!IMPORTANT]
 > 作业结束不代表科学收敛。文件完整性、解析状态、科学适用性和图像审核属于不同证据。
@@ -135,21 +135,63 @@ Core 校验已声明的工具输入并分发调用。科学或领域逻辑由插
 ![Workbench 计算设置窗口](assets/demo/compute-settings.png)
 *隔离临时设置窗口中的 example-cluster 占位值；不是实际站点配置或验收，路径仅作演示。*
 
-## v0.2 工作流入口
+## 核心工作流亮点
 
 ### 五分钟公开演示（`examples/si650`）
 
 从仓库根目录运行合成 Si 工作流，查看收敛、电子结构分析、数据导出和回读核验。演示使用运行时生成的 fixture，不是 VASP 实算，也不代表硅材料的科学验收。
 
 ```powershell
+# Windows PowerShell
 $work = Join-Path $env:TEMP ("dftw-si650-" + [guid]::NewGuid().ToString("N"))
 .\.venv\Scripts\python.exe .\examples\si650\run.py --workdir $work --json
+```
+
+```bash
+# Linux / macOS
+work=$(mktemp -d "${TMPDIR:-/tmp}/dftw-si650-XXXXXX")
+.venv/bin/python examples/si650/run.py --workdir "$work" --json
 ```
 
 如果当前 Python 环境已有 MCP 依赖，在上面的命令中加 `--with-mcp`，即可由一个本机服务导出硅原子坐标，
 再通过没有登记源工作区的第二个服务[验证交付文件](MCP.md#合成硅算例的交付验证)。每次使用新的工作目录。
 
 参见[演示说明](../examples/si650/README.md)和[预期结果](../examples/si650/expected.json)。
+
+### 零原始数据催化压测案例（`examples/catalysis_audit`）
+
+支持离线合成（`--mode synthetic`）或联网只读回放公开 CC-BY-4.0 NOMAD 催化归档（`--mode nomad`），验证脏 `OUTCAR` 拒收、XML 回退与跨版本拒绝，仓库内不保存任何第三方原始 VASP 文件：
+
+```bash
+work=$(mktemp -d "${TMPDIR:-/tmp}/dftw-cat-XXXXXX")
+.venv/bin/python examples/catalysis_audit/run.py --mode synthetic --workdir "$work" --json
+```
+
+参见[催化压测案例说明](../examples/catalysis_audit/README.md)。
+
+### 受门禁 MLIP `extxyz` 清洗导出
+
+通过 `vasp.read_ionic_frames` 读取 `OUTCAR` 离子步，再由 `data_export.export_extxyz` 施加显式清洗门禁、执行 VASP `in kB` → `eV/Å³` 应力换算并经 `data_export.validate` 独立语义回读：
+
+```bash
+dftw --json call vasp.read_ionic_frames --params '{"workspace_id":"project","calculation_path":"md-run","limit":16}'
+dftw --json call data_export.export_extxyz --params '{"workspace_id":"project","calculation_path":"md-run","max_force_ev_per_a":1.0}'
+dftw --json call data_export.validate --params '{"manifest_path":"exports/project/md-run/ionic_frames.extxyz.manifest.json"}'
+```
+
+### 确定性工序、受控派生输入与只读观察
+
+受信本机 `dftw workflow` 提供 `relax_to_static`、`electronic_bundle` 与强制双闸的离线 `derived_inputs` 配方（`potcar_file_present=false`），并通过 `dftw compute check-potcar` / `prepare-derived` 衔接站端 `POTCAR` 别名装配与 schema `4.0` 批量提交：
+
+```bash
+dftw --json workflow prepare project --task gaas-encut --recipe derived_inputs --source-path gaas --calc-type static --scan-mode encut --encut-values 400,500,600 --kmesh 4x4x4 --potcar-alias Ga=Ga_d --potcar-alias As=As
+dftw --json workflow approve project --task gaas-encut --spec-sha256 <SPEC_SHA256> --reason "Reviewed scan settings"
+dftw --json workflow run project --task gaas-encut
+dftw --json workflow verify project --task gaas-encut
+dftw --json compute check-potcar SITE_ID LIB_ID --alias Ga_d --alias As
+```
+
+可选启用 `workflow_board`（`dftw plugins enable workflow_board`）在 MCP 中只读查询 `workflow_board.list` / `workflow_board.status`。详见 [WORKFLOWS](WORKFLOWS.md) 与 [ADR 0030](adr/0030-readonly-mcp-workflow-board.md)。
 
 ### 隔离的三分区用户工作区
 
@@ -192,7 +234,7 @@ dftw --json call compute_jobs.prepare --params '{"profile_id":"SITE_ID","input_s
 
 ### 公开研究 Skill
 
-[VASP 研究工作流 Skill](../skills/vasp-research-workflow/README.md) 是基于公开 VASP Wiki 独立撰写的跨 Agent 方法指南。清单驱动安装器支持 `-List`、`-Check` 和 `-TargetDir`；安装后请显式要求 Agent 加载，不会自动更新活跃会话。
+[VASP 研究工作流 Skill](../skills/vasp-research-workflow/README.md)（`0.3.0`，含阴性反例解读指南、BibTeX 引用与许可边界）是基于公开 VASP Wiki 独立撰写的跨 Agent 方法指南。清单驱动安装器支持 Windows `scripts/install-skills.ps1`（`-List`/`-Check`/`-TargetDir`）与 Linux/macOS `scripts/install-skills.sh`（`--list`/`--check`/`--target-dir`）；安装后请显式要求 Agent 加载，不会自动更新活跃会话。
 
 <a id="quick-start"></a>
 ## 快速开始
@@ -431,6 +473,8 @@ dftw workspace list
 | 文档 | 说明 |
 |---|---|
 | [Slurm 作业](COMPUTE_JOBS.md) | 桌面配置、无桌面设置、作业审阅、提交和取回 |
+| [确定性科研工序](WORKFLOWS.md) | 版本化配方、任务看板、Policy Seam、`derived_inputs` 与只读 `workflow_board` |
+| [催化压测案例](../examples/catalysis_audit/README.md) | 零原始数据离线合成与 NOMAD CC-BY-4.0 回放 |
 | [Sumo 工作流](SUMO_WORKFLOW.md) | 后端设置及固定绘图/分析操作 |
 | [Sumo Agent 指南](SUMO_AGENT_GUIDE.md) | 操作选择和结果解读 |
 | [科研资料库](KNOWLEDGE.md) | 来源、修订、引用、检索和维护 |
@@ -449,6 +493,7 @@ dftw workspace list
 | [当前状态](P0_STATUS.md) | 唯一权威的实现与验证矩阵 |
 | [Agent 兼容性](AGENT_COMPATIBILITY.md) | 指令发现机制及宿主限制 |
 | [ADR 索引](adr/README.md) | 架构决策及其状态 |
+| [治理承重审查](LOAD_BEARING_AUDIT.md) | 三层治理门禁、散文字节预算与模型换代审查清单 |
 
 ### 历史与规划
 

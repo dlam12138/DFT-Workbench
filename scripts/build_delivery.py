@@ -38,7 +38,7 @@ RUNTIME_FILES = {
     "core/tools.toml",
     *(
         f"plugins/{plugin}/{name}"
-        for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs")
+        for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs", "workflow_board")
         for name in ("plugin.toml", "tools.toml", "agent.md")
     ),
 }

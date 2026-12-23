@@ -5,7 +5,7 @@
 | 项 | 内容 |
 |---|---|
 | 本机交付目标 | Windows x64、Linux 与 macOS（CPython 3.13）；MCP 验证固定为 `mcp==2.3.0` |
-| 产品/Runtime 版本 | `0.5.0.dev0`。标准纯 Python 通用 wheel 为 `dft_workbench-0.5.0.dev0-py3-none-any.whl` |
+| 产品/Runtime 版本 | `0.5.0`。标准纯 Python 通用 wheel 为 `dft_workbench-0.5.0-py3-none-any.whl` |
 | 交付流程 | 固定 wheelhouse 与两份干净源码快照 → 两份 sdist / 三份 wheel → hash 与库存审计 → 两路源码外安装 smoke |
 | 当前状态 | 产品实现与验收边界以 [P0_STATUS](P0_STATUS.md) 为准；历史制品身份只适用于其冻结输入 |
 
@@ -25,7 +25,7 @@ flowchart LR
 
 ## 1. 支持与固定输入
 
-当前交付目标是受支持三平台（`win32`、`linux`、`darwin`）上的 CPython 3.13（本地已在 Windows x64、WSL2 Ubuntu-24.04 Linux x86_64 与 macOS arm64 完成双构建与烟测；托管 `macos-15` CI 流程由 `.github/workflows/posix-ci.yml` 定义待运行），MCP 依赖固定 `mcp==2.3.0`，其他 SDK 不在已验范围。
+当前交付目标是受支持三平台（`win32`、`linux`、`darwin`）上的 CPython 3.13（Windows x64、`ubuntu-24.04` 与 `macos-15` 已完成本地与公开 GitHub Actions CI 验证，见 [P0_STATUS](P0_STATUS.md)），MCP 依赖固定 `mcp==2.3.0`，其他 SDK 不在已验范围。
 `scripts/hatch_build.py` 的 `SupportedPlatformBuildHook` 在构建开始前校验宿主属于 `{"win32", "linux", "darwin"}` 并保持纯 Python 通用包标签 `py3-none-any`，`pyproject.toml` 声明 Windows、Linux 与 MacOS 分类器；不受支持 OS 上的构建与源码运行入口在开始时拒绝。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 构建依赖在根目录 `requirements-build.lock`，核心/MCP smoke 依赖在 `requirements-smoke.lock`（含 Windows x64、`manylinux` 与 `macosx` 官方 wheel 的 SHA256，并将 `pywin32` 限定于 `sys_platform == "win32"`）。
 构建采用固定 `hatchling==1.27.0`、`build==1.3.0`、`pip==26.0.1`，`SOURCE_DATE_EPOCH=1794528000`（2026-11-13T00:00:00Z）。
@@ -57,7 +57,7 @@ python3.13 -I scripts/build_delivery.py --wheelhouse output/release-next/wheelho
 
 ## 3. 资源 allowlist 与排除资产
 
-wheel/sdist 显式纳入项目 Python/插件运行文件和声明资源。当前 wheel 的非 Python runtime 资源为 `core/tools.toml` 与十一个内置插件各自的 `plugin.toml`、`tools.toml`、`agent.md`，共 34 项，逐项 force-include。分析插件由本机配置启用。`compute_jobs` 的服务器配置模板由命令在本机生成，SSH 身份和作业账本在本机保管。另有 8 项 starter 资源；inventory 拒绝未知 runtime 资源。starter 只映射仓库 `knowledge/topics/*.md` 的六张自有卡、`knowledge/catalog/vocabulary.toml` 及 `knowledge/catalog/starter.toml`（共八项），wheel 中位于 `dft_workbench/_starter_resources`。sdist 包含同一组原始输入，源码运行使用同一 allowlist fallback，避免维护另一套卡片正文。
+wheel/sdist 显式纳入项目 Python/插件运行文件和声明资源。当前 wheel 的非 Python runtime 资源为 `core/tools.toml` 与十二个内置插件各自的 `plugin.toml`、`tools.toml`、`agent.md`，共 37 项，逐项 force-include。分析插件与只读 `workflow_board` 由本机配置启用。`compute_jobs` 的服务器配置模板由命令在本机生成，SSH 身份和作业账本在本机保管。另有 8 项 starter 资源；inventory 拒绝未知 runtime 资源。starter 只映射仓库 `knowledge/topics/*.md` 的六张自有卡、`knowledge/catalog/vocabulary.toml` 及 `knowledge/catalog/starter.toml`（共八项），wheel 中位于 `dft_workbench/_starter_resources`。sdist 包含同一组原始输入，源码运行使用同一 allowlist fallback，避免维护另一套卡片正文。
 starter catalog 是同一 allowlist 中的维护输入，初始化原样导出，只声明这六张本地 knowledge_card，无远程抓取项，版本 unknown。
 
 公开 Si 演示与隔离宿主验收脚本显式指定各自 home 下的 `config.toml`。演示只在新工作目录中写自己的设置。
@@ -78,7 +78,7 @@ sdist 保留三套公开 Skill：VASP 研究流程、Sumo 绘图与 Origin 绘�
 
 ### 自动源码外验证
 
-- 构建脚本以 `scripts/smoke_delivery.py` 在源码之外的 cwd 运行，独立 venv 非 editable 安装，不使用 `--system-site-packages`、用户 site 或源树 PYTHONPATH。Smoke 核对十一个插件的已安装资源，并在另一个临时隔离 home 中启用 `vasp`、`electronic_structure`、`convergence` 和 `structure_analysis`，对合成 DOSCAR 完成分析调用，验证缺目录扫描的覆盖反馈和缺结构文件诊断。另用独立临时 home 仅启用 `qe`，从合成 PWSCF 文本核对总能、电子迭代和缺力响应。安装包版本同时与 Python 导出值及 CLI doctor 核对。
+- 构建脚本以 `scripts/smoke_delivery.py` 在源码之外的 cwd 运行，独立 venv 非 editable 安装，不使用 `--system-site-packages`、用户 site 或源树 PYTHONPATH。Smoke 核对十二个插件的已安装资源，并在另一个临时隔离 home 中启用 `vasp`、`electronic_structure`、`convergence` 和 `structure_analysis`，对合成 DOSCAR 完成分析调用，验证缺目录扫描的覆盖反馈和缺结构文件诊断。另用独立临时 home 仅启用 `qe`，从合成 PWSCF 文本核对总能、电子迭代和缺力响应。安装包版本同时与 Python 导出值及 CLI doctor 核对。
 - 两条洁净路径分别安装 direct-source wheel 和从独立 sdist-b 重建的 wheel，验证已安装 console CLI、Python API、MCP initialize/list/call/退出和本地 starter。
 - 两路均由安装环境以 `-I` 启动打包后的固定 Sumo worker，验证拆分模块能从已安装位置加载，以及未配置 Sumo 环境时返回 `sumo_distribution_missing`。
 - starter 仍只启用 knowledge 并提供三个工具。
@@ -97,7 +97,7 @@ $dftwInstallRoot = Join-Path $env:TEMP "dftw-install"
 $dftwStarterHome = Join-Path $env:TEMP "dftw-starter"
 $dftwPython = Join-Path $dftwInstallRoot "Scripts/python.exe"
 $dftwWheelhouse = "path/to/wheelhouse"
-$dftwWheel = "path/to/dft_workbench-0.5.0.dev0-py3-none-any.whl"
+$dftwWheel = "path/to/dft_workbench-0.5.0-py3-none-any.whl"
 $dftwSmokeLock = "path/to/requirements-smoke.lock"
 py -3.13 -m venv $dftwInstallRoot
 & $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r $dftwSmokeLock
@@ -135,7 +135,7 @@ MCP 可用 `dftw --home NEW mcp serve`，保持 stdout 仅协议；Python API �
 - Windows CI 与 POSIX CI（`.github/workflows/windows-ci.yml`、`.github/workflows/posix-ci.yml`）在重复构建、通用 wheel 验证和两路洁净安装核验成功后，分别保存对应平台的直建 `py3-none-any` wheel、第一份 sdist 和 `manifest.json`。取用时核对目标提交、运行编号和尝试次数，再按清单核对两个包的相对路径、大小和 SHA-256。
 - 三个 `docs/assets/demo/*.png` 随文档一起进入 sdist。冻结新输入后，在库存审计和重复构建比较中核对这些图像资源。
 - 完整源码回归、资源扫描、重复构建、核心/MCP/starter 洁净安装分别需要证据。
-- Sumo/OCR、真实计算归档和完整 LLM/UI 仍需显式环境及独立验收；Windows x64、WSL2 Linux x86_64 与 macOS arm64 已完成本地实机验收，托管 `macos-15` runner 仍待运行，其他非三平台 OS 不是交付目标。
+- Sumo/OCR、真实计算归档和完整 LLM/UI 仍需显式环境及独立验收；Windows x64、Linux x86_64 与 macOS arm64 已完成本地实机及公开 GitHub Actions CI 验证，其他非三平台 OS 不是交付目标。
 - MCP 取消/超时/断连作用终止不承诺已完成输出回滚。
 - 公开发行从审定提交筛选获准分发的文件，使用完成库存核验和洁净安装的那组实际制品，并随同 SHA-256 清单交付。公开发行前核对目标提交、Windows/POSIX CI 及安装记录。
 

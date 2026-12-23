@@ -156,6 +156,10 @@ dftw plugins enable vasp
 无 VASP 回退、跨引擎能量比较、网络访问或执行权限。使用边界见
 [能力说明](../src/dft_workbench/plugins/qe/agent.md) 和 [ADR 0022](adr/0022-qe-pwscf.md)。
 
+### 5.8 内置 `workflow_board`
+
+默认禁用的可选只读 integration 插件，无插件或第三方依赖。仅暴露 `workflow_board.list` 与 `workflow_board.status` 两个 `read_only=true` 模型工具，投影 `runs/<task>/` 的脱敏任务板状态、`pause_reasons`、摘要哈希及可选经哈希链校验的事件尾部。强制核验当前会话冻结 `WorkspaceRegistry` 快照，绝不暴露人工理由/备注或本机绝对路径，也不提供任何写操作或审批跃迁。见[能力说明](../src/dft_workbench/plugins/workflow_board/agent.md) 与 [ADR 0030](adr/0030-readonly-mcp-workflow-board.md)。
+
 ## 6. `agent.md`
 
 小写 `agent.md` 是显式打包的插件能力/使用说明；加载插件不代表 Coding Agent 自动读了它。开发任务由[根 AGENTS](../AGENTS.md) 的路径表显式要求读取 `docs/agents/` 模块指南，再由指南引用本文件及 agent.md。不要直接向源码插件目录新增开发 Markdown：当前资源白名单会拒绝它，见 [ADR 0011](adr/0011-agent-native-documentation.md)。

@@ -26,6 +26,7 @@ _BUILTIN_PLUGINS = frozenset(
         "sumo",
         "thermodynamics",
         "vasp",
+        "workflow_board",
     }
 )
 _UNREGISTERED = "unregistered"

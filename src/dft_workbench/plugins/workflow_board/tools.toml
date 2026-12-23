@@ -1,0 +1,76 @@
+schema_version = "1.0"
+
+[tools."workflow_board.list"]
+title = "List workflow task boards"
+description = "List deterministic workflow tasks under a registered user workspace runs partition without mutating anything. Free-text notes and absolute host paths are never returned."
+read_only = true
+required = ["workspace_id"]
+
+[tools."workflow_board.list".parameters]
+
+[tools."workflow_board.list".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID present in the current session snapshot."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."workflow_board.list".parameters.state]
+type = "string"
+description = "Optional workflow lifecycle state filter."
+nullable = true
+enum = ["draft", "pending_approval", "approved", "running", "fetched", "pending_review", "archived", "failed", "rejected"]
+
+[tools."workflow_board.list".parameters.recipe_name]
+type = "string"
+description = "Optional deterministic recipe filter."
+nullable = true
+enum = ["relax_to_static", "electronic_bundle", "derived_inputs"]
+
+[tools."workflow_board.list".parameters.limit]
+type = "integer"
+description = "Maximum number of tasks to return per page."
+minimum = 1
+maximum = 200
+default = 50
+
+[tools."workflow_board.list".parameters.offset]
+type = "integer"
+description = "Zero-based task pagination offset."
+minimum = 0
+maximum = 10000
+default = 0
+
+[tools."workflow_board.status"]
+title = "Read workflow task board status"
+description = "Read a sanitized, read-only projection of one deterministic workflow task board, including pause reasons, artifact digests, and optional hash-verified event tails. Free-text reasons, review notes, and absolute host paths are never returned."
+read_only = true
+required = ["workspace_id", "task_name"]
+
+[tools."workflow_board.status".parameters]
+
+[tools."workflow_board.status".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID present in the current session snapshot."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."workflow_board.status".parameters.task_name]
+type = "string"
+description = "Single-segment workflow task directory name."
+pattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."workflow_board.status".parameters.include_events]
+type = "boolean"
+description = "When true, verify the events.jsonl hash chain against workflow_state.json and include the recent event tail without notes."
+default = false
+
+[tools."workflow_board.status".parameters.events_limit]
+type = "integer"
+description = "Maximum number of trailing events to include when include_events is true."
+minimum = 1
+maximum = 50
+default = 20

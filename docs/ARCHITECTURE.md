@@ -79,6 +79,7 @@ flowchart LR
 | `plugins/sumo` | 隔离 worker 由 `operations_worker.py` 调度固定操作，`worker_*.py` 分管各类操作、输入校验、绘图与产物回读 |
 | `plugins/knowledge` | 目录、不可变修订和 FTS5 检索，`benchmark.py` 编排评测，`benchmark_state.py` 固定评测输入和运行前后状态，`verification.py` 在临时副本和只读原件上核验活动代次 |
 | `plugins/compute_jobs` | 可选作业插件：服务器别名、离线 Slurm 脚本和本地作业状态 |
+| `plugins/workflow_board` | 默认禁用的只读任务板投影插件：在冻结工作区快照下暴露脱敏 `list`/`status` 与暂停门禁，零写权限（[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)） |
 | `compute_admin/` | 本机服务器配置、作业账本、授权核对，`slurm.py` 执行固定 Slurm over SSH 传输并由 `slurm_scripts.py` 维护远端 POSIX shell 脚本 |
 | `interfaces/compute_settings.py` | 本机服务器设置窗口，复用站点配置模型及只读预检 |
 
@@ -252,7 +253,7 @@ VASP 计算作业由 `compute_jobs.prepare` 在派生输出根生成脚本和计
 
 `compute verify-scan-report` 由 `compute_admin/scan_report.py` 从输出根回读已发布的报告文件。显式加 `--verify-inputs` 时，先校验报告，再复用本机归档服务核对报告记录的作业和文件身份。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 
-确定性科研工序与研究任务看板位于 `src/dft_workbench/workflows/`，不新增 MCP 插件或模型写工具；所有科学步骤经 `Runtime.call` 执行，状态跃迁与审批/审阅工位由 `policy.py` 集中拦截，任务产物按 `no-replace` 写入 ADR 0016 的 `runs/<task>/` 并与 `logs/workbench.jsonl` 脱敏审计日志分离。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)
+确定性科研工序与研究任务看板位于 `src/dft_workbench/workflows/`，所有科学步骤经 `Runtime.call` 执行，状态跃迁与审批/审阅工位由 `policy.py` 集中拦截，任务产物按 `no-replace` 写入 ADR 0016 的 `runs/<task>/` 并与 `logs/workbench.jsonl` 脱敏审计日志分离。如需在 MCP 会话中只读观察任务板状态与暂停门禁，可显式启用默认禁用的 `workflow_board` 插件（仅 `list`/`status`，强制冻结工作区快照并过滤备注与绝对路径）。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) · [ADR 0030](adr/0030-readonly-mcp-workflow-board.md)
 
 ## 9. 选型、扩展与开发知识入口
 

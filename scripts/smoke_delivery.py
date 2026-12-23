@@ -70,7 +70,7 @@ def main() -> None:
         assert dependency.__file__ and Path(dependency.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     assert "include-system-site-packages = false" in (Path(sys.prefix) / "pyvenv.cfg").read_text().lower()
     package = resources.files("dft_workbench")
-    for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs"):
+    for plugin in ("vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs", "workflow_board"):
         for filename in ("plugin.toml", "tools.toml", "agent.md"):
             assert package.joinpath(f"plugins/{plugin}/{filename}").is_file()
     assert package.joinpath("core/tools.toml").is_file()

@@ -45,19 +45,19 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
     mapping = targets["wheel"]["force-include"]
     sdist = targets["sdist"]
 
-    assert project["project"]["version"] == "0.5.0.dev0"
+    assert project["project"]["version"] == "0.5.0"
     assert WORKBENCH_VERSION == project["project"]["version"]
     assert project["project"]["license"] == "MIT"
-    assert len(BUILD.RUNTIME_FILES) == 34
+    assert len(BUILD.RUNTIME_FILES) == 37
     assert len(RESOURCE_PATHS) == 8
-    assert len(mapping) == 42
+    assert len(mapping) == 45
     assert mapping == {
         **{f"knowledge/{name}": f"dft_workbench/_starter_resources/{name}" for name in RESOURCE_PATHS},
         **{f"src/dft_workbench/{name}": f"dft_workbench/{name}" for name in BUILD.RUNTIME_FILES},
     }
     assert all(
         f"plugins/{plugin}/{name}" in BUILD.RUNTIME_FILES
-        for plugin in ("electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe")
+        for plugin in ("electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "workflow_board")
         for name in ("plugin.toml", "tools.toml", "agent.md")
     )
 

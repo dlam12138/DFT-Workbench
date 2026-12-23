@@ -4,12 +4,17 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 - Switch project license from `AGPL-3.0-only` (dual-licensed) to `MIT` (`LICENSE`, `pyproject.toml`, and bilingual README).
 - Restore cross-platform local host support for Windows, Linux, and macOS (ADR 0026, superseding ADR 0014): add POSIX `default_home` (`XDG_CONFIG_HOME` / `~/Library/Application Support`), `PosixProcessGroup` containment with parent-lifetime guardian, `fcntl.flock` locks, Linux `renameat2(RENAME_NOREPLACE)` / macOS `renamex_np(RENAME_EXCL)` directory publication, POSIX directory `dir_fd` pinning, POSIX skill installer (`scripts/install-skills.sh`), multi-platform smoke lock, universal `py3-none-any` wheel packaging, and Linux/macOS CI workflow.
 - Harden VASP `OUTCAR`/`OSZICAR`/`vasprun.xml` readers against overflow, `NaN`, and empty force blocks discovered in public catalysis archive stress audits, and add the zero-raw-data `examples/catalysis_audit/` case study and sanitized regression tests.
 - Add ADR 0027 MLIP data-governance pipeline: read-only `vasp.read_ionic_frames` (Increment 1) and gated `data_export.export_extxyz` (`mlip.vasp_extxyz` / `extxyz-1.0`, Increment 2) with explicit cleaning gates, VASP stress conversion (`-0.1 / 160.2176634`), manifest-last no-replace publication, and independent `data_export.validate` semantic readback.
 - Add ADR 0028 trusted local deterministic workflows (`src/dft_workbench/workflows/`, `dftw workflow`), starting with `relax_to_static` and `electronic_bundle`, `runs/<task>/` task board with hash-chained `events.jsonl`, unified Policy Seam approval/review gates, skill consolidation, and load-bearing governance audit (`docs/LOAD_BEARING_AUDIT.md`, `tests/test_governance_audit.py`).
 - Add ADR 0029 controlled derived input generation and remote POTCAR assembly: offline `derived_inputs` v1.0 recipe with dual Policy Seam gates and semantic verifier keeping `potcar_file_present=false` (Increment 1), plus `compute.toml` `potcar_libraries`, read-only `dftw compute check-potcar`, `dftw compute prepare-derived`, site-side POTCAR assembly returning metadata and SHA-256 only, and `ComputePlan`/`ResultManifest` schema `4.0` (Increment 2).
+- Add ADR 0030 optional read-only `workflow_board` plugin (disabled by default; 12 built-in plugins / 57 public tools / 23 default / 3 starter / 37 wheel runtime resources) exposing `workflow_board.list` and `workflow_board.status` with frozen MCP workspace snapshot enforcement, `pause_reasons`, hash-verified event tails, and strict redaction of human notes and absolute host paths.
+- Expand public `vasp-research-workflow` skill to `0.3.0` with interpretation guardrails and negative-result examples (`references/interpretation-guide.md`), BibTeX citations (`references/citation.bib`), and license/credential boundaries (`references/licenses.md`).
+- Harden macOS cold-start Sumo worker probe (`plugins/sumo/worker.py`, `operation_services.py`), gate optional PDF fixtures on `pymupdf` availability (`tests/pdf_fixtures.py`), and make `tests/test_derived_compute_batch.py` POSIX paths Windows-compatible.
 
 ## [0.4.0] - 2026-12-13
 

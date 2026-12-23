@@ -33,5 +33,6 @@ ADR 记录决定及其范围；当前产品实现/验收仍只看 [P0_STATUS](..
 | [0027](0027-vasp-mlip-extxyz-export.md) | VASP 离子帧只读读取与可信 `extxyz` 导出（MLIP 数据治理） | Accepted；两层架构，增量 1（`vasp.read_ionic_frames`）与增量 2（`data_export.export_extxyz` 及独立语义回读）均已实现；边界见 [P0_STATUS](../P0_STATUS.md) |
 | [0028](0028-engineered-workflows-and-policy-seam.md) | 确定性科研工序、研究任务看板、治理承重审查与统一审批闸 | Accepted；受信本机 `workflows/` 包与 `dftw workflow` CLI（不新增 MCP 插件/写工具），首批 `relax_to_static` / `electronic_bundle`，`runs/<task>/` 哈希链事件流与 Policy Seam；实测范围见 [P0_STATUS](../P0_STATUS.md) |
 | [0029](0029-controlled-derived-input-generation.md) | 受控派生输入生成与多步工作流 | Accepted；复用 `workflows/`、`compute_admin/` 与 `dftw workflow/compute`（零新增插件/MCP 写工具），增量 1（离线 `derived_inputs` 生成、双闸审批与独立语义回读）与增量 2（`potcar_libraries`、`check-potcar`、远端 `POTCAR` 装配及 schema `4.0` 批量闭环）均已实现；真实集群联调边界见 [P0_STATUS](../P0_STATUS.md) |
+| [0030](0030-readonly-mcp-workflow-board.md) | 可选只读 MCP 研究任务看板投影插件（`workflow_board`） | Accepted；默认禁用，仅暴露 `workflow_board.list` 与 `workflow_board.status` 两个 `read_only=true` 工具，强制冻结快照隔离并过滤人类备注与本机绝对路径；总插件 12 / 工具 57 / 默认 23 / starter 3 |
 
 追加决定用下一个空闲编号，避免多人/Agent 同时占号。写明状态（Proposed/Accepted/Superseded/Deprecated 或其明确中文）、日期、背景、决定、备选、理由、后果、替代关系。修订或替代现有决定时保留旧文和指向新决定的说明，不重写历史；普通 Bug、临时测试结果不建 ADR。

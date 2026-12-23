@@ -1,0 +1,15 @@
+schema_version = "1.0"
+name = "workflow_board"
+version = "0.1.0"
+api_version = "1"
+kind = "integration"
+description = "Read-only projection of local deterministic workflow task boards and pause gates. Preparation, approval, execution, and review remain trusted local CLI operations."
+entrypoint = "dft_workbench.plugins.workflow_board.plugin:register"
+depends = []
+optional_dependencies = []
+
+[permissions]
+workspace_read = false
+workspace_write = false
+output_write = false
+network = false

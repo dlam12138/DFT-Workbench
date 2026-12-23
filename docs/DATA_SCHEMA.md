@@ -978,3 +978,11 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 - **`<case_id>/input_manifest.json`（`derived-input-1.0`）**：记录 `spec_sha256`、`case_id`、`calculation_type`（`static|relax|cell_relax|dos`）、`scan_mode`（`single|encut|kmesh|lattice`）、`scan_value`、`lattice_scale`、`source_structure`（原文件角色、大小与 SHA-256）、`potcar_binding`（强制 `potcar_file_present=false`、`potcar_aliases`、`species_order`、`ordered_potcar_sequence`）、`poscar`、`parameters[]`（每项含 `key`/`value`/`formatted`/`source`/`rationale`）、`kpoints`、`slurm_preview`（可选，仅含 `profile_id`/`partition`/`preview_run_id`/`resources`/`script_sha256`）、`advisories[]`、`files[]`（大小与 SHA-256）及 `created_at`。
 - **`bundle_manifest.json`（`derived-input-bundle-1.0`）**：记录 `spec_sha256`、`calculation_type`、`scan_mode`、`case_count`、`potcar_file_present=false`、`potcar_aliases`、`advisories[]` 与全部 `cases[]` 的 manifest 路径、大小及 SHA-256。
 - **`verify_workflow_task` 语义校验**：除字节哈希外，拒绝任何 symlink/junction 与任何 `POTCAR` 文件（大小写无关），并独立重解析 `POSCAR`、`INCAR`、`KPOINTS` 及可选 `run.sh` 核对清单一致性；`derived_inputs` 归档必须存在绑定当前 `recipe/manifest.json` 的 `input_review` 批准记录。
+
+## 只读任务板投影（`workflow_board`，ADR 0030）
+
+默认禁用的 `workflow_board` 插件提供以下脱敏只读契约（不含 `approval.reason`、`reviews[].note`、`events[].note` 或 `inbox_path`/`runs_path`/`deliverables_path` 等本机绝对路径）：
+
+- **`workflow_board.list`**：返回 `workspace_id`、`total_tasks`、`returned`、`offset`、`limit`、`next_offset`、`truncated`、`tasks[]`（`task_name`、`recipe_name`、`recipe_version`、`state`、`execution_status`、`require_approval`、`spec_sha256`、`manifest_sha256`、`visual_reviewed`、`pending_gates`、`updated_at`、`last_event_seq`）、`issues[]`（上限 200）、`issues_truncated`、`local_only=true`、`read_only_projection=true`；存在 `issues` 时信封为 `partial`。响应严格控制在 192 KiB UTF-8 以内。
+- **`workflow_board.status`**：返回任务板白名单状态、`pause_reasons[]`、`steps[]`、`exported_manifests[]`、`sumo_manifests[]`、`derived_bundle_manifest`、`linked_compute_runs[]`、`approval`（无 `reason`）、`reviews[]`（无 `note`）、`events_verified`、`events_total`、`events_returned`、`events_truncated`、`events[]`（无 `note`；仅在 `include_events=true` 且哈希链及链尾匹配时填充）、`local_only=true`、`read_only_projection=true`。
+- **`pause_reasons[]`**：结构化列出当前阻断归档/执行的门禁项，包含 `kind`（`approval_gate|judgment_gate|execution_failed|terminal_rejected`）与对应 `gate` / `spec_sha256` / `manifest_sha256` / `failed_steps` / `required_action`（仅引导至受信本机 CLI）。

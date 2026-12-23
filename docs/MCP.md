@@ -179,7 +179,16 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `compute_jobs.prepare` | `compute_jobs_prepare` | 可选：compute_jobs |
 | `compute_jobs.status` | `compute_jobs_status` | 可选：compute_jobs |
 
-默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **23 个工具**。十一个内置插件全部启用时共 **55 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
+### Workflow Board（可选插件）
+
+| 命令 | MCP 工具名 | 默认/可选 |
+|---|---|---|
+| `workflow_board.list` | `workflow_board_list` | 可选：workflow_board（默认禁用，`read_only=true`） |
+| `workflow_board.status` | `workflow_board_status` | 可选：workflow_board（默认禁用，`read_only=true`） |
+
+默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **23 个工具**。十二个内置插件全部启用时共 **57 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
+
+`workflow_board` 仅暴露 `runs/<task>/` 的只读脱敏投影（不含审批理由、审阅备注、事件备注或本机绝对路径），并强制核验当前 MCP 会话启动时的冻结工作区快照；所有准备、审批、执行、审阅、拒绝与作业关联仍仅限受信本机 `dftw workflow` CLI。[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)
 
 `dftw workspace init/paths/collect` 和 `dftw setup check/sumo` 是受信本机 CLI 管理入口，不是 MCP 工具；MCP 不提供工作区分区创建、归档收集或冷启动诊断。
 
@@ -268,7 +277,7 @@ Windows 使用父进程独占且不可继承的 Job Object（`KILL_ON_JOB_CLOSE`
 > [!IMPORTANT]
 > 取消、终止或断连不等于副作用回滚。此前完成的文件写入可能仍然存在；调用方应先检查实际输出，不得自动重试。取消请求遵循 SDK/MCP 语义，客户端不应等待被取消请求的原始响应。生命周期故障注入只使用测试专用 fixture；生产工具目录没有 sleep 或测试执行入口。
 
-跨平台进程生命周期自 `v0.5.0.dev0`（[ADR 0026](adr/0026-cross-platform-local-host.md)）起已在原生 Windows x64 与 WSL2 Ubuntu-24.04 Linux x86_64 实测通过（macOS 由 `.github/workflows/posix-ci.yml` 定义，待真实 macOS runner 验证）。适配层仍在固定 MCP SDK **2.3.0** 上运行，并复用 SDK 的 stdio 和私有句柄管理接口；所需私有 API 缺失时会导入失败并拒绝启动，不会退回无限额传输。SDK 升级后必须重跑消息边界和进程生命周期测试。
+跨平台进程生命周期自 `v0.5.0`（[ADR 0026](adr/0026-cross-platform-local-host.md)）起已在原生 Windows x64、WSL2 Ubuntu-24.04 Linux x86_64 与 macOS arm64 完成本地实测，并已在公开 GitHub Actions CI（`ubuntu-24.04`、`macos-15` 与 `windows-2025`）验证通过。适配层仍在固定 MCP SDK **2.3.0** 上运行，并复用 SDK 的 stdio 和私有句柄管理接口；所需私有 API 缺失时会导入失败并拒绝启动，不会退回无限额传输。SDK 升级后必须重跑消息边界和进程生命周期测试。
 
 ## 当前验证边界
 

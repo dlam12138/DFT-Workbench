@@ -111,3 +111,15 @@ dftw --json workflow review catalyst --task gaas-encut --gate input_review --dec
 - `WORKFLOW_NOT_FOUND`、`WORKFLOW_STATE_INVALID`、`WORKFLOW_APPROVAL_REQUIRED`：请求或状态前提错误（退出码 `2`）。
 - `WORKFLOW_VERIFICATION_FAILED`：哈希链、manifest、审批绑定或导出校验失败（退出码 `2`）。
 - `dftw workflow run` 中某个科学命令返回 `invalid` 或 `error` 时，看板保存 `state=failed` 并保留已完成步骤产物，命令退出码为 `1`（便于检查并 `--resume`）。
+
+## 6. 可选只读 MCP 任务板观察（ADR 0030）
+
+`workflow_board` 插件默认禁用；显式启用后，Agent 可通过 `workflow_board_list` 和 `workflow_board_status` 只读查看任务进度、暂停门禁（`pause_reasons`）、制品哈希以及可选经哈希链校验的事件尾部：
+
+```bash
+dftw plugins enable workflow_board
+dftw --json call workflow_board.list --params '{"workspace_id":"catalyst"}'
+dftw --json call workflow_board.status --params '{"workspace_id":"catalyst","task_name":"co-relax-static","include_events":true}'
+```
+
+该插件不暴露审批理由、审阅备注、事件备注或本机绝对路径，强制遵守当前 MCP 会话启动时的冻结工作区快照，也不提供准备、审批、执行、审阅、拒绝或关联作业等任何写操作。[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)

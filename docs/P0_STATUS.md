@@ -4,11 +4,11 @@
 
 ## 当前范围
 
-`0.5.0.dev0` 为当前开发基线，采用 [MIT License](../LICENSE)；上一公开正式版本为 [v0.4.0](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.4.0)。
+`0.5.0` 为当前正式版本，采用 [MIT License](../LICENSE)；上一公开正式版本为 [v0.4.0](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.4.0)。系统规模为 **12 个内置插件、57 个公开工具（默认 23 个、starter 3 个）、37 项 wheel 运行资源、8 项 starter 资源与 30 份 ADR**。
 
 | 能力 | 实现 | 验证与证据 | 限制 |
 |---|---|---|---|
-| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime（11 个内置插件、55 个公开工具；默认 23、starter 3）。支持原生 Windows、Linux 与 macOS（CPython 3.13） | 核心接口、配置、生命周期、实际 stdio、MCP standby worker 预热、`PosixProcessGroup` + `_posix_guardian.py`、入站 `MAX_JSON_DEPTH = 128` 守卫均有自动化测试；[公开 Si 双服务交付演示](MCP.md#合成硅算例的交付验证) | 三平台本机已测 Windows x64、WSL2 Linux x86_64 与 macOS arm64；托管 `macos-15` CI 待实跑；MCP 固定 2.3.0；断开/取消不保证回滚已写输出 |
+| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime（12 个内置插件、57 个公开工具；默认 23、starter 3）。支持原生 Windows、Linux 与 macOS（CPython 3.13） | 核心接口、配置、生命周期、实际 stdio、MCP standby worker 预热、`PosixProcessGroup` + `_posix_guardian.py`、入站 `MAX_JSON_DEPTH = 128` 守卫均有自动化测试；[公开 Si 双服务交付演示](MCP.md#合成硅算例的交付验证) | Windows x64、`ubuntu-24.04` 与 `macos-15` 已完成本地与公开 CI 验证；MCP 固定 2.3.0；断开/取消不保证回滚已写输出 |
 | VASP 基础读取、收敛与比较 | 支持 6.4.0–6.4.3 和 6.5.0 的精确版本证据、七类 P0 输入、逐文件守卫、三轴收敛检查、脏数据溢出/`NaN`/空力块加固与可选 `p0_sha256` 归档指纹 | 合成三入口回归、阶段交接、公开催化归档压测与真实归档范围见下节 | 已知异版阻断能量比较。缺失或冲突证据保留其状态；相同指纹不代表物理等价 |
 | 电子结构读取与分析 | 电子上下文（含自旋轨道角动量与旋量投影页）、DOSCAR、EIGENVAL、PROCAR 只读读取。分析插件支持 DOS/PDOS、能带、采样路径带隙和 d 带中心 | 既有 6.5.0 GaAs 与公开薄层/杂化/SOC/`KPOINTS_OPT` 归档覆盖见下节 | 原生页拒读 SOC/非共线/HSE06 布局，带隙限实际采样路径。未覆盖设置各需对应算例验收 |
 | MLIP 离子帧读取与 `extxyz` 导出 | `vasp.read_ionic_frames` 与 `data_export.export_extxyz`（`mlip.vasp_extxyz` / `extxyz-1.0`），支持显式清洗门禁、应力换算与 `data_export.validate` 独立语义回读 | 多帧公开归档逐帧 XML 交叉核对及 macOS arm64 合成三入口、脏帧过滤、分页与篡改回读；见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) | 不扩大 `6.4.0`–`6.5.0` 比较矩阵；不构成 MLIP 训练适用性验收；真实公开 `extxyz` 科学回放待执行 |
@@ -25,16 +25,19 @@
 | 批量跟踪与跨目录收敛 | `compute watch` 跟踪至多 20 个作业，终态后可按需取回。`convergence.analyze` 支持 ENCUT、无偏移规则 Γ 网格和均匀晶格扫描 | 合成测试覆盖异版与不可比拒绝、批量失败隔离、重试和终态取回 | 只有采样点可比且证据充分时才给出相应差值、阈值判断或拟合 |
 | 扫描报告 | `compute analyze-scan --report NAME` 保存采样点、分析和输入身份。`list-scan-reports` 查找，`verify-scan-report` 可复验报告和本机输入 | 合成生命周期、篡改拒绝和无覆盖发布测试 | 科学结论取决于实际扫描数据和可比性证据 |
 | 三分区工作区与公开 Skills | `workspace init/paths/collect` 管理只读 inbox、派生 runs 和 deliverables。公开分发三套研究和绘图 Skill（含 `install-skills.ps1` 与 `install-skills.sh`） | 路径测试、Skill 清单和本地链接检查 | 其他权限组合及各 Agent 宿主发现需独立验证 |
-| 跨平台本机交付 | 通用纯 Python `py3-none-any` wheel（34 项运行资源和 8 项 starter 资源），三平台锁定 `requirements-smoke.lock` | Windows x64、WSL2 Ubuntu-24.04 Linux x86_64 与 macOS arm64 完成本地双构建与两路源码外洁净安装；托管 `windows-ci.yml` 与 `posix-ci.yml` 已配置 | 可选科学后端单独配置；`macos-15` 托管 CI 待实跑验证 |
+| 只读任务板 MCP 投影（`workflow_board`） | 默认禁用，仅暴露 `workflow_board.list` / `workflow_board.status`（[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)） | macOS arm64 完成单测、CLI/MCP stdio 同参核对、敏感备注/绝对路径零泄露及启动后新增工作区隔离回归（`tests/test_workflow_board_plugin.py`） | 仅只读投影，不替代 `dftw workflow verify --verify-exports` 或人工审阅；零写操作与审批跃迁 |
+| 跨平台本机交付 | 通用纯 Python `py3-none-any` wheel（37 项运行资源和 8 项 starter 资源），三平台锁定 `requirements-smoke.lock` | Windows x64、Linux x86_64 与 macOS arm64 完成本地与公开 CI 双构建及两路源码外洁净安装 | 可选科学后端单独配置；Windows 与 POSIX wheel 内容逐文件一致，ZIP 头元信息存在平台差异 |
 
-### `0.5.0.dev0` 跨平台与核心演进
+### `v0.5.0` 跨平台与核心演进
 
 - **开源协议切换（2026-12-23）**：经显式确认，项目协议由 `AGPL-3.0-only`（商业双许可）切换为 [MIT License](../LICENSE)（同步更新 `pyproject.toml` 与中英文 README）。
-- **ADR 0026 — 跨平台本机宿主支持**：在 Windows、Linux 与 macOS（CPython 3.13）上提供 `default_home`、`PosixProcessGroup` + `_posix_guardian.py`、`fcntl.flock` / `msvcrt` 锁、`renameat2` / `renamex_np` 无替换目录发布、POSIX `dir_fd` (`O_NOFOLLOW`) 固定、`scripts/install-skills.sh`、通用 `py3-none-any` wheel 与 `.github/workflows/posix-ci.yml`。三平台本地全量回归与离线双构建均已通过（macOS 首次 `Sumo` 冷启动探测与仅含 `sumo` 环境的 PDF fixture 自动跳过已修复）；托管 `macos-15` CI 运行器待 GitHub Actions 实跑确认。
+- **ADR 0026 — 跨平台本机宿主支持**：在 Windows、Linux 与 macOS（CPython 3.13）上提供 `default_home`、`PosixProcessGroup` + `_posix_guardian.py`、`fcntl.flock` / `msvcrt` 锁、`renameat2` / `renamex_np` 无替换目录发布、POSIX `dir_fd` (`O_NOFOLLOW`) 固定、`scripts/install-skills.sh`、通用 `py3-none-any` wheel 与 `.github/workflows/posix-ci.yml`。三平台本地全量回归与离线双构建均已通过；公开仓 `acb3119`（[run 51263078407](https://github.com/dlam12138/DFT-Workbench/actions/runs/51263078407)）通过 `ubuntu-24.04` 与首次托管 `macos-15`，`055b169` 通过 `windows-2025`（[run 51267421833](https://github.com/dlam12138/DFT-Workbench/actions/runs/51267421833)）与 `ubuntu-24.04`（[run 51267421754](https://github.com/dlam12138/DFT-Workbench/actions/runs/51267421754)）。
 - **公开催化归档压测与脏数据防护**：完成 5 组 CC BY 4.0 NOMAD 催化归档（36 个纯文本文件、64,261,739 字节，前后 SHA-256 一致）只读回放，加固 `OUTCAR`/`OSZICAR`/`vasprun.xml` 对溢出、`NaN` 与空力块的处理，并新增零原始数据的 [examples/catalysis_audit/](../examples/catalysis_audit/README.md) 与最小脱敏回归 `tests/test_vasp_catalysis_stress.py`。
-- **ADR 0027 — VASP 离子帧与受门禁 `extxyz` 导出**：增量 1 新增只读 `vasp.read_ionic_frames`（多组公开催化归档与本地优化归档共 332 帧逐帧 XML 交叉核对）；增量 2 新增 `data_export.export_extxyz`（公开工具总数 **55**、默认 **23**，`mlip.vasp_extxyz` / `extxyz-1.0`、显式清洗门禁、应力换算 `-0.1 / 160.2176634`、manifest-last no-replace 发布）与 `data_export.validate` 独立语义回读，并修复多离子步共线磁矩清空时序缺陷。
-- **ADR 0028 — 确定性科研工序、任务看板与 Policy Seam**：在不新增插件与 MCP 写工具的前提下落地 `src/dft_workbench/workflows/` 与 `dftw workflow`（`relax_to_static`、`electronic_bundle`、`runs/<task>/` 哈希链事件流、断点 `--resume` 与人工/视觉审批闸），收束 Skills 职责并新增 [LOAD_BEARING_AUDIT](LOAD_BEARING_AUDIT.md) 与 `tests/test_governance_audit.py`。
-- **ADR 0029 — 受控派生输入生成与站端 `POTCAR` 装配**：增量 1 落地离线 `derived_inputs` v1.0 配方（生成前 `pending_approval` 与生成后 `input_review` 双闸、`potcar_file_present=false` 与独立语义验证器）；增量 2 新增 `compute.toml` `potcar_libraries`、只读 `dftw compute check-potcar`、`prepare-derived`、站端按序拼接 `POTCAR`（仅回传元数据与 SHA-256）及 `ComputePlan`/`ResultManifest` schema `4.0` 批量闭环。
+- **ADR 0027 — VASP 离子帧与受门禁 `extxyz` 导出**：增量 1 新增只读 `vasp.read_ionic_frames`（多组公开催化归档与本地优化归档共 332 帧逐帧 XML 交叉核对）；增量 2 新增 `data_export.export_extxyz`（`mlip.vasp_extxyz` / `extxyz-1.0`、显式清洗门禁、应力换算 `-0.1 / 160.2176634`、manifest-last no-replace 发布）与 `data_export.validate` 独立语义回读，并修复多离子步共线磁矩清空时序缺陷。
+- **ADR 0028 — 确定性科研工序、任务看板与 Policy Seam**：落地 `src/dft_workbench/workflows/` 与 `dftw workflow`（`relax_to_static`、`electronic_bundle`、`runs/<task>/` 哈希链事件流、断点 `--resume` 与人工/视觉审批闸），收束 Skills 职责并新增 [LOAD_BEARING_AUDIT](LOAD_BEARING_AUDIT.md) 与 `tests/test_governance_audit.py`。
+- **ADR 0029 — 受控派生输入生成与站端 `POTCAR` 装配**：增量 1 落地离线 `derived_inputs` v1.0 配方（生成前 `pending_approval` 与生成后 `input_review` 双闸、`potcar_file_present=false` 与独立语义验证器）；增量 2 新增 `compute.toml` `potcar_libraries`、只读 `dftw compute check-potcar`、`prepare-derived`、站端按序拼接 `POTCAR`（仅回传元数据与 SHA-256）及 `ComputePlan`/`ResultManifest` schema `4.0` 批量闭环（真实远程 Slurm + PAW 势库联调待独立环境验证）。
+- **ADR 0030 — 只读 MCP 任务看板插件（`workflow_board`）**：新增默认禁用插件（总插件 **12**、总公开工具 **57**、默认 **23**、starter **3**、wheel 运行资源 **37**），仅暴露 `workflow_board.list` 与 `workflow_board.status`；强制冻结工作区快照隔离、过滤人类 `reason`/`note` 及本机绝对路径，并在 `include_events=true` 时核验哈希链与状态链尾。
+- **Skill 强化**：公开 `vasp-research-workflow` 升级至 `0.3.0`，新增阴性反例解读指南、BibTeX 引用与许可/凭据边界文档。
 
 ### v0.4.0 收口与公开归档复验
 

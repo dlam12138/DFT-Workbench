@@ -33,6 +33,7 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
     assert "data_export_export_table" in tool_names
     assert "data_export_export_extxyz" in tool_names
     assert not any(name.startswith("electronic_structure_") for name in tool_names)
+    assert not any(name.startswith("workflow_board_") for name in tool_names)
 
 
 def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Config) -> None:
@@ -50,7 +51,7 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
 
     assert "convergence_analyze" not in names
     assert not any(name.startswith("structure_analysis_") for name in names)
-    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs"])
+    config.set_enabled_plugins(["vasp", "data_export", "electronic_structure", "convergence", "structure_analysis", "catalysis", "thermodynamics", "qe", "sumo", "knowledge", "compute_jobs", "workflow_board"])
     all_enabled = Runtime(config)
     all_names = {tool["name"] for tool in all_enabled.list_tools()}
     assert "convergence_analyze" in all_names
@@ -74,7 +75,9 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     assert "qe_read_scf" in all_names
     assert "qe_read_forces" in all_names
     assert "data_export_export_extxyz" in all_names
-    assert len(all_names) == 55
+    assert "workflow_board_list" in all_names
+    assert "workflow_board_status" in all_names
+    assert len(all_names) == 57
 
     config.set_enabled_plugins(["knowledge"])
     starter = Runtime(config)
