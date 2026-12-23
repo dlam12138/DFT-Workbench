@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import hashlib
 import os
 import re
 import stat
+import sys
 from pathlib import Path, PureWindowsPath
 
 from .errors import ErrorCode, WorkbenchError
@@ -37,6 +39,8 @@ def _get_kernel32() -> ctypes.WinDLL | None:
 
 def _windows_long_path(path: Path) -> Path:
     """Expand 8.3 short names for existing paths; otherwise return the input."""
+    if os.name != "nt":
+        return path
     text = str(path)
     if "~" not in text or not path.exists():
         return path
@@ -216,6 +220,50 @@ def resolve_output_path(output_root: Path, relative: str, *, overwrite: bool = F
     if not _is_within_resolved(root, canonical_path(resolved.parent)):
         raise WorkbenchError(ErrorCode.PATH_OUTSIDE_WORKSPACE, "Output directory escapes the configured output root.")
     return resolved
+
+
+def is_os_root_alias(path: Path) -> bool:
+    """Allow macOS top-level /tmp, /var, and /etc links to /private/* as ancestors only."""
+    if sys.platform != "darwin":
+        return False
+    if path not in {Path("/tmp"), Path("/var"), Path("/etc")}:
+        return False
+    try:
+        return path.is_symlink() and path.resolve() == Path("/private") / path.name
+    except OSError:
+        return False
+
+
+def rename_directory_no_replace(source: Path, destination: Path) -> None:
+    """Publish one directory atomically without replacing an existing file or directory."""
+    if sys.platform == "win32":
+        os.rename(source, destination)
+        return
+    if sys.platform == "linux":
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = getattr(libc, "renameat2", None)
+        if renameat2 is None:
+            raise OSError(errno.ENOSYS, "renameat2 is unavailable")
+        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        renameat2.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
+    elif sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        renamex_np = getattr(libc, "renamex_np", None)
+        if renamex_np is None:
+            raise OSError(errno.ENOSYS, "renamex_np is unavailable")
+        renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        renamex_np.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = renamex_np(os.fsencode(source), os.fsencode(destination), 0x00000004)
+    else:
+        raise OSError(errno.ENOSYS, "No-replace directory rename is unavailable on this platform.")
+    if rc != 0:
+        err = ctypes.get_errno()
+        if err in {errno.EEXIST, errno.ENOTEMPTY}:
+            raise FileExistsError(err, os.strerror(err), str(destination))
+        raise OSError(err, os.strerror(err), str(source), None, str(destination))
 
 
 def sha256_file(path: Path, *, chunk_size: int = 1024 * 1024) -> str:

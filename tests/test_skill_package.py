@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.parse
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS_ROOT = ROOT / "skills"
 INSTALLER = ROOT / "scripts" / "install-skills.ps1"
+SH_INSTALLER = ROOT / "scripts" / "install-skills.sh"
 INSTALLABLE_SKILL = "vasp-research-workflow"
 SKILLS = {
     "vasp-research-workflow": {
@@ -295,5 +297,141 @@ def test_manifest_installer_rejects_path_traversal_without_leaking_sentinel(tmp_
 
     result = _run_installer(executable, source_root, target_dir)
     assert result.returncode != 0
+    assert not target_dir.exists()
+    assert secret.read_text(encoding="utf-8") == "MUST_NOT_LEAK"
+
+
+def _bash() -> str:
+    if os.name == "nt":
+        pytest.skip("install-skills.sh targets POSIX hosts.")
+    executable = shutil.which("bash")
+    if executable is None:
+        pytest.skip("bash is unavailable")
+    return executable
+
+
+def _run_sh_installer(
+    executable: str,
+    source_root: Path,
+    target_dir: Path | None,
+    *arguments: str,
+) -> subprocess.CompletedProcess[str]:
+    command = [executable, str(SH_INSTALLER), "--project-root", str(source_root)]
+    if target_dir is not None:
+        command.extend(["--target-dir", str(target_dir)])
+    command.extend(arguments)
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHON": sys.executable, "HOME": str(source_root)}
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", check=False, env=env, timeout=30)
+
+
+@pytest.mark.subprocess
+def test_posix_shell_installer_list_check_isolation_and_force(tmp_path: Path) -> None:
+    executable = _bash()
+    source_root, package_copy = _copy_workflow_package(tmp_path)
+    target_dir = tmp_path / "host" / "skills" / INSTALLABLE_SKILL
+    source_overlap = _run_sh_installer(executable, source_root, package_copy, "--force")
+    assert source_overlap.returncode != 0
+    assert (package_copy / "SKILL.md").is_file()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.sentinel").write_text("MUST_NOT_LEAK", encoding="utf-8")
+
+    (package_copy / "private-note.sentinel").write_text("MUST_NOT_LEAK", encoding="utf-8")
+    (package_copy / "debug-extra.py").write_text("raise RuntimeError('MUST_NOT_LEAK')\n", encoding="utf-8")
+    os.symlink(outside, package_copy / "unlisted-link", target_is_directory=True)
+
+    listed = _run_sh_installer(executable, source_root, target_dir, "--list")
+    assert listed.returncode == 0, listed.stderr
+    assert INSTALLABLE_SKILL in listed.stdout
+    assert str(target_dir) in listed.stdout
+    assert not target_dir.exists()
+
+    codex_list = _run_sh_installer(executable, source_root, None, "--list", "--codex")
+    assert codex_list.returncode == 0, codex_list.stderr
+    assert str(source_root / ".agents" / "skills" / INSTALLABLE_SKILL) in codex_list.stdout
+    assert not (source_root / ".agents").exists()
+
+    dsh_home = tmp_path / "dsh-home"
+    dsh_list = _run_sh_installer(executable, source_root, None, "--list", "--dsh", "--dsh-home", str(dsh_home))
+    assert dsh_list.returncode == 0, dsh_list.stderr
+    assert str(dsh_home / "skills" / INSTALLABLE_SKILL) in dsh_list.stdout
+    assert not dsh_home.exists()
+
+    installed = _run_sh_installer(executable, source_root, target_dir)
+    assert installed.returncode == 0, installed.stderr
+    expected = _manifest_paths(package_copy)
+    actual = {path.relative_to(target_dir).as_posix() for path in target_dir.rglob("*") if path.is_file()}
+    assert actual == expected
+    assert not (target_dir / "private-note.sentinel").exists()
+    assert not (target_dir / "unlisted-link").exists()
+
+    assert _run_sh_installer(executable, source_root, target_dir, "--check").returncode == 0
+    original_skill_hash = _sha256((target_dir / "SKILL.md").read_bytes())
+
+    (target_dir / "SKILL.md").write_text("tampered\n", encoding="utf-8")
+    assert _run_sh_installer(executable, source_root, target_dir, "--check").returncode != 0
+    assert _run_sh_installer(executable, source_root, target_dir).returncode != 0
+
+    (target_dir / "user-note.txt").write_text("preserve previous directory", encoding="utf-8")
+    source_readme = package_copy / "README.md"
+    source_readme.write_text("updated in isolated source copy\n", encoding="utf-8")
+    assert _run_sh_installer(executable, source_root, target_dir, "--force").returncode != 0
+    assert (target_dir / "user-note.txt").read_text(encoding="utf-8") == "preserve previous directory"
+
+    manifest_path = package_copy / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for entry in manifest["files"]:
+        if entry["path"] == "README.md":
+            normalized = source_readme.read_bytes().replace(b"\r\n", b"\n")
+            entry["sha256"] = _sha256(normalized)
+            entry["sha256_crlf"] = _sha256(normalized.replace(b"\n", b"\r\n"))
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    forced = _run_sh_installer(executable, source_root, target_dir, "--force")
+    assert forced.returncode == 0, forced.stderr
+    assert (target_dir / "README.md").read_text(encoding="utf-8") == "updated in isolated source copy\n"
+    assert _sha256((target_dir / "SKILL.md").read_bytes()) == original_skill_hash
+    assert _run_sh_installer(executable, source_root, target_dir, "--check").returncode == 0
+    backups = list(target_dir.parent.glob(f".{INSTALLABLE_SKILL}.backup-*"))
+    assert len(backups) == 1
+    assert (backups[0] / "user-note.txt").read_text(encoding="utf-8") == "preserve previous directory"
+
+
+@pytest.mark.subprocess
+def test_posix_shell_installer_rejects_escape_and_listed_symlink(tmp_path: Path) -> None:
+    executable = _bash()
+    source_root, package_copy = _copy_workflow_package(tmp_path)
+    target_dir = tmp_path / "host" / INSTALLABLE_SKILL
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "payload.txt"
+    secret.write_text("MUST_NOT_LEAK", encoding="utf-8")
+
+    manifest_path = package_copy / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"].append(
+        {
+            "path": "../outside/payload.txt",
+            "purpose": "temporary path traversal sentinel",
+            "sha256": _sha256(secret.read_bytes()),
+            "sha256_crlf": _sha256(secret.read_bytes().replace(b"\n", b"\r\n")),
+        }
+    )
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    assert _run_sh_installer(executable, source_root, target_dir).returncode != 0
+    assert not target_dir.exists()
+
+    manifest["files"] = [entry for entry in manifest["files"] if entry["path"] != "../outside/payload.txt"]
+    os.symlink(outside, package_copy / "listed-link", target_is_directory=True)
+    manifest["files"].append(
+        {
+            "path": "listed-link/payload.txt",
+            "purpose": "temporary linked-path rejection sentinel",
+            "sha256": _sha256(secret.read_bytes()),
+            "sha256_crlf": _sha256(secret.read_bytes().replace(b"\n", b"\r\n")),
+        }
+    )
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    assert _run_sh_installer(executable, source_root, target_dir).returncode != 0
     assert not target_dir.exists()
     assert secret.read_text(encoding="utf-8") == "MUST_NOT_LEAK"

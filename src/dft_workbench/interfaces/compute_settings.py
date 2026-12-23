@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import tkinter as tk
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -90,8 +91,11 @@ def _run_site_check(
 
 
 def _configure_styles(root: tk.Tk) -> None:
-    font.nametofont("TkDefaultFont", root=root).configure(family="Microsoft YaHei UI", size=10)
-    font.nametofont("TkTextFont", root=root).configure(family="Microsoft YaHei UI", size=10)
+    font_options: dict[str, Any] = {"size": 10}
+    if sys.platform == "win32":
+        font_options["family"] = "Microsoft YaHei UI"
+    font.nametofont("TkDefaultFont", root=root).configure(**font_options)
+    font.nametofont("TkTextFont", root=root).configure(**font_options)
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(".", background="#ffffff", foreground=_INK)
@@ -323,7 +327,7 @@ class _ComputeSettings:
         self.entries["profile_id"][0].configure(state="readonly" if profile_id else "normal")
         self.variables["profile_id"].set(profile_id or "")
         for name, field in ComputeProfile.model_fields.items():
-            if name == "input_sets":
+            if name in {"input_sets", "potcar_libraries"}:
                 continue
             value = getattr(profile, name) if profile else (None if field.is_required() else field.default)
             self.variables[name].set("" if value is None else str(value))
@@ -373,9 +377,13 @@ class _ComputeSettings:
         self._status(message or f"请检查“{label}”中的值。", error=True)
 
     def _form_profile(self) -> ComputeProfile | None:
-        data: dict[str, Any] = {"input_sets": self._input_sets()}
+        existing_profile = self.snapshot.config.profiles.get(self.profile_id) if self.snapshot and self.profile_id else None
+        data: dict[str, Any] = {
+            "input_sets": self._input_sets(),
+            "potcar_libraries": dict(existing_profile.potcar_libraries) if existing_profile is not None else {},
+        }
         for name, field in ComputeProfile.model_fields.items():
-            if name == "input_sets":
+            if name in {"input_sets", "potcar_libraries"}:
                 continue
             text = self.variables[name].get().strip()
             if not text:

@@ -30,6 +30,14 @@ from ...core.models import DatasetColumn, DatasetManifest, Status
 from ...core.security import canonical_path, resolve_within, safe_relative_path
 from .dataset_format import ABS_TOL, REL_TOL, parse_data_bytes, validate_columns
 from .electronic import ELECTRONIC_COLUMNS, ELECTRONIC_SOURCE_ROLES, ElectronicAnalysisV2, validate_electronic_semantics
+from .extxyz import (
+    EXTXYZ_COLUMNS,
+    EXTXYZ_DATASET_KIND,
+    EXTXYZ_FORMAT,
+    ExtxyzEvidenceV2,
+    parse_extxyz_bytes,
+    validate_extxyz_semantics,
+)
 from .table_columns import MAX_BYTES, MAX_MANIFEST, TABLE_COLUMNS, finite_float
 from .table_contract import TABLE_ROLES, TableEvidence, check_sources, valid_source_name
 from .table_validation import validate_table
@@ -37,7 +45,7 @@ from .table_validation import validate_table
 PROTOCOL = "manifest-last-no-replace-v1"
 
 
-_BOUNDED_KINDS = ("electronic_structure.", "table.")
+_BOUNDED_KINDS = ("electronic_structure.", "table.", "mlip.")
 _DEFAULT_MAX_FILE_SIZE_BYTES = 512 * 1024 * 1024
 _MANIFEST_READ_CHUNK = 64 * 1024
 _JSON_NUMBER_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
@@ -90,7 +98,7 @@ class _OutputV2(_StrictModel):
 
 
 class _StagedReadbackV2(_StrictModel):
-    format: Literal["csv", "json"]
+    format: Literal["csv", "json", "extxyz"]
     row_count: StrictInt = Field(gt=0)
     columns: list[StrictStr] = Field(min_length=1, max_length=16)
     rel_tol: float
@@ -120,6 +128,7 @@ class DatasetManifestV2(_StrictModel):
         "electronic_structure.bands", "electronic_structure.d_band_center_summary",
         "table.structure", "table.relaxation", "table.xdatcar", "table.trajectory", "table.bader",
         "table.bader_sites", "table.vibrations", "table.qe_cycles", "table.qe_iterations", "table.qe_forces",
+        "mlip.vasp_extxyz",
     ]
     status: Literal["ok", "partial"]
     columns: list[_ColumnV2] = Field(min_length=1, max_length=16)
@@ -130,10 +139,11 @@ class DatasetManifestV2(_StrictModel):
     operation_id: StrictStr = Field(pattern=r"^[0-9a-f]{32}$")
     publication_protocol: Literal["manifest-last-no-replace-v1"]
     publication_state: Literal["committed"]
-    format: Literal["csv", "json"]
+    format: Literal["csv", "json", "extxyz"]
     staged_numeric_readback: _StagedReadbackV2
     analysis: ElectronicAnalysisV2 | None = None
     table: TableEvidence | None = None
+    extxyz: ExtxyzEvidenceV2 | None = None
 
     @field_validator("created_at")
     @classmethod
@@ -155,6 +165,27 @@ class DatasetManifestV2(_StrictModel):
             raise ValueError("readback columns or format differ")
         if facts.size_bytes != output.size_bytes or facts.sha256 != output.sha256:
             raise ValueError("readback digest differs from output")
+        if self.dataset_kind == EXTXYZ_DATASET_KIND:
+            extxyz = self.extxyz
+            if (
+                extxyz is None
+                or "analysis" in self.model_fields_set
+                or "table" in self.model_fields_set
+                or self.format != EXTXYZ_FORMAT
+                or self.parser_name != "vasp"
+                or self.parser_version != "0.1.0"
+                or self.status != extxyz.scientific_status
+                or facts.row_count != extxyz.kept_frame_count
+                or len(self.source_files) != 1
+                or self.source_files[0].role != "OUTCAR"
+                or [item.model_dump(mode="json") for item in self.columns] != [
+                    item.model_dump(mode="json") for item in EXTXYZ_COLUMNS
+                ]
+            ):
+                raise ValueError("extxyz manifest metadata or column schema differs.")
+            return self
+        if "extxyz" in self.model_fields_set or self.format == EXTXYZ_FORMAT:
+            raise ValueError("Unexpected extxyz metadata or format.")
         if self.dataset_kind in TABLE_COLUMNS:
             table = self.table
             if (table is None or "analysis" in self.model_fields_set or self.parser_version != "0.1.0"
@@ -279,6 +310,7 @@ def build_manifest_v2(
     digest = data_sha256 if data_sha256 is not None else hashlib.sha256(data_bytes).hexdigest()
     electronic = series_name in ELECTRONIC_COLUMNS
     table = series_name in TABLE_COLUMNS
+    extxyz = series_name == EXTXYZ_DATASET_KIND
     payload = {
         "schema_version": "2.0",
         "workbench_version": workbench_version,
@@ -287,7 +319,7 @@ def build_manifest_v2(
         "plugin_version": "0.1.0",
         "parser_name": "qe" if series_name.startswith("table.qe_") else "vasp",
         "parser_version": "vasp-electronic-native-v1" if electronic else "0.1.0",
-        "dataset_kind": series_name if electronic or table else f"vasp.{series_name}",
+        "dataset_kind": series_name if electronic or table or extxyz else f"vasp.{series_name}",
         "status": status.value,
         "columns": [column.model_dump(mode="json") for column in columns],
         "source_files": [item.model_dump() for item in sources],
@@ -314,6 +346,10 @@ def build_manifest_v2(
     }
     if table:
         payload["table"] = analysis
+    if extxyz:
+        if type(analysis) is not dict:
+            raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "extxyz export metadata is missing.")
+        payload["extxyz"] = analysis
     if electronic:
         if type(analysis) is not dict:
             raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "Electronic export analysis metadata is missing.")
@@ -351,27 +387,33 @@ def verify_v2_pair(
         if info.st_size != entry.size_bytes or digest != entry.sha256:
             return False, {"reason": "digest_mismatch", "size_bytes": info.st_size, "sha256": digest}
         series_name = manifest.dataset_kind.removeprefix("vasp.")
-        rows = parse_data_bytes(data, manifest.format, series_name, manifest.columns)
-        if manifest.analysis is not None:
-            rows = validate_electronic_semantics(manifest.dataset_kind, rows, manifest.analysis)
-        if manifest.table is not None:
-            validate_table(series_name, rows, manifest.table, [s.model_dump() for s in manifest.source_files], manifest.warnings)
+        if manifest.extxyz is not None:
+            frames = parse_extxyz_bytes(bytes(data), manifest.extxyz)
+            validate_extxyz_semantics(frames, manifest.extxyz)
+            row_count = len(frames)
+        else:
+            rows = parse_data_bytes(data, manifest.format, series_name, manifest.columns)
+            if manifest.analysis is not None:
+                rows = validate_electronic_semantics(manifest.dataset_kind, rows, manifest.analysis)
+            if manifest.table is not None:
+                validate_table(series_name, rows, manifest.table, [s.model_dump() for s in manifest.source_files], manifest.warnings)
+            row_count = len(rows)
         _snapshot_path_matches(target, identity, data_limit)
         if resolve_within(output_root, entry.relative_path, must_exist=True, must_be_file=True) != target:
             return False, {"reason": "data_changed"}
         facts = manifest.staged_numeric_readback
         if (
-            len(rows) != facts.row_count
+            row_count != facts.row_count
             or facts.size_bytes != info.st_size
             or facts.sha256 != digest
             or facts.columns != [column.name for column in manifest.columns]
         ):
-            return False, {"reason": "readback_facts_mismatch", "row_count": len(rows)}
+            return False, {"reason": "readback_facts_mismatch", "row_count": row_count}
         return True, {
             "relative_path": entry.relative_path,
             "size_bytes": info.st_size,
             "sha256": digest,
-            "row_count": len(rows),
+            "row_count": row_count,
         }
     except (WorkbenchError, OSError, UnicodeError, ValueError, TypeError, RecursionError, ArithmeticError, csv.Error):
         return False, {"reason": "data_unreadable"}

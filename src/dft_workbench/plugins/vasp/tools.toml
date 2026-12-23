@@ -636,3 +636,76 @@ description = "Dataset ID from the previous page. Required for a nonzero offset.
 pattern = "^[0-9a-f]{64}$"
 min_length = 64
 max_length = 64
+
+[tools."vasp.read_ionic_frames"]
+title = "Read OUTCAR ionic frames"
+description = "Read bounded per-ionic-step energies, raw VASP kbar stress, lattice, electronic convergence, magnetization, dirty flags, and optional 128-site Cartesian position/force blocks from OUTCAR only."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_ionic_frames".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_ionic_frames".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_ionic_frames".parameters.start_frame]
+type = "integer"
+description = "First ionic frame in file order, one-based."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."vasp.read_ionic_frames".parameters.end_frame]
+type = "integer"
+description = "Last ionic frame in file order, inclusive. Defaults to the last parsed frame."
+minimum = 1
+maximum = 16384
+
+[tools."vasp.read_ionic_frames".parameters.stride]
+type = "integer"
+description = "Return every nth ionic frame starting at start_frame."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."vasp.read_ionic_frames".parameters.include_sites]
+type = "boolean"
+description = "Include 128-site Cartesian position and force blocks per frame. Defaults to false for compact frame auditing."
+default = false
+
+[tools."vasp.read_ionic_frames".parameters.site_indices]
+type = "array"
+description = "Optional distinct one-based site indices (requires include_sites=true). Defaults to all sites."
+min_items = 1
+max_items = 128
+items = { type = "integer", minimum = 1, maximum = 4096 }
+
+[tools."vasp.read_ionic_frames".parameters.offset]
+type = "integer"
+description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."
+minimum = 0
+maximum = 2000000
+default = 0
+
+[tools."vasp.read_ionic_frames".parameters.limit]
+type = "integer"
+description = "Maximum whole rows to return in this page."
+minimum = 1
+maximum = 256
+default = 64
+
+[tools."vasp.read_ionic_frames".parameters.expected_id]
+type = "string"
+description = "Dataset ID from the previous page. Required for a nonzero offset."
+pattern = "^[0-9a-f]{64}$"
+min_length = 64
+max_length = 64

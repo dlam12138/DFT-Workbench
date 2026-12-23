@@ -33,7 +33,9 @@ _ITERATION_STEP_RE = re.compile(
 _FREE_ENERGY_SECTION_RE = re.compile(
     r"^[ \t]*FREE[ \t]+ENERGIE[ \t]+OF[ \t]+THE[ \t]+ION-ELECTRON[ \t]+SYSTEM\b", re.IGNORECASE
 )
+_STRESS_LINE_RE = re.compile(r"^\s*in\s+kB\s+(.*)$")
 _STRESS_RE = re.compile(r"in\s+kB\s+((?:" + _FLOAT + r"\s+){5}" + _FLOAT + r")")
+_NONFINITE_TOKEN_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:nan|inf|infinity)(?![A-Za-z0-9_])")
 _VERSION_HEADER_RE = re.compile(r"^[ \t]*vasp\.", re.IGNORECASE)
 _VERSION_MARKER_TEXT_RE = re.compile(r"vasp\.", re.IGNORECASE)
 _VERSION_TOKEN_RE = re.compile(
@@ -325,6 +327,7 @@ def parse_outcar_with_identity(
     pending_without: tuple[int, float] | None = None
     force_stress_valid = True
     last_stress_text: str | None = None
+    stress_overflow_seen = False
 
     section_count = 0
     previous_rank: int | None = None
@@ -342,6 +345,9 @@ def parse_outcar_with_identity(
     force_atom_count = 0
     force_max_sq = 0.0
     force_sum_sq = 0.0
+    force_block_corrupted = False
+    last_force_block_corrupted = False
+    corrupted_force_block_seen = False
 
     potcar_blocks: list[dict[str, Any]] = []
     potcar_prefixes: list[str] = []
@@ -407,8 +413,28 @@ def parse_outcar_with_identity(
             force_stress_valid = False
 
         if "kb" in low:
-            for stress_match in _STRESS_RE.finditer(line):
-                last_stress_text = stress_match.group(1)
+            if _STRESS_LINE_RE.match(line) is not None:
+                stress_match = _STRESS_RE.search(line)
+                valid_stress = False
+                if stress_match is not None and "*" not in line and _NONFINITE_TOKEN_RE.search(line) is None:
+                    try:
+                        parsed_stress = [float(value) for value in stress_match.group(1).split()]
+                    except (ValueError, OverflowError):
+                        parsed_stress = []
+                    valid_stress = len(parsed_stress) == 6 and all(math.isfinite(value) for value in parsed_stress)
+                if valid_stress and stress_match is not None:
+                    last_stress_text = stress_match.group(1)
+                else:
+                    last_stress_text = None
+                    stress_overflow_seen = True
+            else:
+                for stress_match in _STRESS_RE.finditer(line):
+                    try:
+                        parsed_stress = [float(value) for value in stress_match.group(1).split()]
+                    except (ValueError, OverflowError):
+                        parsed_stress = []
+                    if len(parsed_stress) == 6 and all(math.isfinite(value) for value in parsed_stress):
+                        last_stress_text = stress_match.group(1)
 
         if "iteration" in low:
             iteration_match = _ITERATION_STEP_RE.match(line)
@@ -494,13 +520,17 @@ def parse_outcar_with_identity(
                 force_atom_count = 0
                 force_max_sq = 0.0
                 force_sum_sq = 0.0
+                force_block_corrupted = False
         elif force_state == 1:
             if line.lstrip().startswith("---"):
                 force_state = 2
         else:
             stripped = line.strip()
             if stripped.startswith("---"):
-                if force_atom_count:
+                if force_block_corrupted:
+                    last_force_block_corrupted = True
+                    corrupted_force_block_seen = True
+                elif force_atom_count:
                     force_blocks.append(
                         {
                             "block": len(force_blocks) + 1,
@@ -509,22 +539,30 @@ def parse_outcar_with_identity(
                             "rms_force_eV_per_A": math.sqrt(force_sum_sq / force_atom_count),
                         }
                     )
-                    force_state = 0
-            else:
-                numbers = _MAGNETIC_NUMBER_RE.findall(stripped)
-                if len(numbers) >= 6:
-                    try:
-                        fx = float(numbers[3])
-                        fy = float(numbers[4])
-                        fz = float(numbers[5])
-                    except ValueError:
-                        pass
+                    last_force_block_corrupted = False
+                force_state = 0
+            elif stripped:
+                if "*" in stripped or _NONFINITE_TOKEN_RE.search(stripped) is not None:
+                    force_block_corrupted = True
+                else:
+                    numbers = _MAGNETIC_NUMBER_RE.findall(stripped)
+                    if len(numbers) < 6:
+                        force_block_corrupted = True
                     else:
-                        sq = fx * fx + fy * fy + fz * fz
-                        force_atom_count += 1
-                        if sq > force_max_sq:
-                            force_max_sq = sq
-                        force_sum_sq += sq
+                        try:
+                            px, py, pz, fx, fy, fz = (float(numbers[i]) for i in range(6))
+                        except (ValueError, OverflowError):
+                            force_block_corrupted = True
+                        else:
+                            sq = fx * fx + fy * fy + fz * fz
+                            new_sum_sq = force_sum_sq + sq
+                            if not all(math.isfinite(val) for val in (px, py, pz, fx, fy, fz, sq, new_sum_sq)):
+                                force_block_corrupted = True
+                            else:
+                                force_atom_count += 1
+                                if sq > force_max_sq:
+                                    force_max_sq = sq
+                                force_sum_sq = new_sum_sq
 
         # POTCAR header metadata tracking
         if "potcar" in low:
@@ -583,15 +621,20 @@ def parse_outcar_with_identity(
                 potcar_current["enmax"] = enmax_val if enmax_val is not None and math.isfinite(enmax_val) and enmax_val > 0 else None
                 potcar_current["valid"] = potcar_current["valid"] and potcar_current["enmax"] is not None
 
-    if force_state == 2 and force_atom_count:
-        force_blocks.append(
-            {
-                "block": len(force_blocks) + 1,
-                "atom_count": force_atom_count,
-                "max_force_eV_per_A": math.sqrt(force_max_sq),
-                "rms_force_eV_per_A": math.sqrt(force_sum_sq / force_atom_count),
-            }
-        )
+    if force_state == 2:
+        if force_block_corrupted:
+            last_force_block_corrupted = True
+            corrupted_force_block_seen = True
+        elif force_atom_count:
+            force_blocks.append(
+                {
+                    "block": len(force_blocks) + 1,
+                    "atom_count": force_atom_count,
+                    "max_force_eV_per_A": math.sqrt(force_max_sq),
+                    "rms_force_eV_per_A": math.sqrt(force_sum_sq / force_atom_count),
+                }
+            )
+            last_force_block_corrupted = False
     if not force_stress_valid:
         force_blocks = []
 
@@ -618,9 +661,12 @@ def parse_outcar_with_identity(
     stress_kbar = None
     if last_stress_text is not None and force_stress_valid:
         try:
-            stress_kbar = [float(value) for value in last_stress_text.split()]
-        except ValueError:
+            parsed_stress = [float(value) for value in last_stress_text.split()]
+        except (ValueError, OverflowError):
             stress_kbar = None
+        else:
+            if len(parsed_stress) == 6 and all(math.isfinite(value) for value in parsed_stress):
+                stress_kbar = parsed_stress
 
     summary_count = len(summary_reported_steps)
     expected_steps = list(range(1, summary_count + 1))
@@ -669,8 +715,16 @@ def parse_outcar_with_identity(
             record["ionic_step_sequence_complete"] = seq_complete
         energy_records[key_name] = built
 
-    final_forces = force_blocks[-1] if force_blocks else None
+    final_forces = None if (not force_blocks or last_force_block_corrupted) else force_blocks[-1]
     warnings = [message for _, message in _WARNING_PATTERNS if message in warning_messages]
+    if stress_overflow_seen and force_stress_valid:
+        warnings.append(
+            "OUTCAR contains a non-finite or overflowed stress tensor record; affected stress values were withheld."
+        )
+    if corrupted_force_block_seen and force_stress_valid:
+        warnings.append(
+            "OUTCAR contains a non-finite or overflowed force block; affected force values were withheld."
+        )
     if not force_stress_valid:
         warnings.insert(
             0, "OUTCAR reports that stress and forces are not correct; force and stress values were withheld."

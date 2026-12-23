@@ -296,7 +296,12 @@ def test_setup_sumo_no_probe_persists_and_reads_back_config(tmp_path: Path) -> N
 
     reopened = Config.load(home=home)
     sumo_options = reopened.raw["plugins"]["sumo"]
-    assert Path(sumo_options["python_executable"]) == Path(sys.executable).resolve()
+    expected_python = (
+        Path(sys.executable).resolve()
+        if sys.platform == "win32"
+        else Path(sys.executable).parent.resolve() / Path(sys.executable).name
+    )
+    assert Path(sumo_options["python_executable"]) == expected_python
     assert sumo_options["timeout_seconds"] == payload["timeout_seconds"]
     assert "sumo" in reopened.enabled_plugins
 
@@ -716,8 +721,10 @@ def _mcp_tool_payload(dftw_home: Path, name: str, arguments: dict) -> dict:
 def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) -> None:
     config = Config.load(home=dftw_home)
     default_python_tools = Workbench(config).list_tools()
-    assert len(default_python_tools) == 21
+    assert len(default_python_tools) == 23
     assert "vasp_check_stage_handoff" in {tool["name"] for tool in default_python_tools}
+    assert "vasp_read_ionic_frames" in {tool["name"] for tool in default_python_tools}
+    assert "data_export_export_extxyz" in {tool["name"] for tool in default_python_tools}
 
     config.set_enabled_plugins(["vasp", "data_export", "compute_jobs"])
     python_tools = Workbench(config).list_tools()
@@ -734,10 +741,8 @@ def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) ->
 
 
 @pytest.mark.subprocess
-@pytest.mark.skipif(os.name != "nt", reason="The local compute workflow is Windows-host only.")
 def test_compute_prepare_result_sets_match_through_all_three_entries(
     dftw_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config = Config.load(home=dftw_home)
@@ -792,7 +797,6 @@ def test_compute_prepare_result_sets_match_through_all_three_entries(
         assert plan["schema_version"] == expected_schema
         assert plan["result_files"] == expected_files
 
-    monkeypatch.setattr(cli, "require_windows_platform", lambda: None)
     for result_set in ("basic", "dos", "band"):
         arguments = dict(common)
         if result_set != "basic":
@@ -824,6 +828,7 @@ def _mcp_tool_payload_with_capture(
     env["DFTW_CONFIG"] = ""
     env["TEMP"] = str(temp_dir)
     env["TMP"] = str(temp_dir)
+    env["TMPDIR"] = str(temp_dir)
     init = (
         json.dumps(
             {
@@ -956,8 +961,10 @@ def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
         assert {"core_echo", "vasp_plugin_info", "data_export_export", "data_export_validate"} <= names
         assert "data_export_export_electronic" in names
         assert "vasp_check_stage_handoff" in names
+        assert "vasp_read_ionic_frames" in names
         assert "data_export_export_table" in names
-        assert len(names) == 21
+        assert "data_export_export_extxyz" in names
+        assert len(names) == 23
         assert not any(name.startswith("electronic_structure_") for name in names)
 
         proc.stdin.write(
@@ -1022,7 +1029,8 @@ def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
         proc.stdin.flush()
         names = {tool["name"] for tool in _read_message(proc)["result"]["tools"]}
-        assert len(names) == 17
+        assert "vasp_read_ionic_frames" in names
+        assert len(names) == 18
         assert "vasp_read_bader" in names
         assert "vasp_read_xdatcar" in names
         assert "vasp_read_vibrations" in names
@@ -2665,3 +2673,109 @@ def test_table_selection_error_is_consistent_across_entry_points(dftw_home: Path
     assert cli.returncode != 0 and mcp["isError"]
     for reply in (result, json.loads(cli.stdout), mcp["structuredContent"], json.loads(mcp["content"][0]["text"])):
         assert reply["status"] == "invalid" and reply["errors"][0]["code"] == "ARGUMENT_INVALID"
+
+
+@pytest.mark.subprocess
+def test_read_ionic_frames_through_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+    root = tmp_path / "ionic"
+    root.mkdir()
+    outcar = (
+        " vasp.6.5.0 16Dec24 complex\n"
+        "   VRHFIN =Cu: d10 s1\n"
+        "   ions per type =              1\n"
+        "   NIONS =      1\n"
+        "   NSW    =      1    number of steps for IOM\n"
+        "   IBRION =      2    ionic relax: 0-MD 1-quasi-New 2-CG\n"
+        "   ISPIN  =      1    spin polarized calculation?\n"
+        "      direct lattice vectors                 reciprocal lattice vectors\n"
+        "      4.000000000  0.000000000  0.000000000     0.250000000  0.000000000  0.000000000\n"
+        "      0.000000000  4.000000000  0.000000000     0.000000000  0.250000000  0.000000000\n"
+        "      0.000000000  0.000000000 10.000000000     0.000000000  0.000000000  0.100000000\n"
+        "--------------------------------------- Iteration      1(   1)  ---------------------------------------\n"
+        "  aborting loop because EDIFF is reached\n"
+        "  in kB       1.00000   2.00000   3.00000   0.00000   0.00000   0.00000\n"
+        " POSITION                                       TOTAL-FORCE (eV/Angst)\n"
+        " -----------------------------------------------------------------------------------\n"
+        "      0.00000      0.00000      2.00000        0.030000     0.040000     0.000000\n"
+        " -----------------------------------------------------------------------------------\n"
+        "  FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n"
+        "  ---------------------------------------------------\n"
+        "  free  energy   TOTEN  =      -5.50000000 eV\n"
+        "  energy  without entropy=     -5.40000000  energy(sigma->0) =     -5.45000000\n"
+        " General timing and accounting informations for this job:\n"
+    )
+    (root / "OUTCAR").write_text(outcar, encoding="utf-8", newline="\n")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+    args = {"workspace_id": "project", "include_sites": True}
+    python = Workbench(config).call_dict("vasp.read_ionic_frames", **args)
+    cli = _run_dftw(dftw_home, "--json", "call", "vasp.read_ionic_frames", "--params", json.dumps(args))
+    assert cli.returncode == 0, cli.stderr
+    mcp = _mcp_tool_payload(dftw_home, "vasp_read_ionic_frames", args)
+    assert python["status"] == "ok"
+    assert json.loads(cli.stdout) == python
+    assert mcp == python
+    assert python["data"]["rows"][0]["forces_eV_per_A"] == [[0.03, 0.04, 0.0]]
+
+
+@pytest.mark.subprocess
+def test_export_extxyz_through_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+    root = tmp_path / "extxyz_src"
+    root.mkdir()
+    outcar = (
+        " vasp.6.5.0 16Dec24 complex\n"
+        "   VRHFIN =Cu: d10 s1\n"
+        "   ions per type =              1\n"
+        "   NIONS =      1\n"
+        "   NSW    =      1    number of steps for IOM\n"
+        "   IBRION =      2    ionic relax: 0-MD 1-quasi-New 2-CG\n"
+        "   ISPIN  =      1    spin polarized calculation?\n"
+        "      direct lattice vectors                 reciprocal lattice vectors\n"
+        "      4.000000000  0.000000000  0.000000000     0.250000000  0.000000000  0.000000000\n"
+        "      0.000000000  4.000000000  0.000000000     0.000000000  0.250000000  0.000000000\n"
+        "      0.000000000  0.000000000 10.000000000     0.000000000  0.000000000  0.100000000\n"
+        "--------------------------------------- Iteration      1(   1)  ---------------------------------------\n"
+        "  aborting loop because EDIFF is reached\n"
+        "  in kB       1.00000   2.00000   3.00000   0.10000   0.20000   0.30000\n"
+        " POSITION                                       TOTAL-FORCE (eV/Angst)\n"
+        " -----------------------------------------------------------------------------------\n"
+        "      0.00000      0.00000      2.00000        0.030000     0.040000     0.000000\n"
+        " -----------------------------------------------------------------------------------\n"
+        "  FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n"
+        "  ---------------------------------------------------\n"
+        "  free  energy   TOTEN  =      -5.50000000 eV\n"
+        "  energy  without entropy=     -5.40000000  energy(sigma->0) =     -5.45000000\n"
+        " General timing and accounting informations for this job:\n"
+    )
+    (root / "OUTCAR").write_text(outcar, encoding="utf-8", newline="\n")
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "data_export"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+
+    def args(entry: str) -> dict:
+        return {"workspace_id": "project", "output_path": f"mlip/{entry}.extxyz"}
+
+    python = Workbench(config).call_dict("data_export.export_extxyz", **args("python"))
+    cli = _run_dftw(dftw_home, "--json", "call", "data_export.export_extxyz", "--params", json.dumps(args("cli")))
+    assert cli.returncode == 0, cli.stderr
+    cli_payload = json.loads(cli.stdout)
+    mcp_payload = _mcp_tool_payload(dftw_home, "data_export_export_extxyz", args("mcp"))
+
+    for entry, payload in (("python", python), ("cli", cli_payload), ("mcp", mcp_payload)):
+        assert payload["status"] == "ok", payload
+        assert payload["data"]["dataset_kind"] == "mlip.vasp_extxyz"
+        assert payload["data"]["frame_count"] == 1
+        assert payload["data"]["output_path"] == f"mlip/{entry}.extxyz"
+        checked = _mcp_tool_payload(
+            dftw_home,
+            "data_export_validate",
+            {"manifest_path": payload["data"]["manifest_path"]},
+        )
+        assert checked["status"] == "ok" and checked["data"]["verified"] is True
+        assert checked["data"]["dataset_kind"] == "mlip.vasp_extxyz"
+
+    bytes_py = (config.security.output_root / "mlip/python.extxyz").read_bytes()
+    bytes_cli = (config.security.output_root / "mlip/cli.extxyz").read_bytes()
+    bytes_mcp = (config.security.output_root / "mlip/mcp.extxyz").read_bytes()
+    assert bytes_py == bytes_cli == bytes_mcp

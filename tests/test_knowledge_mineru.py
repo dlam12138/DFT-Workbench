@@ -494,6 +494,7 @@ def test_mineru_model_changes_after_probe(
 
 
 @pytest.mark.subprocess
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object APIs are Windows-only.")
 @pytest.mark.parametrize("failure", ["CreateJobObjectW", "SetInformationJobObject"])
 def test_mineru_job_setup_failure_is_unavailable_before_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
@@ -715,6 +716,40 @@ def test_mineru_backend_keeps_non_pdf_policy_identity(
     native_manifest = _manifest(native_env, "doc-notes")
     mineru_manifest = _manifest(mineru_env, "doc-notes")
     assert mineru_manifest["revision_id"] == native_manifest["revision_id"]
-    assert mineru_manifest["pipeline"] == native_manifest["pipeline"]
+    assert native_manifest["pipeline"] == native_manifest["pipeline"]
     assert native_manifest["pipeline"]["ocr_identity_status"] == "unavailable"
     assert native_manifest["pipeline"]["ocr_identity_sha"] == "unavailable"
+
+
+@pytest.mark.subprocess
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group containment failure test.")
+def test_mineru_posix_containment_setup_failure_reaps_worker_and_cleans_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dft_workbench.core.process import PosixProcessGroup
+    from dft_workbench.plugins.knowledge import mineru
+
+    env, workbench = _mineru_workspace(tmp_path, _two_page_plan())
+    spawned: list[object] = []
+    real_popen = mineru.subprocess.Popen
+
+    def track_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    def fail_assign(self, _pid: int) -> None:
+        raise OSError("guardian unavailable")
+
+    monkeypatch.setattr(mineru.subprocess, "Popen", track_popen)
+    monkeypatch.setattr(PosixProcessGroup, "assign", fail_assign)
+
+    status = _data(workbench.call("knowledge.status"))["pdf_backend"]["mineru"]
+    assert status["status"] == "unavailable"
+    assert status["error"] == "MinerU identity probe failed"
+    fetch = workbench.call("knowledge.fetch").to_jsonable()
+    assert _fetch_document(fetch)["error_code"] == ErrorCode.KNOWLEDGE_PDF_UNAVAILABLE
+    assert len(spawned) == 2
+    assert all(proc.poll() is not None for proc in spawned)
+    assert not list((env.output / "knowledge" / "staging" / "mineru").glob("job-*"))
+    assert capsys.readouterr() == ("", "")

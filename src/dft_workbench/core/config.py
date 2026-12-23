@@ -15,16 +15,21 @@ from typing import Any
 from .errors import ErrorCode, WorkbenchError
 
 PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-PLATFORM_MESSAGE = "DFT Workbench supports only native Windows local hosts."
+SUPPORTED_PLATFORMS = frozenset({"win32", "linux", "darwin"})
+PLATFORM_MESSAGE = "DFT Workbench supports only Windows, Linux, and macOS local hosts."
 
 
 def running_on_windows() -> bool:
     return sys.platform == "win32"
 
 
-def require_windows_platform() -> None:
+def running_on_supported_platform() -> bool:
+    return sys.platform in SUPPORTED_PLATFORMS
+
+
+def require_supported_platform() -> None:
     """Reject unsupported local hosts before reading config or creating home."""
-    if not running_on_windows():
+    if not running_on_supported_platform():
         raise WorkbenchError(ErrorCode.PLATFORM_UNSUPPORTED, PLATFORM_MESSAGE)
 
 
@@ -32,8 +37,14 @@ def default_home() -> Path:
     override = os.environ.get("DFTW_HOME")
     if override:
         return Path(override).expanduser().resolve()
-    base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return (Path(base) / "dft-workbench").resolve()
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return (Path(base) / "dft-workbench").resolve()
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "dft-workbench").resolve()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base_dir = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
+    return (base_dir / "dft-workbench").resolve()
 
 
 def default_config() -> dict[str, Any]:
@@ -136,7 +147,7 @@ class Config:
 
     @classmethod
     def load(cls, *, home: Path | str | None = None, config_path: Path | str | None = None) -> Config:
-        require_windows_platform()
+        require_supported_platform()
         env_config = os.environ.get("DFTW_CONFIG")
         chosen_config = Path(config_path or env_config).expanduser() if (config_path or env_config) else None
         chosen_home = Path(home).expanduser() if home else None

@@ -69,6 +69,12 @@ def validate_input_set(name: str, path: str) -> None:
     _validate_remote_path(path)
 
 
+def validate_potcar_library(name: str, path: str) -> None:
+    if _ID_RE.fullmatch(name) is None:
+        raise ValueError("potcar library name is invalid")
+    _validate_remote_path(path)
+
+
 class ComputeProfile(StrictModel):
     """One registered Slurm-over-SSH site.
 
@@ -95,6 +101,7 @@ class ComputeProfile(StrictModel):
     )
     max_walltime_min: int = Field(default=1440, ge=1, le=MAX_WALLTIME_MIN, strict=True)
     input_sets: dict[str, str] = Field(default_factory=dict)
+    potcar_libraries: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("host")
     @classmethod
@@ -138,6 +145,15 @@ class ComputeProfile(StrictModel):
             raise ValueError("too many input sets")
         for name, path in value.items():
             validate_input_set(name, path)
+        return dict(value)
+
+    @field_validator("potcar_libraries")
+    @classmethod
+    def _potcar_libraries(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > 32:
+            raise ValueError("too many potcar libraries")
+        for name, path in value.items():
+            validate_potcar_library(name, path)
         return dict(value)
 
     @property
@@ -253,15 +269,36 @@ def load_compute_config(home: Path) -> ComputeConfig:
 def _config_write_lock(path: Path) -> Iterator[None]:
     # Keep the same lock inode across writers. The OS releases the lock on close.
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(".compute-config.lock").open("a+b") as lock:
+    lock_path = path.with_name(".compute-config.lock")
+    if lock_path.is_symlink() or getattr(lock_path, "is_junction", lambda: False)():
+        raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Compute config lock must not be a link.")
+    with lock_path.open("a+b") as lock:
         try:
-            import msvcrt
+            if os.name == "nt":
+                import msvcrt
 
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Another process is saving compute.toml.") from None
-        yield
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                with suppress(OSError):
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                with suppress(OSError):
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def save_compute_config(
@@ -305,6 +342,46 @@ def input_set_or_error(profile: ComputeProfile, input_set_id: str) -> str:
     return path
 
 
+def potcar_library_or_error(profile: ComputeProfile, library_id: str) -> str:
+    path = profile.potcar_libraries.get(library_id) if isinstance(library_id, str) else None
+    if path is None:
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Unknown compute POTCAR library.")
+    return path
+
+
+def derived_profile_snapshot(
+    profile: ComputeProfile, potcar_library_id: str, potcar_library_path: str
+) -> dict[str, Any]:
+    """The exact profile/POTCAR-library fields a schema-4.0 plan and approval bind to."""
+    return {
+        "account": profile.account,
+        "host": profile.host,
+        "identity_file": None if profile.identity_file is None else str(profile.identity_file),
+        "known_hosts": str(profile.known_hosts),
+        "max_memory_mib_per_node": profile.max_memory_mib_per_node,
+        "max_mpi_ranks": profile.max_mpi_ranks,
+        "max_nodes": profile.max_nodes,
+        "max_result_mib": profile.max_result_mib,
+        "max_threads_per_rank": profile.max_threads_per_rank,
+        "max_walltime_min": profile.max_walltime_min,
+        "partition": profile.partition,
+        "port": profile.port,
+        "potcar_library_id": potcar_library_id,
+        "potcar_library_path": potcar_library_path,
+        "remote_run_root": profile.remote_run_root,
+        "timeout_seconds": profile.timeout_seconds,
+        "user": profile.user,
+        "vasp_executable": profile.vasp_executable,
+    }
+
+
+def derived_config_digest(profile: ComputeProfile, potcar_library_id: str) -> str:
+    potcar_library_path = potcar_library_or_error(profile, potcar_library_id)
+    snapshot = derived_profile_snapshot(profile, potcar_library_id, potcar_library_path)
+    payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def profile_snapshot(profile: ComputeProfile, input_set_id: str, input_set_path: str) -> dict[str, Any]:
     """The exact profile/input fields an approval and plan are bound to."""
     return {
@@ -341,6 +418,7 @@ def public_profile(profile_id: str, profile: ComputeProfile) -> dict[str, Any]:
     return {
         "profile_id": profile_id,
         "input_sets": sorted(profile.input_sets),
+        "potcar_libraries": sorted(profile.potcar_libraries),
         "limits": {
             "max_nodes": profile.max_nodes,
             "max_mpi_ranks": profile.max_mpi_ranks,
@@ -387,6 +465,9 @@ schema_version = "1.0"
 #
 # [profiles.example.input_sets]
 # static = "/scratch/researcher/inputs/static"
+#
+# [profiles.example.potcar_libraries]
+# paw_pbe = "/opt/vasp/potpaw_PBE"
 """
 
 

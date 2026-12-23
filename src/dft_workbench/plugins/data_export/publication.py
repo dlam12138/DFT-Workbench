@@ -30,6 +30,17 @@ from .electronic import (
     ELECTRONIC_COLUMNS,
     validate_electronic_semantics,
 )
+from .extxyz import (
+    EXTXYZ_COLUMNS,
+    EXTXYZ_DATASET_KIND,
+    EXTXYZ_FORMAT,
+    ExtxyzEvidenceV2,
+    ExtxyzFrame,
+    compare_extxyz_frames,
+    parse_extxyz_bytes,
+    serialize_extxyz,
+    validate_extxyz_semantics,
+)
 from .manifest import (
     DatasetManifestV2,
     SourceRecord,
@@ -801,6 +812,288 @@ def publish_dataset(
     )
 
 
+def publish_extxyz(
+    *,
+    output_root: Path,
+    data_relative_path: str,
+    frames: list[ExtxyzFrame],
+    evidence: ExtxyzEvidenceV2,
+    status: Status,
+    sources: list[SourceRecord],
+    assumptions: list[str],
+    warnings: list[str],
+    workbench_version: str,
+    recheck_sources: Callable[[], None],
+    max_file_size_bytes: int | None = None,
+) -> PublicationOutcome:
+    """Publish a validated Extended XYZ dataset with ADR 0012 manifest-last no-replace semantics."""
+    operation_id = secrets.token_hex(16)
+    if not frames or status not in {Status.OK, Status.PARTIAL} or status.value != evidence.scientific_status:
+        raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "The extxyz export frames or status are invalid.")
+    if any(type(item) is not str or len(item) > 4000 for item in assumptions + warnings):
+        raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Export assumptions or warnings are invalid.")
+    try:
+        data_bytes = serialize_extxyz(frames, evidence.selection)
+        evidence_payload = evidence.model_dump(mode="json")
+        evidence_bytes = json.dumps(
+            evidence_payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError):
+        raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "extxyz data could not be serialized.") from None
+    data_limit = min(MAX_BYTES, max_file_size_bytes or MAX_BYTES)
+    if len(data_bytes) > data_limit:
+        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The extxyz data exceeds its file-size limit.")
+    manifest_limit = min(MAX_MANIFEST, max_file_size_bytes or MAX_MANIFEST)
+    if len(evidence_bytes) > manifest_limit:
+        raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The extxyz manifest metadata exceeds its size limit.")
+
+    try:
+        data_path, data_relative, manifest_relative, manifest_path = preflight_targets(output_root, data_relative_path)
+    except WorkbenchError as exc:
+        raise WorkbenchError(
+            exc.code,
+            exc.message,
+            details={
+                "operation_id": operation_id,
+                "phase": "target_preflight",
+                "publication_state": "staging",
+                "residuals": [],
+                "cleanup_outcome": "not_started",
+            },
+        ) from None
+
+    root = canonical_path(output_root)
+    operation = _Operation(
+        root,
+        operation_id,
+        data_relative,
+        manifest_relative,
+        data_path,
+        manifest_path,
+        root / f".dftw-export-{operation_id}",
+        root / f".dftw-export-{operation_id}" / "recovery.jsonl",
+    )
+    try:
+        operation.phase = "stage_directory"
+        operation.stage_dir.mkdir(exist_ok=False)
+        operation.stage_dir_record = _OwnedObject.capture(root, operation.stage_dir, directory=True)
+        operation.phase = "recovery_record"
+        initial = {
+            "operation_id": operation_id,
+            "phase": "staging",
+            "publication_state": "staging",
+            "data_path": operation.data_relative_path,
+            "manifest_path": operation.manifest_relative_path,
+            "owned_objects": [operation.stage_dir_record.journal_value()],
+        }
+        initial_bytes = (json.dumps(initial, separators=(",", ":")) + "\n").encode("ascii")
+        operation.journal_record = _write_initial_journal(root, operation.journal_path, initial_bytes)
+        operation.journal_hasher = hashlib.sha256(initial_bytes)
+        _append_journal(operation, "preflight_complete", "staging", [])
+    except Exception:
+        raise _failure(
+            operation,
+            ErrorCode.CONFIG_WRITE_FAILED,
+            "Could not create the publication staging record.",
+            phase=operation.phase,
+            state="staging",
+        ) from None
+
+    stage_data = operation.stage_dir / "data.stage"
+    stage_manifest = operation.stage_dir / "manifest.stage"
+    manifest_payload: dict[str, Any] = {}
+    try:
+        operation.phase = "stage_data_write"
+        operation.data_stage_record = _write_stage_file(root, stage_data, data_bytes)
+        _append_journal(operation, "stage_data_written", "staging", [operation.data_stage_record])
+        operation.phase = "stage_data_readback"
+        stage_bytes = stage_data.read_bytes()
+        reparsed = parse_extxyz_bytes(stage_bytes, evidence)
+        validate_extxyz_semantics(reparsed, evidence)
+        if stage_bytes != data_bytes or not compare_extxyz_frames(frames, reparsed):
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Staged extxyz read-back differs.")
+        operation.phase = "stage_manifest_write"
+        manifest_payload = build_manifest_v2(
+            operation_id=operation_id,
+            workbench_version=workbench_version,
+            series_name=EXTXYZ_DATASET_KIND,
+            fmt=EXTXYZ_FORMAT,
+            status=status,
+            columns=EXTXYZ_COLUMNS,
+            sources=sources,
+            assumptions=assumptions,
+            warnings=warnings,
+            data_relative_path=operation.data_relative_path,
+            data_bytes=data_bytes,
+            row_count=len(frames),
+            analysis=evidence_payload,
+            data_sha256=operation.data_stage_record.sha256 if operation.data_stage_record else None,
+        )
+        manifest_bytes = (
+            json.dumps(manifest_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        ).encode("utf-8")
+        if len(manifest_bytes) > manifest_limit:
+            raise WorkbenchError(ErrorCode.FILE_TOO_LARGE, "The extxyz export manifest exceeds its size limit.")
+        operation.manifest_stage_record = _write_stage_file(root, stage_manifest, manifest_bytes)
+        _append_journal(
+            operation,
+            "staged_verified",
+            "staged_verified",
+            [operation.data_stage_record, operation.manifest_stage_record],
+        )
+        operation.phase = "stage_manifest_readback"
+        parsed = DatasetManifestV2.model_validate(json.loads(stage_manifest.read_text(encoding="utf-8")))
+        if parsed.model_dump(mode="json", exclude_none=True) != manifest_payload or parsed.operation_id != operation_id:
+            raise WorkbenchError(ErrorCode.EXPORT_MANIFEST_INVALID, "Staged manifest read-back differs.")
+    except WorkbenchError as exc:
+        code = exc.code
+        if "readback" in operation.phase:
+            code = ErrorCode.EXPORT_VERIFICATION_FAILED
+        elif operation.phase == "stage_manifest_write" and exc.code not in {
+            ErrorCode.EXPORT_MANIFEST_INVALID, ErrorCode.FILE_TOO_LARGE,
+        }:
+            code = ErrorCode.CONFIG_WRITE_FAILED
+        raise _failure(
+            operation,
+            code,
+            "The staged extxyz export could not be verified or prepared.",
+            phase=operation.phase,
+            state="staging",
+        ) from None
+    except Exception:
+        code = ErrorCode.EXPORT_VERIFICATION_FAILED if "readback" in operation.phase else ErrorCode.CONFIG_WRITE_FAILED
+        raise _failure(
+            operation,
+            code,
+            "The staged extxyz export could not be verified or prepared.",
+            phase=operation.phase,
+            state="staging",
+        ) from None
+
+    operation.publication_state = "staged_verified"
+    final_data_record: _OwnedObject | None = None
+    try:
+        operation.phase = "source_recheck"
+        recheck_sources()
+        operation.phase = "target_recheck"
+        _validate_unoccupied_targets(operation)
+        if operation.data_stage_record is None or not operation.data_stage_record.matches():
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Staged data identity changed.")
+        operation.phase = "data_publish"
+        if operation.data_stage_record.device != operation.data_path.parent.stat().st_dev:
+            raise OSError("cross-volume data publication")
+        try:
+            _link_no_replace(stage_data, data_path)
+        except FileExistsError:
+            raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "An output target was claimed by another operation.") from None
+        operation.data_published = True
+        operation.publication_state = "data_only"
+        _append_journal(operation, "data_published", "data_only", [operation.data_stage_record])
+        final_data_record = _OwnedObject.capture(
+            root,
+            data_path,
+            digest=operation.data_stage_record.sha256,
+            relative_path=operation.data_relative_path,
+        )
+        if final_data_record.identity() != operation.data_stage_record.identity() or not final_data_record.matches():
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Published data identity changed.")
+        operation.phase = "final_data_readback"
+        final_bytes = data_path.read_bytes()
+        if (
+            hashlib.sha256(final_bytes).hexdigest() != operation.data_stage_record.sha256
+            or len(final_bytes) != operation.data_stage_record.size_bytes
+        ):
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Published data differs from staging.")
+
+        operation.phase = "manifest_publish"
+        if operation.manifest_stage_record is None or not operation.manifest_stage_record.matches():
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "Staged manifest identity changed.")
+        guard_parent(root, operation.manifest_relative_path, manifest_path)
+        if os.path.lexists(manifest_path):
+            raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "The manifest target was claimed by another operation.")
+        if operation.manifest_stage_record.device != manifest_path.parent.stat().st_dev:
+            raise OSError("cross-volume manifest publication")
+        try:
+            _link_no_replace(stage_manifest, manifest_path)
+        except FileExistsError:
+            raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "The manifest target was claimed by another operation.") from None
+        operation.manifest_published = True
+        operation.publication_state = "committed"
+        _append_journal(
+            operation,
+            "manifest_committed",
+            "committed",
+            [operation.data_stage_record, operation.manifest_stage_record],
+        )
+
+        operation.phase = "final_pair_verification"
+        manifest_raw = manifest_path.read_bytes()
+        final_manifest = DatasetManifestV2.model_validate(json.loads(manifest_raw.decode("utf-8")))
+        pair_ok, _pair = verify_v2_pair(
+            root, manifest_relative, final_manifest, max_file_size_bytes=max_file_size_bytes,
+        )
+        final_manifest_record = _OwnedObject.capture(
+            root,
+            manifest_path,
+            digest=_hash_bytes(manifest_raw),
+            relative_path=operation.manifest_relative_path,
+        )
+        if (
+            final_manifest.operation_id != operation_id
+            or final_data_record is None
+            or not final_data_record.matches()
+            or not _same_identity(final_data_record, data_path)
+            or not final_manifest_record.matches()
+            or operation.manifest_stage_record is None
+            or final_manifest_record.identity() != operation.manifest_stage_record.identity()
+            or final_manifest_record.sha256 != operation.manifest_stage_record.sha256
+            or not pair_ok
+        ):
+            operation.publication_state = "committed_unverified"
+            raise WorkbenchError(ErrorCode.EXPORT_VERIFICATION_FAILED, "The committed extxyz pair could not be verified.")
+        _append_journal(
+            operation,
+            "verified",
+            "committed",
+            [operation.data_stage_record, operation.manifest_stage_record],
+        )
+    except WorkbenchError as exc:
+        code = exc.code
+        if operation.phase in {"final_data_readback", "final_pair_verification"}:
+            code = ErrorCode.EXPORT_VERIFICATION_FAILED
+        state = "committed_unverified" if operation.manifest_published else operation.publication_state
+        raise _failure(
+            operation,
+            code,
+            "The extxyz publication did not complete verification.",
+            phase=operation.phase,
+            state=state,
+        ) from None
+    except Exception:
+        code = ErrorCode.EXPORT_VERIFICATION_FAILED if operation.phase in {"final_data_readback", "final_pair_verification"} else ErrorCode.CONFIG_WRITE_FAILED
+        state = "committed_unverified" if operation.manifest_published else operation.publication_state
+        raise _failure(
+            operation,
+            code,
+            "The extxyz publication did not complete verification.",
+            phase=operation.phase,
+            state=state,
+        ) from None
+
+    cleanup, residuals = _cleanup_staging(operation, keep_recovery=False)
+    return PublicationOutcome(
+        operation_id=operation_id,
+        data_relative_path=operation.data_relative_path,
+        manifest_relative_path=operation.manifest_relative_path,
+        data_sha256=operation.data_stage_record.sha256 or "",
+        manifest_sha256=operation.manifest_stage_record.sha256 or "",
+        manifest=manifest_payload,
+        row_count=len(frames),
+        cleanup_outcome=cleanup,
+        residuals=residuals,
+    )
+
+
 __all__ = [
     "DatasetManifestV2",
     "PublicationOutcome",
@@ -810,6 +1103,7 @@ __all__ = [
     "normalize_series",
     "parse_data_bytes",
     "publish_dataset",
+    "publish_extxyz",
     "validate_manifest_file",
     "validate_rows",
     "validate_source_records",

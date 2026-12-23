@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from ...compute_admin.config import (
     config_digest,
+    derived_config_digest,
     input_set_or_error,
     load_compute_config,
     profile_or_error,
@@ -114,7 +115,13 @@ class ComputeJobsService:
         config_matches = False
         if profile is not None:
             try:
-                config_matches = config_digest(profile, plan.input_set_id) == plan.config_digest
+                if plan.schema_version == "4.0":
+                    assert plan.derived_input is not None
+                    config_matches = (
+                        derived_config_digest(profile, plan.derived_input.potcar_library_id) == plan.config_digest
+                    )
+                else:
+                    config_matches = config_digest(profile, plan.input_set_id) == plan.config_digest
             except WorkbenchError:
                 config_matches = False
 
@@ -123,7 +130,7 @@ class ComputeJobsService:
             "profile_id": plan.profile_id,
             "input_set_id": plan.input_set_id,
             "schema_version": plan.schema_version,
-            "result_set": result_set_for_schema(plan.schema_version),
+            "result_set": result_set_for_schema(plan.schema_version, plan.result_set),
             "result_files": list(plan.result_files),
             "resources": plan.resources.model_dump(mode="json"),
             "job_name": plan.job_name,

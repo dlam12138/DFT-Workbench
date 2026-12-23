@@ -1722,7 +1722,7 @@ def test_publication_renames_verified_staging_in_one_step(
     _artifact, service = _terminal_run(config, fake)
     result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
     staging_dir = output_root / COMPUTE_DIR / STAGING_DIR
-    real_rename = os.rename
+    real_rename = service_module._rename_directory_no_replace
     calls: list[tuple[Path, Path]] = []
 
     def checked_rename(source: Any, target: Any) -> None:
@@ -1738,7 +1738,7 @@ def test_publication_renames_verified_staging_in_one_step(
         assert {item.name for item in manifest.files} == set(RESULT_FILES)
         real_rename(source_path, target_path)
 
-    monkeypatch.setattr(service_module.os, "rename", checked_rename)
+    monkeypatch.setattr(service_module, "_rename_directory_no_replace", checked_rename)
     summary = service.fetch(RUN_ID)
     assert summary["status"] == "complete"
     assert len(calls) == 1
@@ -1757,19 +1757,19 @@ def test_interrupted_publication_leaves_no_partial_final_directory(
     _artifact, service = _terminal_run(config, fake)
     result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
     staging_dir = output_root / COMPUTE_DIR / STAGING_DIR
-    real_rename = os.rename
+    real_rename = service_module._rename_directory_no_replace
 
     def interrupted_rename(source: Any, target: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(service_module.os, "rename", interrupted_rename)
+    monkeypatch.setattr(service_module, "_rename_directory_no_replace", interrupted_rename)
     with pytest.raises(KeyboardInterrupt):
         service.fetch(RUN_ID)
     assert not result_dir.exists()
     assert not any(staging_dir.iterdir())
 
     # An ordinary retry after the interruption publishes the complete result.
-    monkeypatch.setattr(service_module.os, "rename", real_rename)
+    monkeypatch.setattr(service_module, "_rename_directory_no_replace", real_rename)
     summary = service.fetch(RUN_ID)
     assert summary["status"] == "complete"
     assert (result_dir / "manifest.json").is_file()
@@ -1837,7 +1837,7 @@ def test_failed_publication_never_removes_foreign_content(
     fake = FakeAdapter(files=_complete_files())
     _artifact, service = _terminal_run(config, fake)
     result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
-    real_rename = os.rename
+    real_rename = service_module._rename_directory_no_replace
 
     def contended_rename(source: Any, target: Any) -> None:
         # Another writer wins the destination before this process renames.
@@ -1846,7 +1846,7 @@ def test_failed_publication_never_removes_foreign_content(
         (target_path / "foreign.txt").write_bytes(b"not ours\n")
         real_rename(source, target)
 
-    monkeypatch.setattr(service_module.os, "rename", contended_rename)
+    monkeypatch.setattr(service_module, "_rename_directory_no_replace", contended_rename)
     with pytest.raises(WorkbenchError) as exc:
         service.fetch(RUN_ID)
     assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
@@ -1854,6 +1854,22 @@ def test_failed_publication_never_removes_foreign_content(
     assert [path.name for path in result_dir.iterdir()] == ["foreign.txt"]
     assert (result_dir / "foreign.txt").read_bytes() == b"not ours\n"
     assert not any((output_root / COMPUTE_DIR / STAGING_DIR).iterdir())
+
+
+def test_publication_refuses_to_replace_existing_empty_directory(tmp_path: Path) -> None:
+    config, _home, output_root = _make_environment(tmp_path)
+    fake = FakeAdapter(files=_complete_files())
+    _artifact, service = _terminal_run(config, fake)
+    result_dir = output_root / COMPUTE_DIR / RESULTS_DIR / RUN_ID
+    result_dir.mkdir(parents=True)
+
+    with pytest.raises(WorkbenchError) as exc:
+        service.fetch(RUN_ID)
+    assert exc.value.code == ErrorCode.COMPUTE_RESULT_INVALID
+    assert result_dir.is_dir()
+    assert list(result_dir.iterdir()) == []
+    staging_dir = output_root / COMPUTE_DIR / STAGING_DIR
+    assert not staging_dir.exists() or not any(staging_dir.iterdir())
 
 
 def test_existing_verified_result_backfills_a_missing_ledger_record(

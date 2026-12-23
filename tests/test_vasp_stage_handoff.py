@@ -223,7 +223,7 @@ def test_structure_handoff_requires_byte_identity(config: Config, tmp_path: Path
     if difference == "single_byte":
         content = content.replace(b"5.43", b"5.44", 1)
     else:
-        content = content.replace(b"\r\n", b"\n")
+        content = content.replace(b"\r\n", b"\n") if b"\r\n" in content else content.replace(b"\n", b"\r\n")
     target_poscar.write_bytes(content)
 
     result = _call(workbench)

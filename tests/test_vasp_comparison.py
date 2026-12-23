@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -710,16 +711,27 @@ def test_failed_third_input_is_retained_and_cannot_license_group(config: Config,
 
 def test_duplicate_canonical_directories_are_invalid(config: Config, tmp_path: Path) -> None:
     root = tmp_path / "synthetic"
-    root.mkdir()
-    write_calc(root, "calc-a")
-    write_calc(root, "calc-b")
-    result = workbench(config, root).call(
+    nest = root / "nest"
+    nest.mkdir(parents=True)
+    write_calc(nest, "calc-a")
+    write_calc(nest, "calc-b")
+    app = workbench(config, root)
+    result = app.call(
         "vasp.compare_calculations",
         workspace_id="project",
-        calculation_paths=["calc-a", "CALC-A"],
+        calculation_paths=["nest/calc-a", r"nest\calc-a"],
     )
     assert result.status.value == "invalid"
     assert result.errors[0].code == "ARGUMENT_INVALID"
+
+    if os.name == "nt" or (nest / "CALC-A").exists():
+        case_result = app.call(
+            "vasp.compare_calculations",
+            workspace_id="project",
+            calculation_paths=["nest/calc-a", "nest/CALC-A"],
+        )
+        assert case_result.status.value == "invalid"
+        assert case_result.errors[0].code == "ARGUMENT_INVALID"
 
 
 def test_explicit_energy_quantity_missing_stays_unknown(config: Config, tmp_path: Path) -> None:

@@ -337,7 +337,7 @@ def _identities(base: Path, files: dict[str, Path | None]) -> dict[str, tuple[in
         except FileNotFoundError:
             raise _changed() from None
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                or (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))):
             raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Static inputs require unambiguous regular files.")
         result[name] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
     return result

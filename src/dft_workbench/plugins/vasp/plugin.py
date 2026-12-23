@@ -9,6 +9,7 @@ from ...core.models import ResultEnvelope
 from ...core.registry import CommandRegistry
 from .bader import read_bader
 from .electronic import read_doscar, read_eigenval, read_electronic_context, read_procar
+from .ionic_frames import read_ionic_frames
 from .services import ServiceResult, VaspService
 from .stage_handoff import check_stage_handoff
 from .static_terms import audit_static_terms
@@ -18,6 +19,7 @@ from .vibrations import read_vibrations
 
 CAPABILITIES = [
     "read_bader",
+    "read_ionic_frames",
     "read_xdatcar",
     "read_vibrations",
     "scan_workspace",
@@ -136,6 +138,7 @@ def register(registry: CommandRegistry, context: PluginContext) -> None:
     registry.command("vasp.audit_static_terms", audit_static_terms, description="Audit neutral static energy terms before chemistry checks.")
     registry.command("vasp.read_vibrations", read_vibrations, description="Read OUTCAR vibration modes.")
     registry.command("vasp.read_xdatcar", read_xdatcar, description="Read saved XDATCAR configurations.")
+    registry.command("vasp.read_ionic_frames", read_ionic_frames, description="Read bounded OUTCAR ionic frames with energies, forces, stress, convergence, and dirty flags.")
     registry.command("vasp.read_bader", read_bader, description="Read a Bader ACF.dat summary.")
     registry.command("vasp.read_structure", read_structure, description="Read one structure and its direct-coordinate constraints.")
     registry.command("vasp.read_electronic_context", read_electronic_context, description="Read bounded VASP electronic calculation context without touching POTCAR.")

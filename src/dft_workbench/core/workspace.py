@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 from .errors import ErrorCode, WorkbenchError
@@ -37,12 +38,36 @@ def validate_workspace_id(workspace_id: str) -> str:
 
 
 def _is_lock_contention(error: OSError) -> bool:
-    return error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or getattr(error, "winerror", None) in {32, 33}
+    return error.errno in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK} or getattr(error, "winerror", None) in {32, 33}
+
+
+def _lock_fd_nonblocking(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_fd(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
 def workspace_registry_lock(home: Path) -> Iterator[None]:
-    """Serialize workspace metadata updates across threads and Windows processes."""
+    """Serialize workspace metadata updates across threads and local processes."""
     deadline = time.monotonic() + WORKSPACE_REGISTRY_LOCK_TIMEOUT_SECONDS
     normalized_home = canonical_path(home)
     key = os.path.normcase(str(normalized_home))
@@ -70,12 +95,9 @@ def workspace_registry_lock(home: Path) -> Iterator[None]:
             if handle.tell() == 0:
                 handle.write(b"\0")
                 handle.flush()
-            import msvcrt
-
             while True:
-                handle.seek(0)
                 try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    _lock_fd_nonblocking(handle)
                     break
                 except OSError as exc:
                     if not _is_lock_contention(exc):
@@ -93,8 +115,7 @@ def workspace_registry_lock(home: Path) -> Iterator[None]:
                 yield
             finally:
                 depths.pop(key, None)
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                _unlock_fd(handle)
     except OSError:
         raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not lock the workspace registry.") from None
     finally:

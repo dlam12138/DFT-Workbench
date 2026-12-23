@@ -28,9 +28,10 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
         "vasp_check_stage_handoff",
     } <= {tool["name"] for tool in runtime.list_tools()}
     tool_names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(tool_names) == 21
+    assert len(tool_names) == 23
     assert "data_export_export_electronic" in tool_names
     assert "data_export_export_table" in tool_names
+    assert "data_export_export_extxyz" in tool_names
     assert not any(name.startswith("electronic_structure_") for name in tool_names)
 
 
@@ -38,7 +39,7 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure"])
     runtime = Runtime(config)
     names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(names) == 25
+    assert len(names) == 27
     assert {
         "electronic_structure_dos",
         "electronic_structure_bands",
@@ -65,13 +66,15 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     assert "thermodynamics_harmonic" in all_names
     assert "thermodynamics_ideal_gas" in all_names
     assert "vasp_read_xdatcar" in all_names
+    assert "vasp_read_ionic_frames" in all_names
     assert "structure_analysis_trajectory" in all_names
     assert "vasp_read_bader" in all_names
     assert "structure_analysis_bader_sites" in all_names
     assert "qe_inspect_calculation" in all_names
     assert "qe_read_scf" in all_names
     assert "qe_read_forces" in all_names
-    assert len(all_names) == 53
+    assert "data_export_export_extxyz" in all_names
+    assert len(all_names) == 55
 
     config.set_enabled_plugins(["knowledge"])
     starter = Runtime(config)

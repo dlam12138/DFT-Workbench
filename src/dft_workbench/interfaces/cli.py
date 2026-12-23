@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..core.config import Config, require_windows_platform
+from ..core.config import Config, require_supported_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.models import ResultEnvelope
 from ..core.runtime import Runtime
@@ -85,6 +85,9 @@ from .cli_knowledge import (
 )
 from .cli_knowledge import (
     register_knowledge_parser,
+)
+from .cli_workflow import (
+    register_workflow_parser,
 )
 
 
@@ -191,6 +194,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     register_compute_parser(groups)
     register_knowledge_parser(groups)
+    register_workflow_parser(groups)
     return parser
 
 
@@ -436,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        require_windows_platform()
+        require_supported_platform()
         return int(args.func(args))
     except WorkbenchError as exc:
         # The MCP stdio entry owns stdout: even an explicit --json must not

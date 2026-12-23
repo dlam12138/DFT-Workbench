@@ -12,11 +12,11 @@
 
 科学调用的公共执行路径是 `Runtime.call`。Python/CLI 可以访问已注册的本地管理命令；MCP 只能调用当前工具声明中的命令，不开放通用 `call` 工具。插件间 `PluginContext.call(name, **params)` 经 `Runtime.call_native` 共用 registry/参数规范化，返回 handler 原值，不保证一定是 ResultEnvelope。插件作者另读 [PLUGINS](PLUGINS.md)。
 
-三个入口的本机宿主都只支持原生 Windows（CPython 3.13）。`Config.load` 在读取配置文件前、
-`Runtime.__init__` 在创建 home 前、CLI/MCP 在分派前统一检查平台；其他平台返回稳定错误码
+三个入口的本机宿主支持 Windows、Linux 与 macOS（CPython 3.13）。`Config.load` 在读取配置文件前、
+`Runtime.__init__` 在创建 home 前、CLI/MCP 在分派前统一检查平台；其他操作系统返回稳定错误码
 `PLATFORM_UNSUPPORTED`，不读取或写入配置、不创建 home、不启动子进程。MCP stdio 入口失败时
-stdout 为空（含显式顶层 `--json`），普通 `--json` 调用仍得到 JSON 错误对象。该限制只针对
-本机实现；远端 Slurm 仍通过 Windows OpenSSH 使用 POSIX/Bash 脚本。[ADR 0014](adr/0014-windows-host-only.md)
+stdout 为空（含显式顶层 `--json`），普通 `--json` 调用仍得到 JSON 错误对象。远端 Slurm 继续
+通过本机 OpenSSH 使用 POSIX/Bash 脚本。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 ### Python 门面
 
@@ -53,13 +53,13 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 ### 配置和路径
 
-`--config` / Python config_path 优先于 `DFTW_CONFIG`；home 显式参数优先于默认 home 选择。显式 config 与 home 可以同时指定：前者决定读取文件，后者决定运行数据基准。省略 home 时依次使用 `DFTW_HOME`、`%APPDATA%\dft-workbench`、`Path.home()/AppData/Roaming/dft-workbench`；不再使用 `~/.config`。不要在一次性验证中无意复用生产 home。
+`--config` / Python config_path 优先于 `DFTW_CONFIG`；home 显式参数优先于默认 home 选择。显式 config 与 home 可以同时指定：前者决定读取文件，后者决定运行数据基准。省略 home 时先看 `DFTW_HOME`，否则按操作系统选用 Windows `%APPDATA%\dft-workbench`（或 `Path.home()/AppData/Roaming/dft-workbench`）、macOS `~/Library/Application Support/dft-workbench` 或 Linux 绝对路径 `$XDG_CONFIG_HOME/dft-workbench`（回退 `~/.config/dft-workbench`）。不要在一次性验证中无意复用生产 home。
 
 模型源文件参数使用 `workspace_id` 加相对路径；允许根目录的字段用 `.`，文件字段需具体文件。所有返回的 output/manifest 路径相对 `security.output_root`，不是 cwd。工作区注册/插件启停是受信本地管理流程，不能从模型工具扩权。各路径守卫和限额见 [SECURITY](SECURITY.md)。
 
 ## 2. 当前模型工具索引
 
-十一个内置插件全部启用时，此表对应 53 个工具。默认配置启用 vasp/data_export，共 21 个工具并包含原生结构、轨迹、Bader 表、振动、电子结构读取、阶段交接检查及电子与科学表导出入口。分析插件由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
+十一个内置插件全部启用时，此表对应 55 个工具。默认配置启用 vasp/data_export，共 23 个工具并包含原生结构、离子帧、轨迹、Bader 表、振动、电子结构读取、阶段交接检查、电子与科学表导出及受门禁 `extxyz` 导出入口。分析插件由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
 
 | 命令 | Schema 必填参数 | 返回与重要约定 |
 |---|---|---|
@@ -83,6 +83,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `vasp.read_bader` | workspace_id | 读取 ACF.dat 原子积分并检查打印总量与真空项 |
 | `structure_analysis.bader_sites` | workspace_id, source, length_unit, density_kind | 按给定结构顺序核对位置、体积及分区积分 |
 | `vasp.read_xdatcar` | workspace_id | 分页读取 XDATCAR 中指定帧和位点的分数坐标及逐帧晶格 |
+| `vasp.read_ionic_frames` | workspace_id | 分页读取 OUTCAR 逐离子步能量、原始 kbar 应力、晶胞、电子收敛、磁矩、脏帧标记及可选 128 位点坐标/受力块 |
 | `structure_analysis.trajectory` | workspace_id | 按保存帧计算内部位移、累计路程和可选位点对距离 |
 | `vasp.read_structure` | workspace_id | 分页读取指定 POSCAR 或 CONTCAR 位点、晶格与选择性动力学标志 |
 | `structure_analysis.distance` | workspace_id, site_a, site_b | 最短周期距离，或指定第二个位点的整数平移 image |
@@ -101,6 +102,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `data_export.export` | workspace_id, series_name, format | 三类序列，csv/json；output_path 可选；返回 manifest、行数与回读结果 |
 | `data_export.export_table` | workspace_id, dataset, format | 导出十种固定的[科学数据表](#科学数据表导出)，附来源、单位和独立校验清单 |
 | `data_export.export_electronic` | workspace_id, dataset, format | 导出 dos/pdos/bands/d_band_center_summary；类型化分析参数按 dataset 选择，csv/json + 严格 V2 manifest |
+| `data_export.export_extxyz` | workspace_id | 经 `vasp.read_ionic_frames` 读取 OUTCAR 离子帧，施加显式 MLIP 门禁并将 kbar 应力换算为 `eV/A^3`，发布 `extxyz` + 严格 V2 清单与独立回读 |
 | `data_export.validate` | manifest_path | manifest 结构及输出文件 size/SHA256，verified 与科学 status 分开 |
 | `sumo.capabilities` | 无 | 安装后端、固定 API 签名/参数 disposition、code/input 范围与限制 |
 | `sumo.plot` | workspace_id, plot_types | 旧五图；band_path/dos_path/scf_path 按请求组合要求；原公共 SCF/显式参考契约 |
@@ -176,6 +178,15 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
   `table_semantics_invalid`。上游固定错误仍可返回。超字节预算为 `FILE_TOO_LARGE`。
 - 成功结果给出 `row_count`、`columns`、两条相对路径及 SHA-256、`manifest`、`verification` 和 `publication`。
   [字段及独立核对](DATA_SCHEMA.md#科学数据表)与[示例](CLI.md#导出科学数据表)给出读取办法。
+
+### 受门禁 `extxyz` 导出
+
+`data_export.export_extxyz(workspace_id, ...)` 仅通过 `PluginContext.call` 消费 `vasp.read_ionic_frames`（只读 `OUTCAR`），施加显式清洗门禁（`require_electronic_converged`、`require_valid_forces`、`require_valid_stress`、`exclude_truncated_final_step`、`max_force_ev_per_a`、`min_energy_ev`/`max_energy_ev`、`min_magnetization_mub`/`max_magnetization_mub`），并将 VASP `in kB` 应力显式转换为 ASE/MACE 惯例的 `eV/Å³`（系数 `-0.1 / 160.2176634`）。
+
+- 必填 `workspace_id`；`calculation_path` 默认 `.`，`output_path` 默认 `exports/<workspace>/<calculation>/ionic_frames.extxyz`。
+- 能量定义由 `energy_quantity` 显式指定（默认 `energy_sigma_to_zero_eV`），缺失时拒收而不隐式回退。支持 `energy_key`/`forces_key`/`stress_key`（默认或 `REF_*`）与 `pbc`。
+- 全部选定帧未通过门禁时返回 `CALCULATION_INVALID`（`reason="no_passing_frames"`）且不创建输出目录或暂存文件；任意帧被过滤、上游存在警告、非 `observed_supported` 版本或应力覆盖不一致时返回 `status="partial"`。
+- 发布沿用 [ADR 0012](adr/0012-data-export-publication.md) 的 `manifest-last-no-replace-v1` 协议；`data_export.validate` 独立解析 `extxyz` 并校验帧数、元素序列、能量、最大受力、对称应力与门禁约束。字段定义见 [DATA_SCHEMA](DATA_SCHEMA.md#受门禁-extxyz-导出)。
 
 ### Dataset export publication
 
@@ -426,6 +437,16 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 源格式、续页或搜索范围不符时返回 `CALCULATION_INVALID`，详见
 [数据及限制](DATA_SCHEMA.md#轨迹检查) · [命令示例](CLI.md#轨迹检查)。
 
+### 离子帧读取
+
+`vasp.read_ionic_frames` 只读取指定计算目录的单个 `OUTCAR`（绝不触碰 `POTCAR`/`WAVECAR`/`CHGCAR`/`CHG`），
+接受 `workspace_id`、`calculation_path`（默认 `.`）、`start_frame`（默认 1）、`end_frame`（默认末帧）、
+`stride`（默认 1）、`include_sites`（默认 `false`）、`site_indices`（仅 `include_sites=true` 时允许，1–128 个不同位点）
+及通用分页参数 `offset`/`limit`/`expected_id`。`include_sites=false` 返回紧凑逐帧审计行；
+`include_sites=true` 按最多 128 位点分块返回笛卡尔坐标与逐原子受力，保留 VASP 原始 `in kB` 应力符号与三套独立能量定义。
+拼接多次运行返回 `CALCULATION_INVALID/frames_multiple_runs`；详见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) ·
+[数据契约](DATA_SCHEMA.md#离子帧读取) · [命令示例](CLI.md#离子帧读取)。
+
 ### 结构分析
 
 `vasp.read_structure` 和 `structure_analysis.*` 均接受 `calculation_path`（默认 `.`）。
@@ -467,6 +488,8 @@ VASP 作业的配置、站点检查、批准与 SSH 操作通过受信本机 CLI
 `dftw compute analyze-scan` 在本机核验已发布归档，随后用临时只读工作区调用 `convergence.analyze`。CLI 将作业号作为相对计算路径，科学参数使用现有工具声明验证。调用期间的工作区仅供这次本机分析使用。[用法](COMPUTE_JOBS.md#按作业号分析收敛扫描) · [结果和错误](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
 
 本机 `dftw --json compute list-scan-reports` 返回当前输出根中的报告摘要，支持用 `--after NAME` 翻页。将返回的报告名传给 `dftw compute verify-scan-report NAME` 可核验完整报告，加 `--verify-inputs` 时也核对本机作业归档。[查找报告](COMPUTE_JOBS.md#查找扫描报告) · [返回字段](DATA_SCHEMA.md#扫描报告schema-10)
+
+受信本机 `dftw workflow`（`prepare`、`approve`、`reject`、`run`、`review`、`link-run`、`status`、`list`、`verify`）编排版本化确定性科研工序并维护 `runs/<task>/` 研究任务看板；它不属于 54 个 MCP 模型工具，未来如需模型观察任务板仅允许另立提案暴露只读投影。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)
 
 `compute analyze-scan --watch` 可先按现有作业回执跟踪和取回。只有整组作业完成并通过归档验证后才调用科学分析。JSON 同时返回跟踪摘要和科学信封。[跟踪分析用法](COMPUTE_JOBS.md#按作业号分析收敛扫描)
 

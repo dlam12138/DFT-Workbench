@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "case_id": "catalysis_audit",
+  "description": "Zero-raw-data reproducible catalysis stress audit catalog referencing public CC-BY-4.0 NOMAD VASP archives.",
+  "plain_text_allowlist": [
+    "INCAR",
+    "KPOINTS",
+    "POSCAR",
+    "CONTCAR",
+    "OSZICAR",
+    "OUTCAR",
+    "vasprun.xml",
+    "XDATCAR"
+  ],
+  "forbidden_patterns": [
+    "POTCAR*",
+    "WAVECAR",
+    "CHGCAR",
+    "CHG"
+  ],
+  "default_max_file_mb": 64,
+  "entries": [
+    {
+      "slug": "ruo2_co2rr_ocho",
+      "entry_id": "--3hBedCnC_eq9u5WzE3DpxnLsO6",
+      "upload_id": "qM7AMKciQ7GRVR8rCNm0mw",
+      "raw_dir": "CO2RR-ruo2-COspectator/3co-bcc/ocho",
+      "license": "CC BY 4.0",
+      "system": "CO2RR *OCHO on RuO2 (C4HO35Ru16)",
+      "vasp_version_family": "5.4.1",
+      "audit_focus": "BEEF-vdW (GGA=BF), legacy version refusal, skips CHG/CHGCAR/WAVECAR"
+    },
+    {
+      "slug": "ircu_saa_c_ontop",
+      "entry_id": "--8Ze7USzNhSR8vPkoWm8KCd_l-m",
+      "upload_id": "chBsLuw5Spe6PFFJRyhONg",
+      "raw_dir": "set2_Julia/C_ontop/Cu/IrCu",
+      "license": "CC BY 4.0",
+      "system": "IrCu single-atom alloy with C on-top (CCu44Ir)",
+      "vasp_version_family": "5.4.4.18Apr17-6-g9f103f2a35",
+      "audit_focus": "ISPIN=2, optB86b-vdW (GGA=MK), legacy version refusal, skips POTCAR/WAVECAR/images"
+    },
+    {
+      "slug": "ti_mxene_oh_freq",
+      "entry_id": "--Sr55SvYaYpkJxD5fy3rAbc2LM4",
+      "upload_id": "Dgo1dTKyS6Kx8rlmu1HJ7g",
+      "raw_dir": "Calculs/5_Mixed_Coverages/2/4_OH_H/2_6_3/1_Freq",
+      "license": "CC BY 4.0",
+      "system": "Ti MXene mixed OH/H coverage vibrational run (C18H9O6Ti27)",
+      "vasp_version_family": "5.4.4.18Apr17-6-g9f103f2a35",
+      "audit_focus": "IBRION=5 surface vibrations, IVDW=11, UTF-8 comments in INCAR, no vasprun.xml (NOMAD metadata showed 5.4.4.18 Apr17; OUTCAR header is 5.4.4.18Apr17-6-g9f103f2a35)"
+    },
+    {
+      "slug": "comno_oer_h2o_ldau",
+      "entry_id": "2RTMWEpusNcD4n_b4yhnBH1n3sox",
+      "upload_id": "_r7p6mvgS6u2i6iYj06dug",
+      "raw_dir": "H2O/topCo3-4",
+      "license": "CC BY 4.0",
+      "system": "Co-Mn oxide OER surface with H2O (Co14H4Mn7O34)",
+      "vasp_version_family": "6.2.1",
+      "audit_focus": "ISPIN=2, LDA+U (LDAUTYPE=2, LDAUU=3.9/3.32), XML-only fallback with XDATCAR"
+    },
+    {
+      "slug": "ti3c2o2_vasp650",
+      "entry_id": "QPR3mc_RBs7cHURZMSxz93-lGqvE",
+      "upload_id": "qYvYUDCFRwq285EvdSzP7g",
+      "raw_dir": "1-isolated/1-ti3c2o2/results",
+      "license": "CC BY 4.0",
+      "system": "2D Ti3C2O2 MXene surface (C2O2Ti3)",
+      "vasp_version_family": "6.5.0",
+      "audit_focus": "VASP 6.5.0 baseline inside audited 6.4.0-6.5.0 gate, IVDW=12"
+    }
+  ]
+}

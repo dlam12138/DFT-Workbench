@@ -1,0 +1,142 @@
+name: POSIX CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runs-on: ubuntu-24.04
+          - name: macos-arm64
+            runs-on: macos-15
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify runner and install test dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python -I -c "import platform, sys, sysconfig; assert platform.python_implementation() == 'CPython' and sys.version_info[:2] == (3, 13) and sys.platform in {'linux', 'darwin'}; print(sys.version, sys.platform, sysconfig.get_platform())"
+          python -m pip install -e ".[vasp,mcp,dev]"
+
+      - name: Lint public source and tests
+        timeout-minutes: 3
+        run: python -m ruff check --no-cache src tests
+
+      - name: Run public suite
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          python -m pytest -q -ra --ignore=tests/test_slurm_transport.py --basetemp=output/t "--junitxml=$RUNNER_TEMP/public.xml"
+
+      - name: Run synthetic Slurm transport suite
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/slurm.xml"
+          python -m pytest -q -ra tests/test_slurm_transport.py "--basetemp=$RUNNER_TEMP/s" "--junitxml=$report"
+          python -I - "$report" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          local_cases = [el for el in root.findall('.//testcase') if (el.get('name') or '').startswith('test_local_')]
+          skipped = root.findall('.//testcase/skipped')
+          assert local_cases and not skipped, (len(local_cases), len(skipped))
+          PY
+
+      - name: Download locked build and smoke wheels
+        timeout-minutes: 5
+        run: |
+          python -m pip --isolated download --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --dest "$RUNNER_TEMP/w" -r requirements-build.lock -r requirements-smoke.lock
+
+      - name: Build reproducibly and smoke-test two independent installations
+        timeout-minutes: 15
+        run: |
+          python -I scripts/build_delivery.py --wheelhouse "$RUNNER_TEMP/w" --output "$RUNNER_TEMP/r"
+
+      - name: Verify wheel tags and installed smoke reports
+        timeout-minutes: 3
+        run: |
+          python -I - "$RUNNER_TEMP/r" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from email.parser import BytesParser
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          from packaging.tags import Tag
+          from packaging.utils import parse_wheel_filename
+
+          release = Path(sys.argv[1])
+          expected = Tag("py3", "none", "any")
+          for label in ("wheel-a", "wheel-b", "wheel-source"):
+              wheels = list((release / label).glob("*.whl"))
+              assert len(wheels) == 1, (label, wheels)
+              wheel = wheels[0]
+              assert parse_wheel_filename(wheel.name)[3] == {expected}, wheel.name
+              with ZipFile(wheel) as archive:
+                  metadata, = (name for name in archive.namelist() if name.endswith(".dist-info/WHEEL"))
+                  headers = BytesParser().parsebytes(archive.read(metadata))
+                  assert headers.get_all("Tag") == [str(expected)], (wheel, headers.get_all("Tag"))
+              print(f"{label}: {wheel.name} (Tag: {expected})")
+
+          manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
+          for label, pattern in (("sdist-a", "*.tar.gz"), ("wheel-source", "*.whl")):
+              candidates = list((release / label).glob(pattern))
+              assert len(candidates) == 1, (label, candidates)
+              candidate = candidates[0]
+              entry = manifest["artifacts"][label]
+              assert Path(entry["path"]) == candidate.relative_to(release), label
+              assert entry["bytes"] == candidate.stat().st_size, label
+              assert entry["sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest(), label
+              print(f"{label}: manifest path, size and SHA-256 verified")
+
+          for name in ("smoke-a.json", "smoke-b.json"):
+              report = json.loads((release / name).read_text(encoding="utf-8"))
+              assert report["ok"] is True and report["isolated"] is True, name
+              assert report["mcp_version"] == "2.3.0", name
+              print(f"{name}: isolated MCP {report['mcp_version']} smoke passed")
+          PY
+
+      - name: Upload CI reports
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: posix-ci-reports-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/public.xml
+            ${{ runner.temp }}/slurm.xml
+            ${{ runner.temp }}/r/manifest.json
+            ${{ runner.temp }}/r/inventory.json
+            ${{ runner.temp }}/r/smoke-a.json
+            ${{ runner.temp }}/r/smoke-b.json
+
+      - name: Upload verified distributions
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: posix-verified-distributions-${{ matrix.name }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/r/manifest.json
+            ${{ runner.temp }}/r/sdist-a/*.tar.gz
+            ${{ runner.temp }}/r/wheel-source/*.whl

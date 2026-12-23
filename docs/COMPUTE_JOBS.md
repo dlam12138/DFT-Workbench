@@ -3,7 +3,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 本机与站点 | 本机 Workbench 使用原生 Windows；Slurm 站点使用 POSIX/Bash，经 Windows OpenSSH 连接 |
+| 本机与站点 | 本机 Workbench 支持原生 Windows、Linux 与 macOS；Slurm 站点使用 POSIX/Bash，经本机 OpenSSH 连接 |
 | 流程 | 配置与输入 → 只读检查 → 准备计划 → 逐作业批准 → 提交、同步、取回 → VASP 分析与数据导出 |
 | 结果依据 | 作业状态、文件校验和科学收敛分别检查；作业完成不等同于科学收敛 |
 
@@ -26,7 +26,7 @@ flowchart LR
 ## 1. 配置服务器与输入
 
 > [!NOTE]
-> 本机客户端只支持原生 Windows；远端站点仍使用 POSIX/Bash 脚本，经 Windows OpenSSH 连接。本机入口在读写配置前检查平台，其他平台以 `PLATFORM_UNSUPPORTED` 退出。[ADR 0014](adr/0014-windows-host-only.md)
+> 本机客户端支持原生 Windows、Linux 与 macOS；远端站点仍使用 POSIX/Bash 脚本，经本机 OpenSSH 连接。本机入口在读写配置前检查平台，其他不受支持操作系统以 `PLATFORM_UNSUPPORTED` 退出。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 在本机桌面打开服务器设置。CLI 和 MCP 使用同一个 Workbench home。使用了自定义 home 时，把 `--home` 放在 `compute` 前面。
 
@@ -38,7 +38,7 @@ dftw compute settings
 2. 在「作业与输入」填写 Slurm 分区、远端目录和 VASP 程序路径。已有准备好的输入时，可添加输入集合。「资源限额」预填 Workbench 的默认值，可以按站点额度调整。
 3. 点击「保存站点」。已有站点可在上方下拉列表中选择。点击「只读预检」查看站点状态。选中某项输入集合时，结果也包含该集合的检查。站点只有一项输入集合时，预检会自动包含该集合。
 
-图形窗口需要 Python 的 Tk 支持和桌面会话。无桌面环境时，可用 `dftw compute init` 创建模板并编辑 `[profiles.<别名>]` 和 `[profiles.<别名>.input_sets]`。两种方式都使用 Workbench home 中的 `compute.toml`。同一个 home 由 `--home`、`DFTW_HOME` 或 Windows 默认目录（`%APPDATA%\dft-workbench`）选择。保存使用 `msvcrt` 字节锁并在同一锁文件上核对设置 revision；检测到外部修改时要求重新载入，不静默覆盖。用设置窗口保存时，TOML 会重新排版，手写注释会省略。
+图形窗口需要 Python 的 Tk 支持和桌面会话。无桌面环境时，可用 `dftw compute init` 创建模板并编辑 `[profiles.<别名>]` 和 `[profiles.<别名>.input_sets]`。两种方式都使用 Workbench home 中的 `compute.toml`。同一个 home 由 `--home`、`DFTW_HOME` 或操作系统默认目录（Windows `%APPDATA%\dft-workbench`、macOS `~/Library/Application Support/dft-workbench`、Linux `$XDG_CONFIG_HOME/dft-workbench` 或 `~/.config/dft-workbench`）选择。保存使用 `msvcrt`（Windows）或 `fcntl.flock`（POSIX）非阻塞锁并在同一锁文件上核对设置 revision；检测到外部修改时要求重新载入，不静默覆盖。用设置窗口保存时，TOML 会重新排版，手写注释会省略。
 
 | 配置 | 填写内容 |
 |---|---|
@@ -49,6 +49,7 @@ dftw compute settings
 | `max_nodes`, `max_mpi_ranks`, `max_threads_per_rank`, `max_memory_mib_per_node`, `max_walltime_min` | 按站点额度设置每个作业可请求的资源上限 |
 | `timeout_seconds`, `max_result_mib` | 每次 SSH 操作的超时和单个作业的取回总量上限。每个文件最多 512 MiB |
 | `input_sets` | 给已准备的输入目录起别名。该目录位于服务器，提供 `INCAR`、`POSCAR`、`KPOINTS` 和有权使用的 `POTCAR` |
+| `potcar_libraries` | 可选（[ADR 0029](adr/0029-controlled-derived-input-generation.md)）：给站端 PAW 势库根目录起别名（最多 32 个），目录内按 `<alias>/POTCAR` 存放，须与 `remote_run_root` 物理分离 |
 
 使用站点提供的主机公钥核对 known_hosts，非默认端口对应条目使用 `[host]:port`。本机使用 OpenSSH 公钥认证，登录节点和计算节点应能访问配置中的作业根与输入。站点提供兼容的 `sbatch`、`squeue`、`sacct`、`srun`、Bash 和 `sha256sum`。作业结束需要可查询的 Slurm 记账记录。VASP 所需的 MPI、模块和动态库由站点的启动环境提供。[OpenSSH 配置手册](https://man.openbsd.org/ssh_config.5) · [Slurm MPI 指南](https://slurm.schedmd.com/mpi_guide.html)
 
@@ -93,6 +94,16 @@ dftw --json call compute_jobs.prepare --params '{"profile_id":"example","input_s
 
 ```powershell
 dftw --json call compute_jobs.prepare --params '{"profile_id":"example","input_set_id":"static","nodes":1,"mpi_ranks":8,"threads_per_rank":1,"memory_mib_per_node":8192,"walltime_min":30,"result_set":"band"}'
+```
+
+### 从已归档 `derived_inputs` 工序批量准备（schema 4.0）
+
+当已通过 `dftw workflow review --gate input_review` 归档 [ADR 0029](adr/0029-controlled-derived-input-generation.md) 的 `derived_inputs` 任务后，可先做只读站端势库核验，再批量生成 schema `4.0` 计划（逐作业仍须 `dftw compute approve` 后提交，提交时在站端按 `ordered_potcar_sequence` 装配 `POTCAR` 并仅回传元数据与哈希）：
+
+```powershell
+dftw --json compute check-potcar example paw_pbe --alias Ga_d --alias As
+dftw --json compute prepare-derived research --task gaas-encut --profile example --potcar-library paw_pbe `
+  --nodes 1 --mpi-ranks 8 --threads-per-rank 1 --memory-mib-per-node 8192 --walltime-min 30 --result-set basic
 ```
 
 ## 3. 批准、提交并跟踪

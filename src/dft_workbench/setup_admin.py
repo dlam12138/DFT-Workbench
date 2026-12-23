@@ -23,9 +23,10 @@ from .compute_admin.config import (
     load_compute_config_snapshot,
     load_compute_profile_local_paths,
 )
-from .core.config import Config, default_config, require_windows_platform
+from .core.config import Config, default_config, require_supported_platform
 from .core.errors import ErrorCode, WorkbenchError
 from .core.runtime import Runtime
+from .core.security import is_os_root_alias
 
 SetupComponent = Literal["all", "sumo", "compute"]
 CheckStatus = Literal["ok", "warn", "error", "skipped"]
@@ -65,6 +66,8 @@ def _is_link_like(path: Path) -> bool:
     """Detect symlinks, junctions, and Windows reparse points in a path chain."""
     chain = (*reversed(path.parents), path)
     for item in chain:
+        if item != path and is_os_root_alias(item):
+            continue
         try:
             item_stat = item.lstat()
             junction = getattr(item, "is_junction", lambda: False)()
@@ -100,13 +103,27 @@ def _valid_interpreter(value: Any) -> tuple[Path | None, str]:
     try:
         candidate = Path(value)
         path = candidate.expanduser()
-        status = _file_metadata(path)
-        if status != "ok":
-            return None, status
-        resolved = path.resolve(strict=True)
+        if os.name == "nt":
+            status = _file_metadata(path)
+            if status != "ok":
+                return None, status
+            resolved = path.resolve(strict=True)
+            return resolved, "ok"
+        if not path.is_absolute():
+            return None, "not_absolute"
+        if _is_link_like(path.parent):
+            return None, "linked"
+        parent_stat = path.parent.lstat()
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            return None, "unavailable"
+        target_stat = path.stat(follow_symlinks=True)
+        if not stat.S_ISREG(target_stat.st_mode):
+            return None, "not_regular"
+        if not path.resolve(strict=True).is_file():
+            return None, "not_regular"
+        return path.parent.resolve(strict=True) / path.name, "ok"
     except (OSError, RuntimeError, TypeError, ValueError):
         return None, "unavailable"
-    return resolved, "ok"
 
 
 def _capabilities_available(result: Any) -> bool:
@@ -285,7 +302,7 @@ def _known_hosts_checks(
             check=False,
         )
     except FileNotFoundError:
-        return _check(check_id, "compute", "error", "ssh_keygen_unavailable", "install_windows_openssh_client")
+        return _check(check_id, "compute", "error", "ssh_keygen_unavailable", "install_openssh_client")
     except subprocess.TimeoutExpired:
         return _check(check_id, "compute", "warn", "known_hosts_check_timed_out", "retry_local_check")
     except (OSError, RuntimeError, TypeError, ValueError):
@@ -373,9 +390,9 @@ def run_setup_check(
 ) -> dict[str, Any]:
     """Run zero-write local setup diagnostics for Sumo and/or SSH compute."""
     try:
-        require_windows_platform()
+        require_supported_platform()
     except WorkbenchError:
-        return _result("all", [_check("setup.platform", "sumo", "error", "platform_unsupported", "run_on_windows")], exit_code=2)
+        return _result("all", [_check("setup.platform", "sumo", "error", "platform_unsupported", "run_on_supported_platform")], exit_code=2)
 
     if not isinstance(component, str) or component not in {"all", "sumo", "compute"} or (
         profile_id is not None and not isinstance(profile_id, str)
@@ -424,7 +441,7 @@ def configure_sumo_backend(
     runner: ProbeRunner | None = None,
 ) -> dict[str, Any]:
     """Validate and atomically configure the optional Sumo backend locally."""
-    require_windows_platform()
+    require_supported_platform()
     if type(probe) is not bool or (runner is not None and not callable(runner)):
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Invalid Sumo setup options.")
 

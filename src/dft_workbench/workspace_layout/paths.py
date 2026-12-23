@@ -8,7 +8,7 @@ from typing import Any
 
 from ..core.config import Config
 from ..core.errors import ErrorCode, WorkbenchError
-from ..core.security import canonical_path, is_within
+from ..core.security import canonical_path, is_os_root_alias, is_within
 
 
 def _absolute_path(value: Path) -> Path:
@@ -85,6 +85,8 @@ def _reject_link_chain(path: Path) -> None:
         if part in {"", "."}:
             continue
         current = current / part
+        if current != candidate and is_os_root_alias(current):
+            continue
         try:
             if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
                 raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Workspace paths must not use links or junctions.")

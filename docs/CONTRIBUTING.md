@@ -4,9 +4,10 @@
 
 ## 1. 环境与日常入口
 
-Python 范围、依赖及工具配置以 [pyproject.toml](../pyproject.toml) 为准。当前 Windows 开发示例：
+Python 范围、依赖及工具配置以 [pyproject.toml](../pyproject.toml) 为准。开发示例：
 
 ```powershell
+# Windows (PowerShell)
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[vasp,mcp,dev]"
 .\.venv\Scripts\dftw.exe --help
@@ -14,7 +15,16 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\ruff.exe --version
 ```
 
-安装会访问包源；已有环境无需为普通文档任务重建。Sumo 建议独立环境，PDF/OCR 为本地可选后端，不由运行时自动安装；详见 [Sumo](SUMO_WORKFLOW.md)、[OCR](../knowledge/OCR_BACKEND.md)。本机宿主只支持原生 Windows；非 Windows 上的入口和构建会以 `PLATFORM_UNSUPPORTED`/构建错误提前失败，不提供 `.venv/bin` 等 POSIX 开发路径。[ADR 0014](adr/0014-windows-host-only.md)
+```bash
+# Linux / macOS
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e ".[vasp,mcp,dev]"
+.venv/bin/dftw --help
+.venv/bin/python -m pytest --help
+.venv/bin/ruff --version
+```
+
+安装会访问包源；已有环境无需为普通文档任务重建。Sumo 建议独立环境，PDF/OCR 为本地可选后端，不由运行时自动安装；详见 [Sumo](SUMO_WORKFLOW.md)、[OCR](../knowledge/OCR_BACKEND.md)。本机宿主支持原生 Windows、Linux 与 macOS（CPython 3.13）；其他操作系统上的入口和构建会以 `PLATFORM_UNSUPPORTED`/构建错误提前失败。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 信任边界见 [SECURITY](SECURITY.md)。doctor/Runtime 会创建 home/日志，验证应显式选择临时 home 和 config，防止继承 `DFTW_CONFIG`：
 
@@ -46,6 +56,7 @@ $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid()
 | Sumo | test_sumo、test_sumo_operations；真实后端执行和图像审核另列 |
 | 知识库/资料 | test_knowledge、test_knowledge_mineru、test_knowledge_lifecycle、test_knowledge_bench，资源变化加 test_starter、test_delivery。源码示例另跑 [工作流卡回归](../knowledge/workflow_cards/README.md#开发核对) |
 | 计算作业 / Slurm | test_compute_jobs、test_compute_jobs_cli、test_compute_settings、test_slurm_transport |
+| 确定性工序 / 治理审查 | test_workflows、test_governance_audit、test_workspace_layout、test_skill_package |
 | starter/打包/Skills | test_starter、test_delivery、test_skill_package；发布需完整隔离交付验证 |
 | 文档/指令 | 本页只读检查、命令/签名核对；影响 sdist 输入加 test_delivery，技能资料加 test_skill_package |
 
@@ -59,12 +70,12 @@ $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid()
 .\.venv\Scripts\ruff.exe check --no-cache src tests
 ```
 
-原有 `scripts/dev.ps1` 可执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 在面向任意分支的 pull request 和推送到 `main` 时运行。GitHub 托管的 Windows x64 runner 使用 CPython 3.13.3，执行 Ruff、公开测试、使用 Git for Windows `sh` 的合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项。测试和交付报告随运行保留。成功运行还会保存直建 wheel、第一份 sdist 和清单。取用时按 [DELIVERY](DELIVERY.md#公开发行复验) 核对提交、运行身份和 SHA-256。
+原有 `scripts/dev.ps1` 可在 Windows 上执行这些检查，但它只串行调用 native 命令，不能依赖它最后的退出码代表前面每一步成功；独立记录每条命令的退出码。`.github/workflows/windows-ci.yml` 与 `.github/workflows/posix-ci.yml` 分别覆盖 `windows-2025`（x64）与 `ubuntu-24.04` / `macos-15` 在面向任意分支的 pull request 和推送到 `main` 时的 CPython 3.13 检查：执行 Ruff、公开测试、合成 Slurm 测试，以及基于依赖锁的可复现构建和两次独立的源码外安装验证。Slurm 测试要求实际执行本地脚本用例且没有跳过项（Windows 上将 Git for Windows `usr/bin` 加入 `PATH`）。测试和交付报告随运行保留。成功运行还会保存直建 `py3-none-any` wheel、第一份 sdist 和清单。取用时按 [DELIVERY](DELIVERY.md#公开发行复验) 核对提交、运行身份和 SHA-256。
 
 ### 可选与真实环境
 
 - `DFTW_PRIVATE_GAAS_ROOT` 启用只读私有 GaAs 测试；`DFTW_SUMO_PYTHON` 同时配置后才能运行旧五图的真实后端测试。默认未配置的 skip 不是科学回归通过。
-- PDF 测试使用 `DFTW_TEST_PDF_PYTHON` 或本机 `.venv-sumo/Scripts/python.exe`；OCR 使用 `DFTW_TEST_OCR_SITE` 或本机 `.ocr-site`。这些自动探测可能让普通 pytest 实际启动可选后端，报告须按本轮环境记录。
+- PDF 测试使用 `DFTW_TEST_PDF_PYTHON` 或本机 `.venv-sumo/Scripts/python.exe`（POSIX 为 `.venv-sumo/bin/python`；自动探测会先检查 `pymupdf` 是否可导入，仅安装 `sumo` 时自动跳过）；OCR 使用 `DFTW_TEST_OCR_SITE` 或本机 `.ocr-site`。这些自动探测可能让普通 pytest 实际启动可选后端，报告须按本轮环境记录。
 - Windows 文件 symlink 可能因权限 skip，保留原因，不为通过测试修改系统 ACL。测试中的本地 HTTP server 不等于外部联网抓取验收。
 - 测试 fixture/home 与生产 catalog/index/config 分离。运行真实数据回归前核对只读范围，不复制原始材料，也不读 POTCAR 正文或大波函数/电荷文件。
 
@@ -122,7 +133,7 @@ for path, tree in trees.items():
         for target in targets:
             if target.startswith("dft_workbench.plugins."):
                 dependency = target.split(".")[2]
-                if parts[1] in {"core", "interfaces"} or owner and owner != dependency:
+                if parts[1] in {"core", "interfaces", "workflows"} or owner and owner != dependency:
                     errors.append(f"Forbidden static dependency: {path.relative_to(root)} -> {target}")
 
 project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))

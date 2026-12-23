@@ -27,7 +27,6 @@ EXPECTED_SDIST_EXCLUDES = {
     "/knowledge/evaluations",
     "/knowledge/private",
     "/knowledge/sources",
-    "/scripts/install-skills.sh",
     "/skills/dft-vasp-research-workflow",
 }
 
@@ -46,9 +45,9 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
     mapping = targets["wheel"]["force-include"]
     sdist = targets["sdist"]
 
-    assert project["project"]["version"] == "0.4.0"
+    assert project["project"]["version"] == "0.5.0.dev0"
     assert WORKBENCH_VERSION == project["project"]["version"]
-    assert project["project"]["license"] == "AGPL-3.0-only"
+    assert project["project"]["license"] == "MIT"
     assert len(BUILD.RUNTIME_FILES) == 34
     assert len(RESOURCE_PATHS) == 8
     assert len(mapping) == 42
@@ -73,15 +72,23 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
     }
     assert actual_skill_includes == expected_skill_includes
     assert "/examples/si650" in sdist["include"]
+    assert "/examples/catalysis_audit" in sdist["include"]
     assert set(sdist["exclude"]) == EXPECTED_SDIST_EXCLUDES
 
     snapshot = BUILD.snapshot_inputs(ROOT)
     assert all(f"knowledge/{name}" in snapshot for name in RESOURCE_PATHS)
     assert "knowledge/catalog/sources.toml" not in snapshot
-    assert {"examples/si650/README.md", "examples/si650/case.json",
-            "examples/si650/expected.json", "examples/si650/run.py"} <= snapshot.keys()
+    assert {
+        "examples/si650/README.md",
+        "examples/si650/case.json",
+        "examples/si650/expected.json",
+        "examples/si650/run.py",
+        "examples/catalysis_audit/README.md",
+        "examples/catalysis_audit/catalog.json",
+        "examples/catalysis_audit/run.py",
+    } <= snapshot.keys()
     assert "scripts/install-skills.ps1" in snapshot
-    assert "scripts/install-skills.sh" not in snapshot
+    assert "scripts/install-skills.sh" in snapshot
     assert "LICENSE" in snapshot
     assert "PROJECT_SPEC.md" in snapshot
 
@@ -130,7 +137,6 @@ def test_wheel_resources_and_public_sdist_allowlist() -> None:
         ("knowledge/evaluations/queries.toml", b"evaluation data"),
         ("knowledge/private/catalog.toml", b"private catalog"),
         ("knowledge/sources/private-source.toml", b"private source"),
-        ("scripts/install-skills.sh", b"installer"),
         ("../escape.py", b"escape"),
         ("src/dft_workbench/key.py", b"-----BEGIN " + b"PRIVATE KEY-----"),
     ],
@@ -144,6 +150,8 @@ def test_inventory_rejects_excluded_or_unallowlisted_payloads(name: str, content
 def test_examples_reject_raw_vasp_filenames(name: str) -> None:
     with pytest.raises(AssertionError):
         BUILD.audit_entries({f"examples/si650/{name.upper()}": b"raw VASP payload"}, "sdist")
+    with pytest.raises(AssertionError):
+        BUILD.audit_entries({f"examples/catalysis_audit/{name.upper()}": b"raw VASP payload"}, "sdist")
 
 
 @pytest.mark.parametrize("suffix", sorted(BUILD.PRIVATE_SUFFIXES))
@@ -152,28 +160,33 @@ def test_examples_reject_private_payload_suffixes(suffix: str) -> None:
         BUILD.audit_entries({f"examples/si650/private{suffix}": b"private payload"}, "sdist")
 
 
-def test_windows_only_packaging_and_entry_contract() -> None:
+def test_cross_platform_packaging_and_entry_contract() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "Operating System :: Microsoft :: Windows" in project["project"]["classifiers"]
+    classifiers = project["project"]["classifiers"]
+    assert "Operating System :: Microsoft :: Windows" in classifiers
+    assert "Operating System :: POSIX :: Linux" in classifiers
+    assert "Operating System :: MacOS" in classifiers
     assert project["tool"]["hatch"]["build"]["hooks"]["custom"]["path"] == "scripts/hatch_build.py"
 
     hook_path = ROOT / "scripts" / "hatch_build.py"
     hook = hook_path.read_text(encoding="utf-8")
     compile(hook, str(hook_path), "exec")
-    assert 'sys.platform != "win32"' in hook
-    assert 'build_data["tag"]' in hook or "build_data['tag']" in hook
+    assert "SUPPORTED_PLATFORMS" in hook
+    for platform in ("win32", "linux", "darwin"):
+        assert f'"{platform}"' in hook
+    assert 'build_data["tag"]' not in hook and "build_data['tag']" not in hook
 
     build_script = (ROOT / "scripts" / "build_delivery.py").read_text(encoding="utf-8")
-    assert 'sys.platform == "win32"' in build_script
-    assert 'sysconfig.get_platform() == "win-amd64"' in build_script
+    for platform in ("win32", "linux", "darwin"):
+        assert f'"{platform}"' in build_script
     assert (ROOT / "scripts" / "install-skills.ps1").is_file()
+    assert (ROOT / "scripts" / "install-skills.sh").is_file()
     assert (ROOT / "scripts" / "dev.ps1").is_file()
-    assert not (ROOT / "scripts" / "install-skills.sh").exists()
 
     snapshot = BUILD.snapshot_inputs(ROOT)
     assert "scripts/hatch_build.py" in snapshot
     assert "scripts/install-skills.ps1" in snapshot
-    assert "scripts/install-skills.sh" not in snapshot
+    assert "scripts/install-skills.sh" in snapshot
 
 
 def test_child_environment_omits_python_paths_and_credentials(monkeypatch) -> None:

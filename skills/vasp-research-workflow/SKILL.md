@@ -9,7 +9,7 @@ Use this Skill when planning a VASP calculation, reviewing an existing run, chec
 
 ## Method and Workbench evidence are separate
 
-The VASP Wiki describes calculation methods. DFT Workbench support and scientific acceptance are narrower and change over time. Before claiming that a Workbench result is validated, check the current `docs/P0_STATUS.md` in the checkout. As of 2026-11-27, the reviewed VASP target is exactly 6.5.0. Real-data evidence for the core readers and electronic-structure analysis is limited to VASP 6.5.0 GaAs with ISPIN=1, without SOC or hybrid functionals. Other versions, materials, layouts, and features are not accepted by that evidence. Sumo capability or fixture coverage does not expand scientific acceptance.
+The VASP Wiki describes calculation methods. DFT Workbench support and scientific acceptance are narrower and change over time. Before claiming that a Workbench result is validated, check the current `docs/P0_STATUS.md` in the checkout for exact VASP versions, real-data evidence, materials, layouts, and optional backend coverage. Do not treat Sumo capability, synthetic demos, or fixture coverage as broader scientific acceptance.
 
 Label a statement as one of these:
 
@@ -19,6 +19,16 @@ Label a statement as one of these:
 - **Unverified:** an input, feature, version, or scientific claim outside the available evidence.
 
 Do not turn a method recommendation into a claim that Workbench has implemented or scientifically accepted that capability.
+
+## Use deterministic workflow recipes before manual chaining
+
+This Skill handles **discovery, VASP methodology boundaries, and scientific judgment**. For repeatable multi-step execution on a trusted local shell, prefer the deterministic versioned recipes over manually chaining individual calls in prose:
+
+- **Relaxation-to-static audit:** `dftw workflow run <workspace_id> --task <task> --recipe relax_to_static --relax-path <relax> --static-path <static>` (verifies convergence axes and stage handoff, writes hash-chained `events.jsonl` and `recipe/manifest.json` under `runs/<task>/`).
+- **Electronic analysis bundle:** `dftw workflow run <workspace_id> --task <task> --recipe electronic_bundle ...` (runs electronic context, optional band gap / d-band center, `data_export.export_electronic`, and optional Sumo plot).
+- **Convergence scans on Slurm runs:** `dftw compute analyze-scan ... --report <name>` and `dftw compute verify-scan-report <name>`.
+
+Verify completed task boards with `dftw workflow verify <workspace_id> --task <task> [--verify-exports]`. When a recipe pauses at `pending_approval`, `diagnosis`, or `visual_review`, treat that pause as an explicit judgment station cleared only through `dftw workflow approve` or `dftw workflow review`.
 
 ## Use the public tools in this order
 

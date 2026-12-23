@@ -10,13 +10,13 @@ from ...core.errors import ErrorCode, WorkbenchError
 from .parser.electronic_common import BoundedLineReader, CallBudget, invalid, verify_cached_file
 from .services import VaspService
 
-_FILES = {"vibrations": "OUTCAR", "xdatcar": "XDATCAR", "bader": "ACF.dat"}
+_FILES = {"vibrations": "OUTCAR", "xdatcar": "XDATCAR", "bader": "ACF.dat", "ionic_frames": "OUTCAR"}
 
 
 def read_table[T](
     context: PluginContext,
     params: dict,
-    view: Literal["vibrations", "xdatcar", "bader"],
+    view: Literal["vibrations", "xdatcar", "bader", "ionic_frames"],
     max_bytes: int,
     parse: Callable[[BoundedLineReader, str], T],
     *,

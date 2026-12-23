@@ -3,7 +3,7 @@
 [← README](../README.md) · [简体中文说明](README.zh-CN.md) · [公共 API](API.md) · [MCP 接入](MCP.md) · [当前验证范围](P0_STATUS.md)
 
 > [!NOTE]
-> 本机宿主仅支持原生 Windows。CLI 在分派命令、读取配置或创建 home 前检查平台；其他操作系统以 `PLATFORM_UNSUPPORTED` 退出 2。`mcp serve` 入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr；普通 `--json` 命令的平台拒绝仍输出 JSON 错误对象。省略 `--home` 时依次使用 `DFTW_HOME`、`%APPDATA%\dft-workbench`、`Path.home()/AppData/Roaming/dft-workbench`。远端 Slurm 仍通过 Windows OpenSSH 使用 POSIX/Bash 脚本，不受本机平台限制影响。[ADR 0014](adr/0014-windows-host-only.md)
+> 本机宿主支持原生 Windows、Linux 与 macOS（CPython 3.13）。CLI 在分派命令、读取配置或创建 home 前检查平台；其他操作系统以 `PLATFORM_UNSUPPORTED` 退出 2。`mcp serve` 入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr；普通 `--json` 命令的平台拒绝仍输出 JSON 错误对象。省略 `--home` 时先查 `DFTW_HOME`，再按 OS 选择 Windows `%APPDATA%\dft-workbench`、macOS `~/Library/Application Support/dft-workbench` 或 Linux `$XDG_CONFIG_HOME/dft-workbench`（回退 `~/.config/dft-workbench`）。远端 Slurm 仍通过本机 OpenSSH 使用 POSIX/Bash 脚本。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 从源码开始体验时，[公开 Si 演示](MCP.md#合成硅算例的交付验证)可选 `--with-mcp`，在两个独立服务间传递并核验坐标表。该选项属于示例脚本。
 
@@ -166,6 +166,21 @@ dftw --json call structure_analysis.trajectory --params '{"workspace_id":"projec
 `trajectory_sequence` 表示编号发生重复或回退，应选择单个连续计算归档。
 [参数](API.md#轨迹检查) · [计算定义](DATA_SCHEMA.md#轨迹检查)
 
+## 离子帧读取
+
+按离子步读取单个 `OUTCAR` 的能量、受力、应力、电子收敛、磁矩与脏帧标记，用于 MLIP 数据清洗前审计：
+
+```powershell
+# 紧凑逐帧审计（不含逐原子数组）
+dftw --json call vasp.read_ionic_frames --params '{"workspace_id":"project","calculation_path":"relax"}'
+# 按 128 位点分块读取笛卡尔坐标与受力
+dftw --json call vasp.read_ionic_frames --params '{"workspace_id":"project","calculation_path":"relax","include_sites":true,"start_frame":1,"end_frame":5,"limit":2}'
+```
+
+先核对 `dirty_frame_count`、`truncated_final_step`、`species_verified` 与每帧 `dirty_reasons`。
+`stress_kbar` 保留 VASP 原始 `in kB` 符号；如需 `extxyz` 训练导出须待 ADR 0027 增量 2。
+[参数](API.md#离子帧读取) · [数据契约](DATA_SCHEMA.md#离子帧读取)
+
 ## 振动与热力学
 
 首先检查 OUTCAR。确认计算结束、电子收敛、质量和 Hessian 覆盖，再选择模型。
@@ -248,6 +263,17 @@ dftw --json call data_export.export_table --params '{"workspace_id":"project","c
 再次核验时保留相邻文件和相对路径。核验的 `data.verified=true` 只说明文件关系及可重建的列关系通过，
 仍需查 `data.status` 和原清单的 `warnings`。出现 `OUTPUT_EXISTS` 时先核对已有产物，另选新路径。
 超限可缩小帧区间或位点选择。缺少科学证据时检查对应[上游命令与选项](API.md#科学数据表导出)。
+
+## 受门禁导出 Extended XYZ（MLIP）
+
+启用默认 `vasp` 与 `data_export` 插件即可从只读 `OUTCAR` 清洗并导出 Extended XYZ，应力自动从 VASP `in kB` 转换为 ASE/MACE `eV/Å³`（`-0.1 / 160.2176634`）：
+
+```bash
+dftw --json call data_export.export_extxyz --params '{"workspace_id":"project","calculation_path":"relax","energy_quantity":"energy_sigma_to_zero_eV","energy_key":"REF_energy","forces_key":"REF_forces","stress_key":"REF_stress","max_force_ev_per_a":5.0,"require_valid_stress":true,"output_path":"mlip/relax.extxyz"}'
+dftw --json call data_export.validate --params '{"manifest_path":"mlip/relax.extxyz.manifest.json"}'
+```
+
+存在被过滤帧、非受支持 VASP 版本或部分缺失应力时，导出返回 `status="partial"` 并在清单中保留 `rejected_frames` 与 `rejection_counts`。[参数契约](API.md#受门禁-extxyz-导出) · [清单结构](DATA_SCHEMA.md#受门禁-extxyz-导出)
 
 ## 电子结构分析与导出
 
@@ -337,6 +363,8 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 | `dftw compute settings` | 打开本机服务器设置窗口，保存站点并运行只读预检 |
 | `dftw compute init` | 在本机独占创建服务器配置模板 |
 | `dftw compute check PROFILE [INPUT_SET]` | 经 SSH 检查站点、分区、队列和记账。可加输入集合别名检查站端输入 |
+| `dftw compute check-potcar PROFILE LIBRARY --alias ALIAS [...]` | 只读检查站端 `potcar_libraries` 别名，仅返回 `sha256`/`enmax`/`titel`/`vrhfin` 元数据（绝不回传 `POTCAR` 正文） |
+| `dftw compute prepare-derived WORKSPACE --task TASK --profile PROFILE --potcar-library LIBRARY --nodes N --mpi-ranks R --threads-per-rank T --memory-mib-per-node M --walltime-min W [--result-set basic|dos|band] [--case-id ID ...]` | 从已归档且核验通过的 `derived_inputs` 工序批量生成 schema `4.0` 计算计划（提交时在站端装配 `POTCAR`） |
 | `dftw call compute_jobs.prepare --params JSON` | 使用已启用的 `compute_jobs` 插件离线生成脚本和计划；`result_set=basic` 为 7 个基础文件，`dos` 增加 `DOSCAR`，`band` 增加 `EIGENVAL` 和 `PROCAR`（schema 3.0） |
 | `dftw compute approve RUN_ID` | 在本机终端审阅并批准具体作业 |
 | `dftw compute submit RUN_ID` | 使用已批准的计划提交 Slurm 作业 |
@@ -363,11 +391,27 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 
 `verify-scan-report` 复用保存时的报告名。加 `--verify-inputs` 会同时核对报告记录的本机作业和归档文件。使用顶层 `--json` 输出校验摘要。失败时退出 2，归档阶段还会指出失败作业的 `run_id`。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 
+## 确定性科研工序与任务看板
+
+受信本机 `dftw workflow` 管理版本化复合工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、事前审批、判断工位审阅、哈希链任务看板与独立回读核验；不注册为 MCP 模型工具。详见 [WORKFLOWS](WORKFLOWS.md)、[ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](adr/0029-controlled-derived-input-generation.md)。
+
+```powershell
+dftw --json workflow prepare <workspace_id> --task <task> --recipe relax_to_static --relax-path relax --static-path static --require-approval
+dftw --json workflow prepare <workspace_id> --task <task> --recipe derived_inputs --source-path <dir> --calc-type static|relax|cell_relax|dos --scan-mode single|encut|kmesh|lattice --potcar-alias EL=ALIAS [...]
+dftw --json workflow approve <workspace_id> --task <task> --spec-sha256 <SPEC_SHA256>
+dftw --json workflow run <workspace_id> --task <task> [--resume]
+dftw --json workflow review <workspace_id> --task <task> --gate diagnosis|visual_review|input_review --decision approved|approved_with_caveats|rejected --note "<summary>"
+dftw --json workflow link-run <workspace_id> --task <task> --run-id <RUN_ID>
+dftw --json workflow status <workspace_id> --task <task>
+dftw --json workflow list <workspace_id>
+dftw --json workflow verify <workspace_id> --task <task> [--verify-exports]
+```
+
 ## 全局选项与退出码
 
 | 选项 | 说明 |
 |---|---|
-| `--home` | 覆盖 `DFTW_HOME` 和 `%APPDATA%` 下的用户目录选择 |
+| `--home` | 覆盖 `DFTW_HOME` 及系统默认用户目录（`%APPDATA%` / `~/Library/Application Support` / `$XDG_CONFIG_HOME` 或 `~/.config`） |
 | `--config` | 指定 `config.toml` |
 | `--json` | 输出机器可读 JSON；共享 dumper 会将非 ASCII 字符写成 `\u` 转义 |
 

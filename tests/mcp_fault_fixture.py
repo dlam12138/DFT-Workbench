@@ -48,7 +48,7 @@ def install() -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
             )
             with child.stdout:
                 descendant_pid = int(child.stdout.readline())
@@ -120,13 +120,22 @@ def install() -> None:
 
     WorkerExecutor._start = start
     if os.environ.get("DFTW_TEST_STARTUP") == "assign-deny":
-        from dft_workbench.interfaces.mcp_process import WindowsJob
+        if sys.platform == "win32":
+            from dft_workbench.interfaces.mcp_process import WindowsJob
 
-        def assign(self, pid):
-            _publish_pid(Path(os.environ["DFTW_TEST_FAULT_DIR"]) / "startup.pid", pid)
-            raise OSError("STDERR-SECRET-request-body")
+            def assign(self, pid):
+                _publish_pid(Path(os.environ["DFTW_TEST_FAULT_DIR"]) / "startup.pid", pid)
+                raise OSError("STDERR-SECRET-request-body")
 
-        WindowsJob.assign = assign
+            WindowsJob.assign = assign
+        else:
+            from dft_workbench.interfaces.mcp_process import PosixProcessGroup
+
+            async def assign_async(self, pid):
+                _publish_pid(Path(os.environ["DFTW_TEST_FAULT_DIR"]) / "startup.pid", pid)
+                raise OSError("STDERR-SECRET-request-body")
+
+            PosixProcessGroup.assign_async = assign_async
     # Inject a malformed oversized worker frame at the worker's private writer,
     # without exposing a test-only code path in the production entrypoint.
     if os.environ.get("DFTW_TEST_SPAM"):

@@ -379,7 +379,7 @@ class VaspService:
             if depth < depth_limit:
                 for entry in entries:
                     try:
-                        if entry.is_dir(follow_symlinks=False) and not entry.is_symlink() and not entry.is_junction():
+                        if entry.is_dir(follow_symlinks=False) and not entry.is_symlink() and not getattr(entry, "is_junction", lambda: False)():
                             stack.append((directory / entry.name, depth + 1))
                     except OSError:
                         warnings.append("Could not inspect a directory entry.")

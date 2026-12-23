@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import math
 import os
 import re
 import shlex
@@ -48,6 +49,9 @@ from .slurm_scripts import (
     _PENDING_REASONS as _PENDING_REASONS,
 )
 from .slurm_scripts import (
+    _POTCAR_CHECK_REMOTE as _POTCAR_CHECK_REMOTE,
+)
+from .slurm_scripts import (
     _QUEUE_FORMAT as _QUEUE_FORMAT,
 )
 from .slurm_scripts import (
@@ -55,6 +59,9 @@ from .slurm_scripts import (
 )
 from .slurm_scripts import (
     _STATUS_REMOTE as _STATUS_REMOTE,
+)
+from .slurm_scripts import (
+    _SUBMIT_DERIVED_REMOTE as _SUBMIT_DERIVED_REMOTE,
 )
 from .slurm_scripts import (
     _SUBMIT_REMOTE as _SUBMIT_REMOTE,
@@ -84,6 +91,8 @@ RESULT_BASENAMES = frozenset(
 )
 
 _MAX_SCRIPT_BYTES = 1024 * 1024
+_MAX_DERIVED_PAYLOAD_BYTES = 4 * 1024 * 1024
+_MAX_POTCAR_CHECK_STDOUT = 32 * 1024
 _MAX_OPERATION_BYTES = 8 * 1024
 _FETCH_HEADER_ALLOWANCE = 64 * 1024
 _MAX_FETCH_BYTES = 512 * 1024 * 1024
@@ -93,6 +102,7 @@ _MAX_PROFILE_TIMEOUT = 7200
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+_POTCAR_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 _JOB_ID_RE = re.compile(r"^[0-9]{1,20}$")
 _CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
@@ -221,6 +231,113 @@ class SlurmSSH:
             if fields[name] not in outcomes:
                 raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         return {name: fields[name] for name in check_names}
+
+    def check_potcar(self, library_dir: str, aliases: Sequence[str]) -> dict[str, Any]:
+        """Read-only check of site POTCAR library aliases; returns bounded header metadata only."""
+        lib = _validate_remote_path(library_dir, profile_error=True)
+        if _paths_overlap(self._settings.remote_run_root, lib):
+            raise WorkbenchError("CONFIG_INVALID", "The POTCAR library and run directories must be separate.")
+        clean_aliases = _validate_potcar_aliases(aliases, unique=True)
+        allowed = {"status", "lib", *(f"alias_{i}" for i in range(1, len(clean_aliases) + 1))}
+        stdout = self._call(
+            _POTCAR_CHECK_REMOTE,
+            [self._settings.remote_run_root, lib, ",".join(clean_aliases)],
+            stdout_limit=_MAX_POTCAR_CHECK_STDOUT,
+        )
+        fields = _parse_fields(stdout, "POTCAR-CHECK", allowed)
+        _require_success_or_fail(fields)
+        lib_state = fields.get("lib")
+        if lib_state == "failed":
+            _require_exact_keys(fields, {"status", "lib"})
+            return {
+                "ok": False,
+                "library_ok": False,
+                "aliases": {alias: {"status": "skipped", "reason": "lib_invalid"} for alias in clean_aliases},
+            }
+        if lib_state != "ok":
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+        _require_exact_keys(fields, allowed)
+        results: dict[str, Any] = {}
+        all_ok = True
+        for idx, alias in enumerate(clean_aliases, start=1):
+            raw_entry = fields[f"alias_{idx}"]
+            parts = raw_entry.split("|")
+            if len(parts) < 3 or parts[0] != alias:
+                raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+            if parts[1] == "failed":
+                if len(parts) != 3 or not _REASON_RE.fullmatch(parts[2]):
+                    raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+                results[alias] = {"status": "failed", "reason": parts[2]}
+                all_ok = False
+                continue
+            if parts[1] != "ok" or len(parts) != 6:
+                raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+            meta = _parse_potcar_meta_parts(alias, parts[2], parts[3], parts[4], parts[5])
+            results[alias] = {"status": "ok", **meta}
+        return {"ok": all_ok, "library_ok": True, "aliases": results}
+
+    def submit_derived(
+        self,
+        run_id: str,
+        library_dir: str,
+        potcar_sequence: Sequence[str],
+        incar: bytes,
+        poscar: bytes,
+        kpoints: bytes,
+        script: bytes,
+    ) -> dict[str, Any]:
+        """Submit derived inputs and assemble POTCAR strictly on the remote site."""
+        run = _require_run_id(run_id)
+        lib = _validate_remote_path(library_dir)
+        if _paths_overlap(self._settings.remote_run_root, lib):
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+        clean_seq = _validate_potcar_aliases(potcar_sequence, unique=False)
+        items = (incar, poscar, kpoints, script)
+        total_bytes = sum(len(data) if isinstance(data, bytes) else 0 for data in items)
+        if total_bytes > _MAX_DERIVED_PAYLOAD_BYTES:
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+        args: list[str] = [self._settings.remote_run_root, run, "SUBMIT-DERIVED", lib, ",".join(clean_seq)]
+        for data in items:
+            clean = _require_lf_payload(data)
+            args.append(str(clean.count(b"\n")))
+            args.append(hashlib.sha256(clean).hexdigest())
+        payload = b"".join(items)
+        allowed = {
+            "status",
+            "job_id",
+            "cluster",
+            "potcar_sha256",
+            "potcar_segments",
+            *(f"segment_{i}" for i in range(1, len(clean_seq) + 1)),
+        }
+        stdout = self._call(
+            _SUBMIT_DERIVED_REMOTE,
+            args,
+            payload=payload,
+            stdout_limit=_MAX_POTCAR_CHECK_STDOUT,
+        )
+        fields = _parse_fields(stdout, "SUBMIT-DERIVED", allowed | {"reason"})
+        _require_success_or_fail(fields)
+        _require_exact_keys(fields, allowed)
+        job_id = _require_job_id(fields["job_id"])
+        cluster = _optional_cluster(fields["cluster"])
+        potcar_sha = fields["potcar_sha256"]
+        if not _SHA256_RE.fullmatch(potcar_sha) or fields["potcar_segments"] != str(len(clean_seq)):
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+        segments: list[dict[str, Any]] = []
+        for idx, expected_alias in enumerate(clean_seq, start=1):
+            parts = fields[f"segment_{idx}"].split("|")
+            if len(parts) != 5 or parts[0] != expected_alias:
+                raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+            segments.append(_parse_potcar_meta_parts(expected_alias, parts[1], parts[2], parts[3], parts[4]))
+        return {
+            "job_id": job_id,
+            "cluster": cluster,
+            "potcar_metadata": {
+                "potcar_sha256": potcar_sha,
+                "segments": segments,
+            },
+        }
 
     def submit(self, run_id: str, input_dir: str, script: bytes) -> dict[str, Any]:
         run = _require_run_id(run_id)
@@ -550,6 +667,66 @@ def _require_script(value: object) -> bytes:
     if not isinstance(value, bytes) or not value or len(value) > _MAX_SCRIPT_BYTES or b"\x00" in value:
         raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
     return value
+
+
+def _require_lf_payload(value: object) -> bytes:
+    if (
+        not isinstance(value, bytes)
+        or not value
+        or len(value) > _MAX_SCRIPT_BYTES
+        or b"\x00" in value
+        or b"\r" in value
+        or not value.endswith(b"\n")
+    ):
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+    try:
+        value.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE) from None
+    return value
+
+
+def _validate_potcar_aliases(aliases: Sequence[str], *, unique: bool) -> list[str]:
+    if not isinstance(aliases, Sequence) or isinstance(aliases, (str, bytes)) or not 1 <= len(aliases) <= 32:
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+    cleaned: list[str] = []
+    for alias in aliases:
+        if (
+            not isinstance(alias, str)
+            or _POTCAR_ALIAS_RE.fullmatch(alias) is None
+            or alias.startswith(".")
+            or ".." in alias
+        ):
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+        cleaned.append(alias)
+    if unique and len(set(cleaned)) != len(cleaned):
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _ARGUMENT_MESSAGE)
+    return cleaned
+
+
+def _parse_potcar_meta_parts(alias: str, sha: str, enmax_text: str, titel: str, vrhfin: str) -> dict[str, Any]:
+    if not _SHA256_RE.fullmatch(sha):
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+    if not 1 <= len(enmax_text) <= 32:
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+    try:
+        enmax = float(enmax_text)
+    except ValueError:
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE) from None
+    if not math.isfinite(enmax) or enmax <= 0.0:
+        raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+    for text, max_len, allow_empty in ((titel, 96, False), (vrhfin, 64, True)):
+        if (not allow_empty and not text) or len(text) > max_len:
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+        if any(ord(ch) < 0x20 or ord(ch) > 0x7E or ch in {"|", "="} for ch in text):
+            raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
+    return {
+        "alias": alias,
+        "sha256": sha,
+        "enmax": enmax,
+        "titel": titel,
+        "vrhfin": vrhfin or None,
+    }
 
 
 def _require_receipt(receipt: object) -> tuple[str, str]:

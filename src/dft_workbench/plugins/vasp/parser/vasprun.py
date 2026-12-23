@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -36,9 +37,10 @@ def _reported_vasprun_class(base_cls: type) -> type:
 
 def _float_or_none(value: Any) -> float | None:
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 class _XmlSource:
@@ -138,7 +140,7 @@ def parse_vasprun(path: Path, *, static_terms: bool = False) -> dict[str, Any]:
         "status": "ok",
         "vasp_version": version,
         "vasp_version_unrecognized": raw_version is not None and version is None,
-        "final_energy_eV": float(run.final_energy) if getattr(run, "final_energy", None) is not None else None,
+        "final_energy_eV": _float_or_none(getattr(run, "final_energy", None)),
         "converged_electronic": getattr(run, "converged_electronic", None),
         "converged_ionic": getattr(run, "converged_ionic", None),
         "run_type": getattr(run, "run_type", None),

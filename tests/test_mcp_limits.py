@@ -28,26 +28,45 @@ CALL_TIMEOUT = 15
 
 
 def alive(pid: int) -> bool:
-    from ctypes import wintypes
+    if sys.platform == "win32":
+        from ctypes import wintypes
 
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
-    api.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    api.OpenProcess.restype = wintypes.HANDLE
-    api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    api.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = api.OpenProcess(0x1000, False, pid)
-    if not handle:
-        error = ctypes.get_last_error()
-        if error == 87:  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        api.OpenProcess.restype = wintypes.HANDLE
+        api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        api.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = api.OpenProcess(0x1000, False, pid)
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == 87:  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+                return False
+            raise ctypes.WinError(error)
+        try:
+            code = wintypes.DWORD()
+            if not api.GetExitCodeProcess(handle, ctypes.byref(code)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            api.CloseHandle(handle)
+
+    if sys.platform.startswith("linux"):
+        try:
+            stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+        except OSError:
             return False
-        raise ctypes.WinError(error)
+        rparen = stat_text.rfind(")")
+        if rparen != -1:
+            rest = stat_text[rparen + 2 :].lstrip()
+            if rest and rest[0] in {"Z", "X", "x"}:
+                return False
     try:
-        code = wintypes.DWORD()
-        if not api.GetExitCodeProcess(handle, ctypes.byref(code)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return code.value == 259  # STILL_ACTIVE
-    finally:
-        api.CloseHandle(handle)
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def wait_for(predicate, timeout=5):
@@ -75,11 +94,21 @@ class Connection:
             prepare(config)
         env = os.environ.copy()
         env.pop("DFTW_CONFIG", None)
-        env.update({"DFTW_HOME": str(self.home), "TEMP": str(directory / "temp"), "TMP": str(directory / "temp")})
+        env.update(
+            {
+                "DFTW_HOME": str(self.home),
+                "TEMP": str(directory / "temp"),
+                "TMP": str(directory / "temp"),
+                "TMPDIR": str(directory / "temp"),
+            }
+        )
         (directory / "temp").mkdir()
         env.pop("DFTW_PRIVATE_GAAS_ROOT", None)
         env.pop("DFTW_SUMO_PYTHON", None)
-        self.environment = {key: env.get(key, "") for key in ("DFTW_HOME", "DFTW_CONFIG", "TEMP", "TMP", "DFTW_PRIVATE_GAAS_ROOT", "DFTW_SUMO_PYTHON")}
+        self.environment = {
+            key: env.get(key, "")
+            for key in ("DFTW_HOME", "DFTW_CONFIG", "TEMP", "TMP", "TMPDIR", "DFTW_PRIVATE_GAAS_ROOT", "DFTW_SUMO_PYTHON")
+        }
         if fixture:
             hook = directory / "hook"
             hook.mkdir()
@@ -96,7 +125,7 @@ class Connection:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
         )
         self.frames = queue.Queue()
         self.raw_frames = []

@@ -10,8 +10,10 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import os
 import sqlite3
 import statistics
+import sys
 import time
 import tomllib
 from collections.abc import Callable
@@ -501,36 +503,57 @@ def _percentiles(values: list[float]) -> dict[str, float | None]:
 
 
 def rss_mb() -> float | None:
-    """Current working-set size of this process on Windows."""
+    """Current resident/working-set size of this process in MiB."""
+    if sys.platform == "win32":
 
-    class Counters(ctypes.Structure):
-        _fields_ = [
-            ("cb", ctypes.c_uint32),
-            ("PageFaultCount", ctypes.c_uint32),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
 
-    try:
-        counters = Counters()
-        counters.cb = ctypes.sizeof(Counters)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32]
-        psapi.GetProcessMemoryInfo.restype = ctypes.c_int
-        process = kernel32.GetCurrentProcess()
-        if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        try:
+            counters = Counters()
+            counters.cb = ctypes.sizeof(Counters)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32]
+            psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+            process = kernel32.GetCurrentProcess()
+            if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+                return None
+            return round(counters.WorkingSetSize / (1024 * 1024), 1)
+        except (AttributeError, OSError, ValueError):
             return None
-        return round(counters.WorkingSetSize / (1024 * 1024), 1)
-    except (AttributeError, OSError, ValueError):
-        return None
+
+    if sys.platform == "linux":
+        try:
+            for line in Path("/proc/self/status").read_text(encoding="ascii", errors="ignore").splitlines():
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+        except (OSError, IndexError, ValueError):
+            pass
+
+    if os.name == "posix":
+        try:
+            import resource
+
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+            return round(rss / divisor, 1)
+        except (ImportError, OSError, ValueError):
+            return None
+
+    return None
 
 
 def build_synthetic(path: Path, size: int, *, vocabulary_terms: tuple[str, ...] = ()) -> dict[str, Any]:

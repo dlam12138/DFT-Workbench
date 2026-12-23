@@ -14,10 +14,10 @@ import anyio
 
 from ..core.errors import ErrorCode
 from ..core.models import ResultEnvelope, Status
-from ..core.process import WindowsJob
+from ..core.process import PosixProcessGroup, ProcessContainment, WindowsJob, create_process_containment
 from ..core.runtime import Runtime
 
-__all__ = ["WindowsJob", "WorkerExecutor", "failure"]
+__all__ = ["PosixProcessGroup", "WindowsJob", "WorkerExecutor", "failure"]
 
 
 def failure(code: ErrorCode | str, message: str) -> dict[str, Any]:
@@ -26,16 +26,16 @@ def failure(code: ErrorCode | str, message: str) -> dict[str, Any]:
 
 async def _reap_worker(
     process: asyncio.subprocess.Process | None,
-    job: WindowsJob | None,
+    job: ProcessContainment | None,
 ) -> None:
     try:
         if job:
-            # Closing the job is also a kill primitive if explicit
-            # termination fails. Continue to reap the direct worker.
+            # Closing the containment handle/group is also a cleanup primitive if
+            # explicit termination fails. Continue to reap the direct worker.
             try:
                 job.terminate()
             except OSError:
-                job.close()
+                await job.close_async()
         if process:
             if process.returncode is None:
                 # Also handles assignment failure before any work was sent.
@@ -51,13 +51,14 @@ async def _reap_worker(
                 while await process.stdout.read(65_536):
                     pass
             await process.wait()
-        if job and job.handle:
+        if job and job.active:
             with anyio.fail_after(5):
                 while job.active_count():
+                    job.terminate()
                     await anyio.sleep(0.01)
     finally:
         if job:
-            job.close()
+            await job.close_async()
 
 
 class WorkerExecutor:
@@ -91,24 +92,25 @@ class WorkerExecutor:
         self.active = False
         self.closed = False
         self.process: asyncio.subprocess.Process | None = None
-        self.job: WindowsJob | None = None
+        self.job: ProcessContainment | None = None
         self.lifecycle = anyio.Lock()
         self.response_task: asyncio.Task[bytes] | None = None
         self.call_scope: anyio.CancelScope | None = None
         self._standby_process: asyncio.subprocess.Process | None = None
-        self._standby_job: WindowsJob | None = None
+        self._standby_job: ProcessContainment | None = None
         self._standby_ready = False
         self._standby_task: asyncio.Task[None] | None = None
         self._standby_lock = anyio.Lock()
 
     async def _start(self) -> None:
-        # The Windows job is created before the worker, so a failed assignment
-        # can only leave an inert process that cleanup kills directly.
-        self.job = WindowsJob()
-        # Only OS process creation/registration is non-cancellable. No worker
-        # initialization wait is inside this shield.
+        # Process containment is prepared before/at spawn so a failed
+        # assignment only leaves an inert process that cleanup kills directly.
+        job = create_process_containment()
+        self.job = job
+        # Only OS process creation/Windows-job registration is non-cancellable.
+        # POSIX guardian readiness waits remain cancellable outside this shield.
         with anyio.CancelScope(shield=True):
-            self.process = await asyncio.create_subprocess_exec(
+            proc = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-B",
                 "-m",
@@ -117,9 +119,13 @@ class WorkerExecutor:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 limit=self.limit + 1,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                **job.spawn_kwargs(),
             )
-            self.job.assign(self.process.pid)
+            self.process = proc
+            if isinstance(job, WindowsJob):
+                job.assign(proc.pid)
+        if not isinstance(job, WindowsJob):
+            await job.assign_async(proc.pid)
 
     def _schedule_standby(self) -> None:
         if self.closed:
@@ -132,12 +138,12 @@ class WorkerExecutor:
 
     async def _warm_standby(self) -> None:
         proc: asyncio.subprocess.Process | None = None
-        job: WindowsJob | None = None
+        job: ProcessContainment | None = None
         try:
             async with self._standby_lock:
                 if self.closed or self._standby_process is not None:
                     return
-                job = WindowsJob()
+                job = create_process_containment()
                 with anyio.CancelScope(shield=True):
                     proc = await asyncio.create_subprocess_exec(
                         sys.executable,
@@ -148,9 +154,12 @@ class WorkerExecutor:
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                         limit=self.limit + 1,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        **job.spawn_kwargs(),
                     )
-                    job.assign(proc.pid)
+                    if isinstance(job, WindowsJob):
+                        job.assign(proc.pid)
+                if not isinstance(job, WindowsJob):
+                    await job.assign_async(proc.pid)
                 self._standby_process = proc
                 self._standby_job = job
                 self._standby_ready = False
@@ -188,7 +197,7 @@ class WorkerExecutor:
                         self._standby_ready = False
                     await _reap_worker(proc, job)
 
-    async def _claim_standby(self) -> tuple[asyncio.subprocess.Process, WindowsJob] | None:
+    async def _claim_standby(self) -> tuple[asyncio.subprocess.Process, ProcessContainment] | None:
         task = self._standby_task
         if task is not None and not task.done():
             try:

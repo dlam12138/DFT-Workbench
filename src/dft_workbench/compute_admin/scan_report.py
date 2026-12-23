@@ -16,7 +16,7 @@ from typing import Any
 from ..core.config import Config
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.models import ResultEnvelope, ToolError
-from ..core.security import canonical_path, safe_relative_path
+from ..core.security import canonical_path, rename_directory_no_replace, safe_relative_path
 from .config import ID_PATTERN
 from .ledger import utc_now
 from .paths import (
@@ -93,8 +93,8 @@ def publish_scan_report(
         destination = check_report_destination(output_root, name)
         reject_link_chain(root, staging)
         try:
-            # On Windows rename fails if the destination is already present.
-            staging.rename(destination)
+            # Atomic no-replace rename fails if any file or directory already exists.
+            rename_directory_no_replace(staging, destination)
         except FileExistsError:
             raise WorkbenchError(
                 ErrorCode.OUTPUT_EXISTS, "Scan report already exists. Choose a new --report name."

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,7 +115,7 @@ def test_platform_refusal_happens_before_home_creation(
     def unsupported() -> None:
         raise WorkbenchError("PLATFORM_UNSUPPORTED", "fixed platform message")
 
-    monkeypatch.setattr("dft_workbench.setup_admin.require_windows_platform", unsupported)
+    monkeypatch.setattr("dft_workbench.setup_admin.require_supported_platform", unsupported)
     result = run_setup_check(home=home)
 
     assert result["exit_code"] == 2
@@ -387,10 +388,16 @@ def test_configure_sumo_saves_and_reloads_verified_settings(tmp_path: Path) -> N
     home = tmp_path / "home"
     isolated: list[Path] = []
 
+    expected_python = (
+        str(Path(sys.executable).resolve())
+        if sys.platform == "win32"
+        else str(Path(sys.executable).parent.resolve() / Path(sys.executable).name)
+    )
+
     def runner(config: Any) -> bool:
         isolated.append(config.home)
         assert config.home != home.resolve()
-        assert config.plugin_options("sumo")["python_executable"] == str(Path(sys.executable).resolve())
+        assert config.plugin_options("sumo")["python_executable"] == expected_python
         return True
 
     summary = configure_sumo_backend(
@@ -411,7 +418,7 @@ def test_configure_sumo_saves_and_reloads_verified_settings(tmp_path: Path) -> N
     assert isolated and all(path != home.resolve() for path in isolated)
     assert "sumo" in saved.enabled_plugins
     assert saved.plugin_options("sumo") == {
-        "python_executable": str(Path(sys.executable).resolve()),
+        "python_executable": expected_python,
         "timeout_seconds": 90,
     }
 
@@ -503,3 +510,35 @@ def test_sensitive_values_and_child_output_never_enter_result_or_streams(
         assert canary not in serialized
         assert canary not in streams.out
         assert canary not in streams.err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX venv bin/python is commonly a symlink leaf.")
+def test_posix_configure_sumo_accepts_symlink_leaf_and_rejects_linked_parent(tmp_path: Path) -> None:
+    real_target = tmp_path / "real_python"
+    real_target.write_text("#!/bin/sh\n", encoding="utf-8")
+    real_target.chmod(0o755)
+
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    leaf_link = venv_bin / "python"
+    os.symlink(real_target, leaf_link)
+
+    resolved, status = setup_admin._valid_interpreter(str(leaf_link))
+    assert status == "ok"
+    assert resolved == venv_bin.resolve() / "python"
+
+    home = tmp_path / "home"
+    configure_sumo_backend(python_executable=leaf_link, home=home, runner=lambda _cfg: True)
+    saved = Config.load(home=home)
+    assert saved.plugin_options("sumo")["python_executable"] == str(venv_bin.resolve() / "python")
+
+    linked_parent_root = tmp_path / "real_bin"
+    linked_parent_root.mkdir()
+    real_in_dir = linked_parent_root / "python"
+    real_in_dir.write_text("#!/bin/sh\n", encoding="utf-8")
+    real_in_dir.chmod(0o755)
+    linked_bin = tmp_path / "linked_bin"
+    os.symlink(linked_parent_root, linked_bin)
+    resolved_bad, bad_status = setup_admin._valid_interpreter(str(linked_bin / "python"))
+    assert resolved_bad is None
+    assert bad_status == "linked"

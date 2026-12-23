@@ -6,9 +6,7 @@
 - MCP Client、模型和远程 Agent 是不可信输入来源。
 - 原始 VASP 目录默认只读。
 - 插件只能看到 `PluginContext` 暴露的 Workspace 服务，不接收任意绝对路径。
-- 本机宿主仅支持原生 Windows。入口在读取配置、创建 home 或启动 worker 前统一拒绝其他
-  平台（`PLATFORM_UNSUPPORTED`），因此下列本机隔离依赖 Windows 语义；远端 POSIX/Bash
-  Slurm 脚本和 OpenSSH 协议不受此限制。[ADR 0014](adr/0014-windows-host-only.md)
+- 本机宿主支持原生 Windows、Linux 与 macOS（`win32` / `linux` / `darwin`）。入口在读取配置、创建 home 或启动 worker 前统一拒绝其他操作系统（`PLATFORM_UNSUPPORTED`）；Windows 与 POSIX 各自使用对应系统原语维持下文隔离边界，远端 POSIX/Bash Slurm 脚本与 OpenSSH 协议在三平台保持一致。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 ## 2. Workspace
 
@@ -53,7 +51,7 @@ P0 解析 vasprun.xml 的参数向量时，禁用 pymatgen 按同目录文件名
 若 OSZICAR 缺失、在打开时已消失或可读但没有记录，SCF 仍为 unknown/null，ionic energy 仍按 OUTCAR、再到 `vasprun.xml` 回退。
 `inspect_calculation` 继续保留逐来源结果，可使用其他可读文件中的独立数据。
 
-Windows 大小写、短路径/长路径和 UNC 在 `core/security.py` 中统一处理。
+Windows 大小写、短路径/长路径与 UNC 在 `core/security.py` 中统一处理；macOS 上仅在严格祖先组件放行操作系统根级符号链接 `/tmp`、`/var`、`/etc` → `/private/*`（[ADR 0026](adr/0026-cross-platform-local-host.md)）。
 Core 的相对读取路径允许正斜杠和反斜杠，会合并重复的内部分隔符，且继续拒绝末尾分隔符和点路径段。导出写入单独检查各路径段，拒绝重复分隔符。`data_export.validate` 使用守卫解析后的相对路径核对 V2 manifest 中声明的相邻文件。
 
 ## 4. 文件与目录上限
@@ -120,6 +118,11 @@ XDATCAR 通过相同的固定文件守卫。限制为 min(64 MiB, 配置上限)�
 4096 位点、16384 帧和 512000 条原子位置。坐标用连续双精度数组存储，按需生成最多 128 位点的块。
 调用内检查源身份并复用数组，跨调用重新读完整文件，元数据与全部结果页使用完整 SHA-256 绑定。
 不返回标题，不尝试发现配套文件。轨迹几何最多处理 131072 条选中位置，全部帧共用镜像枚举预算。
+
+`vasp.read_ionic_frames` 经相同的固定单文件守卫只读取选定目录的 `OUTCAR`（见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md)）。
+限制为 `min(128 MiB, 配置上限)`、每行 16 KiB、200 万行、4096 位点、16384 帧和 512000 条原子-步记录。
+笛卡尔坐标与受力按连续双精度数组存储，`include_sites=true` 时按最多 128 位点分块输出并受 192 KiB 页字节上限约束。
+拒绝多运行拼接（`frames_multiple_runs`）；绝不访问或散列 `POTCAR`、`WAVECAR`、`CHGCAR`、`CHG` 或其他伴随文件。
 
 ACF.dat 经固定文件守卫读取，限制为 min(4 MiB, 配置上限)、每行 16 KiB、8192 行和 4096 位点。
 只接受指定列和汇总项，拒绝未知尾部、缺列、非有限值及精度丢失。禁止访问相邻密度文件、
@@ -237,8 +240,8 @@ POTCAR 和外部 Bader 可执行程序。匹配仅使用同目录 ACF.dat 和显
 ## 9. 已知边界
 
 - Phase 0 不支持第三方插件动态加载。
-- 符号链接/junction 测试在无权限的 Windows 主机上可能 skip；有权限的 Windows 主机应覆盖。
-  非 Windows 本机不是支持目标，其入口拒绝由定向测试覆盖，不构成 POSIX 实测。
+- 符号链接/junction 测试在无权限的 Windows 主机上可能 skip；Windows 有权限主机及 Linux/macOS 原生测试覆盖真实符号链接拒读与 no-replace 检查。
+  非 Windows/Linux/macOS 的不受支持宿主在读取配置或创建 home 前被拒绝（见 `test_config.py`）。
 - MCP 已实现 UTF-8 完整帧字节上限、单在途工具限制、服务端硬截止与独立 worker 进程树回收；
   2026-11-13 的 Windows 测试覆盖超限、取消、EOF、服务端死亡和启动竞争，并完成限定路径的
   DSH bridge / Codex app-server 宿主验证。具体证据及取消/重连差异见 [MCP 当前验证边界](MCP.md)；
@@ -272,14 +275,24 @@ Sumo 接手修复补充：gzip 的压缩总量和展开总量分别计费，快�
 ## 12. Slurm over SSH 作业
 
 - `compute_jobs` 的模型命令接受登记的站点和输入别名、有界资源字段、固定取回集合选项以及本地 `run_id`。模型可读配置摘要与本地状态，并在 `security.output_root` 生成待审阅脚本。配置、SSH 认证及网络操作通过受信本机入口管理。
-- 服务器设置窗口在本机打开。它保存 `compute.toml` 中的站点字段和 SSH 文件路径。保存使用 Windows `msvcrt.LK_NBLCK` 字节锁保护读改写，并核对 revision 以检测外部修改；没有 POSIX `fcntl` 后备。用户点击预检后才发起 SSH，预检绑定窗口已载入的保存版本。
+- 服务器设置窗口在本机打开。它保存 `compute.toml` 中的站点字段和 SSH 文件路径。保存使用 Windows `msvcrt.LK_NBLCK` 与 POSIX `fcntl.flock(..., LOCK_EX | LOCK_NB)` 保护读改写，并核对 revision 以检测外部修改，不静默覆盖。用户点击预检后才发起 SSH，预检绑定窗口已载入的保存版本。
 - `dftw compute check` 根据已登记站点别名使用相同的 SSH 认证和超时限制，执行固定的只读路径、权限和调度查询。提供输入集合别名时，才额外检查对应路径与文件元数据。结果包含别名和逐项状态，远端诊断及查询内容不进入结果。
 - 用户用本机交互批准指定计划。批准绑定当前脚本和配置摘要，提交按本地作业号原子认领。SSH 回执缺失时，只查询已有回执并保留根据站点核对的机会。同一 OS 账号下可执行任意命令的进程属于受信本机边界。
 - `dftw compute sync` 按保存的回执限定集群和作业号，同时匹配账号和完整作业名。排队摘要限于预置原因码和可解析的 UTC 时间，节点明细在站端过滤。确认终态需匹配 `sacct` 的主作业记录。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
 - `dftw compute watch` 在受信本机 CLI 内按间隔复用 `sync`。一批最多包含 20 个显式指定的 Workbench 作业号，CLI 在查询前检查作业号格式和重复项，并依序处理。每个作业的自动取回沿用各自的终态、计划、回执和批准校验。等待 SSH 客户端期间按 Ctrl+C 会触发本机进程清理。[作业跟踪](COMPUTE_JOBS.md#长时间排队)
 - `dftw compute analyze-scan` 在受信本机入口先检查归档目录是否在已配置的 `allowed_roots` 内，再核对已发布结果及终态账本。清单的 Slurm 状态和退出码须与账本一致。分析只使用清单内的基础文件，复制前检查逐文件大小和链接。在 `security.output_root/compute_jobs/staging` 下重新校验复制字节的大小及 SHA-256，再交给本次调用的只读工作区。工作区快照在内存中维护，临时输入目录在命令退出前清理。原归档、账本和持久工作区登记保持只读。[归档分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
 - 显式使用 `analyze-scan --watch` 时，在全部作业号、分析参数和目录范围校验后，才调用批量 `watch --fetch` 的本机查询与取回流程。账本观测和归档按原取回规则保存。科学分析阶段重新核验整组归档与成功终态。[跟踪后分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
-- `analyze-scan --report NAME` 在跟踪前核对单层目录名、链接链及目标是否已存在。报告在独占暂存目录写入并回读，发布前复核路径，以 Windows 同卷无覆盖重命名将完整目录发布到 `security.output_root/compute_jobs/scan_reports`。清单使用归档相对路径及已核验的文件摘要。[保存扫描报告](COMPUTE_JOBS.md#保存扫描报告)
+- `analyze-scan --report NAME` 在跟踪前核对单层目录名、链接链及目标是否已存在。报告在独占暂存目录写入并回读，发布前复核路径，使用 `rename_directory_no_replace`（Windows 同卷 `os.rename`、Linux `renameat2(RENAME_NOREPLACE)`、macOS `renamex_np(RENAME_EXCL)`）将完整目录原子发布到 `security.output_root/compute_jobs/scan_reports`，绝不替换已存在的空目录或非空目录。清单使用归档相对路径及已核验的文件摘要。[保存扫描报告](COMPUTE_JOBS.md#保存扫描报告)
 - `compute list-scan-reports` 在同一固定集合中只读枚举最多 10,000 个直接子项，完成枚举和分页后才打开本页清单。它检查路径链和三个固定成员的类型，每份清单受 64 KiB 和 `security.max_file_size_bytes` 中的较低值约束。输出限于安全报告名、固定摘要字段和错误码。大小与摘要校验由 `verify-scan-report` 执行。[查找扫描报告](COMPUTE_JOBS.md#查找扫描报告)
 - `compute verify-scan-report NAME` 按同一报告名规则，就地只读打开报告目录中的三个固定普通文件。检查路径链及读取预算，并以读取的同一批字节核对大小、SHA-256 和内容关系。显式加 `--verify-inputs` 时，报告校验通过后按已验证的 `run_id` 和 `allowed_roots` 检查固定归档路径，复用本机只读计划、批准、账本及结果校验。清单中的归档路径只作数据核对。校验结果对应本次逐项读取。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
 - SSH 客户端使用经核验的主机密钥、批处理身份验证和固定命令。服务器已准备的输入与派生运行目录分离，势文件使用站点已有引用。本机只为已通过批准绑定校验的计划取回其固定清单。DOS 计划仅额外允许 `DOSCAR`，结果文件经大小与哈希核验，下载到独占 staging 后以同卷 `os.rename` no-replace 发布到输出根；不保留逐文件或 manifest-last 后备。SSH 原始输出和凭据留在各自的本机/站点边界。[配置与操作](COMPUTE_JOBS.md) · [OpenSSH 配置手册](https://man.openbsd.org/ssh_config.5)
+
+## 13. 确定性科研工序与统一审批闸（Policy Seam）
+
+- `src/dft_workbench/workflows/` 与 `dftw workflow` 属于受信本机入口，**不注册为 MCP 模型工具**，也不新增内置插件；所有科学计算与导出继续经 `Runtime.call` 执行并受既有 `WorkspaceRegistry` 与 `output_root` 守卫约束。
+- 看板文件（`workflow_state.json`、`events.jsonl`、`recipe/`）限定在 `user-workspace/<workspace_id>/runs/<task>/`，写入受 `workspace_registry_lock`、`output_root` 边界、链接拒绝、Windows 目录句柄/POSIX `dir_fd` 锚定与 `no-replace` 发布保护；任务名严格限制单段且拦截保留设备名。
+- `logs/workbench.jsonl` 保持脱敏固定字段审计日志不变，不写入审批理由、审阅备注或路径；科研任务看板的 `events.jsonl` 单独保存在派生任务目录内并通过 `prev_event_sha256` 哈希链检测篡改。
+- `workflows/policy.py` 强制审批与判断工位跃迁仅限 `trusted_local_human` 且强绑定冻结 `spec_sha256` / `manifest_sha256`。`dftw workflow approve` 在非交互 stdin 下必须显式提供 `--spec-sha256`，TTY 下须键入精确任务名；`visual_reviewed` 仅在绑定当前 manifest 的 `visual_review` 批准记录存在时允许为 `true`。
+- 未来若增加模型侧观察入口，仅允许只读投影，严禁将审批、执行或审阅跃迁开放给模型工具。[ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)
+- `derived_inputs` 配方（[ADR 0029](adr/0029-controlled-derived-input-generation.md) 增量 1）仅经 `Runtime.call("vasp.read_structure")` 只读读取来源结构，以 `no-replace` 写入 `runs/<task>/recipe/derived_inputs/`，永不修改原始计算目录；本地永不创建、读取或散列 `POTCAR` 文件或正文，`verify_workflow_task` 拒绝派生目录内任何符号链接/联接与大小写无关的 `POTCAR` 文件。`derived_inputs` 强制 `require_approval=true`（生成前绑定 `spec_sha256`）与生成后 `input_review` 工位（归档前绑定 `manifest_sha256`）。可选 Slurm `run.sh` 预览仅在本地渲染且不发起 SSH 或写账本，清单严禁写入 `host`、`user`、`known_hosts`、`identity_file` 或 `vasp_executable`。
+- 站端 `POTCAR` 别名装配与 schema `4.0` 提交（[ADR 0029](adr/0029-controlled-derived-input-generation.md) 增量 2）：`compute.toml` 的 `potcar_libraries` 须为与 `remote_run_root` 物理分离的规范远端路径，`public_profile` 仅投影别名列表而不暴露路径；远端 `_POTCAR_CHECK_REMOTE` 与 `_SUBMIT_DERIVED_REMOTE` 拒绝符号链接目录/文件、限制单个 `POTCAR` 为 `1..33,554,432` 字节，仅扫描前 200 行提取受限 `titel`/`enmax`/`vrhfin` 元数据与 `sha256`（绝不输出正文）。提交前本机复核派生 `INCAR`/`POSCAR`/`KPOINTS` 摘要与本地无 `POTCAR`，远端以单次 `awk`（`ENVIRON` + 精确行数）拆包并逐一校验四份 `sha256sum` 后再在远端拼接 `POTCAR`（`umask 077`、`chmod 600`）并调用 `sbatch`。

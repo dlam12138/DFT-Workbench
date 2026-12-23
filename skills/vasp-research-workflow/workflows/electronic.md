@@ -18,3 +18,15 @@
 - Magnetism, SOC, noncollinearity, and hybrid functionals require additional input and sampling checks. VASP 6.5.0 `LSORBIT` enables noncollinear calculations and requires suitable PAW data and `vasp_ncl`; verify `SAXIS`, symmetry, and k sampling. Hybrid band paths need the documented regular-grid exchange points and path handling; do not apply the LDA/GGA fixed-charge recipe to them. [ISPIN](https://vasp.at/wiki/index.php/ISPIN) · [MAGMOM](https://vasp.at/wiki/index.php/MAGMOM) · [LSORBIT](https://vasp.at/wiki/index.php/LSORBIT) · [LNONCOLLINEAR](https://vasp.at/wiki/index.php/LNONCOLLINEAR) · [SAXIS](https://vasp.at/wiki/index.php/SAXIS) · [LHFCALC](https://vasp.at/wiki/index.php/LHFCALC) · [Band-structure calculation using hybrid functionals](https://vasp.at/wiki/index.php/Band-structure_calculation_using_hybrid_functionals) · [KPOINTS_OPT](https://vasp.at/wiki/index.php/KPOINTS_OPT)
 
 Before interpreting derived output, check electronic convergence and source conflicts with Workbench tools. An input request alone does not establish an executed setting. Keep the Workbench real-data boundary separate from the broader VASP methods above.
+
+## Deterministic recipe for bundled post-processing
+
+When combining electronic context, optional band-gap or d-band-center analysis, strict V2 export, and optional Sumo plotting on a trusted local shell, prefer the versioned recipe:
+
+```text
+dftw workflow run <workspace_id> --task <task> --recipe electronic_bundle --calculation-path <calc> --export-dataset dos --export-format csv
+dftw workflow verify <workspace_id> --task <task> --verify-exports
+dftw workflow review <workspace_id> --task <task> --gate visual_review --decision approved --note "<inspection summary>"
+```
+
+Including a Sumo plot always opens a `visual_review` judgment gate even when numerical readback and manifest verification succeed. Keep `visual_reviewed=false` until the actual rendered images have been inspected.

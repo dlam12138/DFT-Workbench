@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -402,7 +403,7 @@ def test_optics_external_gap_is_guarded_and_parallel_arrays_are_not_dropped(oper
     result = runtime.call("sumo.optplot", {"workspace_id": "source", "filenames": ["vasprun.xml"], "band_gaps": ["gap.xml"], "ymin_series": [None], "ymax_series": ["12.5"]})
     assert result.data["verified"] is True
     assert calls[0]["inputs"]["band_gap_indices"] == [0]
-    assert calls[0]["inputs"]["band_gap_files"][0].endswith("gap-001\\gap.xml")
+    assert calls[0]["inputs"]["band_gap_files"][0].endswith(f"gap-001{os.sep}gap.xml")
     assert calls[0]["parameters"]["ymin_series"] == [None]
     invalid = runtime.call("sumo.optplot", {"workspace_id": "source", "filenames": ["vasprun.xml"], "band_gaps": ["../gap.xml"]})
     assert invalid.status.value == "invalid"

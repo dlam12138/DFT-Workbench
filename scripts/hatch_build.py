@@ -1,26 +1,19 @@
-"""Hatchling build hook for the Windows-only local workbench.
+"""Hatchling build hook for supported local workbench platforms.
 
-All builds are rejected on non-Windows hosts. Standard release wheels carry the
-current interpreter's Windows platform tag so pip refuses them on other
-operating systems. Editable installs remain available for Windows development;
-Hatchling resets their tag to ``py3-none-any`` itself.
+Builds are rejected on unsupported host platforms. Standard release wheels
+remain pure-Python universal packages (``py3-none-any``).
 """
 
 from __future__ import annotations
 
 import sys
-import sysconfig
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
+SUPPORTED_PLATFORMS = frozenset({"win32", "linux", "darwin"})
 
-class WindowsOnlyBuildHook(BuildHookInterface):
+
+class SupportedPlatformBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
-        if sys.platform != "win32":
-            raise RuntimeError("DFT Workbench builds are supported only on Windows.")
-        if self.target_name != "wheel":
-            return
-        if version == "editable":
-            return
-        platform_tag = sysconfig.get_platform().replace("-", "_").replace(".", "_")
-        build_data["tag"] = f"py3-none-{platform_tag}"
+        if sys.platform not in SUPPORTED_PLATFORMS:
+            raise RuntimeError("DFT Workbench builds are supported only on Windows, Linux, and macOS.")

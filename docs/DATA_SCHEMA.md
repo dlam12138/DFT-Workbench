@@ -408,6 +408,36 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
 - 保存帧可能跳过中间运动。不能据序号推断步长、时长或扩散系数，`elapsed_time_fs` 为空。
   见 [ADR 0020](adr/0020-xdatcar.md) 与[资源限制](SECURITY.md#只读结构分析)。
 
+## 离子帧读取
+
+`ionic-frames-1` 按离子步流式解析单个 `OUTCAR`（见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md)），
+拒绝拼接的多次运行（`frames_multiple_runs`）或缺失/冲突的 `NIONS`。顶层元数据记录
+`vasp_version`、`vasp_version_status`（`observed_supported` / `unsupported` / `unrecognized` / `missing`）、
+`species_verified`（要求序言 `VRHFIN` 与 `ions per type` 同序且总和等于 `NIONS`）、`frame_count`、
+`dirty_frame_count`、`variable_cell`、`force_stress_valid`、`run_completed`、`truncated_final_step`、
+`stress_unit="kbar"` 与 `stress_convention="vasp_outcar_raw_in_kB_xx_yy_zz_xy_yz_zx"`。
+
+- 每帧保留 `frame_index`、`ionic_step`、`scf_steps`、`electronic_converged`（`EDIFF` → `true`、`NELM` → `false`、未知 → `null`）、
+  `lattice_A`、`volume_A3`、三套独立能量（`free_energy_TOTEN_eV`、`energy_without_entropy_eV`、`energy_sigma_to_zero_eV`，不相互回退）、
+  原始 `stress_kbar`（保留 VASP `in kB` 符号，不做 ASE/MACE 改号或单位换算）、共线 `total_magnetization_muB` 或 spinor 三分量
+  `total_magnetization_vector_muB`、`number_of_electron`、`max_force_eV_per_A`、`rms_force_eV_per_A`、`force_valid`、`stress_valid`
+  及封闭词表 `dirty_reasons`。
+- `dirty_reasons` 取值：`force_stress_invalidated`、`force_block_overflow`、`force_atom_count_mismatch`、`force_block_missing`、
+  `stress_overflow`、`energy_missing_or_overflow`、`electronic_not_converged`、`electronic_convergence_unknown`、
+  `lattice_missing_or_invalid`、`species_unverified`。
+- `include_sites=true` 时按最多 128 位点分块附加 `site_offset`、`site_indices`、`elements`（`species_verified=false` 时为 `null`）、
+  `positions_cartesian_A`（Å）与 `forces_eV_per_A`（eV/Å）；`force_valid=false` 时两者保持 `null`。
+  `stress_valid=false` 时 `stress_kbar` 保持 `null`。
+- `vasp.read_ionic_frames` 是只读审计原语；受门禁 `extxyz` 清洗导出与 V2 清单回读见下文 [受门禁 `extxyz` 导出](#受门禁-extxyz-导出)（ADR 0027 增量 2）。
+
+## 受门禁 `extxyz` 导出
+
+`mlip.vasp_extxyz`（`format="extxyz"`）由 `data_export.export_extxyz` 生成，沿用 `manifest-last-no-replace-v1` 协议及 16 MiB 数据 / 192 KiB 清单限额（再受 `security.max_file_size_bytes` 约束）。
+
+- V2 清单携带 `extxyz` 字段（`schema_version="extxyz-1.0"`、`source_layout_version="ionic-frames-1"`）：记录 `vasp_version` / `vasp_version_status`、选择参数（`start_frame`/`end_frame`/`last_selected_frame`/`stride`/`energy_quantity`/`energy_key`/`forces_key`/`stress_key`/`pbc`）、门禁阈值、固定单位（`A`、`eV/A`、`eV`、`eV/A^3`、`source_stress="kbar"`）、应力转换（`factor=-0.1 / 160.2176634`、`stress_eV_per_A3 = (-0.1 / 160.2176634) * stress_kbar`、对称行主序 3×3 展开）、`atom_count`/`species_elements`/`species_counts`、保留/剔除帧统计、`rejection_counts`、`kept_frames`、`rejected_frames` 与 `scientific_status`。
+- `rejected_frames[].reasons` 封闭词表：`species_unverified`、`truncated_final_step`、`lattice_missing_or_invalid`、`energy_missing_or_overflow`、`energy_out_of_range`、`electronic_not_converged`、`electronic_convergence_unknown`、`force_stress_invalidated`、`forces_invalid`、`positions_missing`、`force_exceeds_max`、`stress_invalid_or_missing`、`magnetization_missing`、`magnetization_out_of_range`。
+- `data_export.validate` 在核对大小与 SHA-256 的同一有界读取中严格解析 LF UTF-8 Extended XYZ，独立核验帧数、注释键（`Lattice`/`Properties`/`pbc`/`frame_index`/能量键及可选应力键/`ionic_step`/`total_magnetization_muB`）、元素顺序、能量（`rel/abs=1e-12`）、重算最大原子力范数（`rel=1e-9, abs=1e-12`）、对称 3×3 应力及全部声明门禁。
+
 ## 振动与热力学
 
 `vibrations-1` 从 OUTCAR 单次运行读取 IBRION 5、6、7 或 8 的动力学矩阵模式表。
@@ -828,7 +858,7 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 
 本机 `dftw --json compute check PROFILE [INPUT_SET]` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。省略 `INPUT_SET` 时，`input_set_id` 为 `null`，`checks` 包含九个站点字段。提供 `INPUT_SET` 时，结果包含输入集合别名，并增加 `input_dir`、`INCAR`、`POSCAR`、`KPOINTS` 和 `POTCAR` 五项。站点及输入目录检查的状态取 `ok` 或 `failed`。输入目录检查失败时，四个输入文件项均为 `skipped`，其余情况取 `ok` 或 `failed`。所有返回项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
 
-`run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
+`run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。派生输入批量计划与结果清单使用 schema `4.0`（[ADR 0029](adr/0029-controlled-derived-input-generation.md) 增量 2）：显式记录 `result_set`（`basic|dos|band`），在 `ComputePlan` 中绑定 `derived_input`（`DerivedPlanBinding`：`workspace_id`、`task_name`、`case_id`、`spec_sha256`、`workflow_manifest_sha256`、`input_manifest_relative_path`、`input_manifest_sha256`、`potcar_library_id`、`ordered_potcar_sequence`、`incar_sha256`、`poscar_sha256`、`kpoints_sha256`），并使用 `derived_config_digest` 绑定 `potcar_libraries` 路径；回执与 schema `4.0` `ResultManifest` 可附带仅含元数据的 `potcar_metadata`（`potcar_sha256` 与逐段 `alias`/`sha256`/`enmax`/`titel`/`vrhfin`）。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
 
 提交回执包含 Slurm 作业号和可选集群标识。刷新状态时使用已保存的回执，以调度器观测、退出码与观测时间表示作业进度。回执缺失或观测不确定时保留待核实状态。
 
@@ -930,3 +960,21 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 ## `vasp.check_stage_handoff`
 
 返回字段包括 `verdict`（`match|mismatch|unknown`）、`structure_handoff`、`source_convergence`、`parameter_checks`、`conflicts`、`differences`，并附带源/目标计算身份、阶段角色、`source_files` 与 warnings。结构字节一致不等同于几何等价；缺失关键证据保留 `unknown`，冲突列入 `conflicts`，参数差异列入 `differences`。
+
+## 确定性科研工序与任务看板（schema 1.0）
+
+位于 `<security.output_root>/user-workspace/<workspace_id>/runs/<task>/`，详见 [WORKFLOWS](WORKFLOWS.md) 与 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)：
+
+- **`workflow_state.json`**：`schema_version`（`1.0`）、`workbench_version`、`workspace_id`、`task_name`、`recipe_name`（`relax_to_static|electronic_bundle|derived_inputs`）、`recipe_version`（`1.0`）、`spec_sha256`、`require_approval`、`state`（`draft|pending_approval|approved|running|fetched|pending_review|archived|failed|rejected`）、`execution_status`（`not_started|ok|partial|unknown|failed`）、`visual_reviewed`、`pending_gates[]`（`visual_review|diagnosis|input_review`）、`steps[]`、`manifest_relative_path`、`manifest_sha256`、`exported_manifests[]`、`sumo_manifests[]`、`derived_bundle_manifest`（可选，仅 `derived_inputs`）、`linked_compute_runs[]`、`approval`、`reviews[]`、`created_at`、`updated_at`、`last_event_seq`、`last_event_sha256`。
+- **`events.jsonl`**：单行 append-only 记录，包含连续 `seq`、`ts`、`event_type`、`actor_kind`（`engine|trusted_local_cli|trusted_local_human`）、`from_state`、`to_state`、`spec_sha256`、可选步骤/工位/审阅摘要、`prev_event_sha256` 与 `event_sha256`（对除该字段外规范紧凑 JSON 的 SHA-256）。
+- **`recipe/manifest.json`**：声明 `schema_version`、`recipe_name`、`recipe_version`、`spec_sha256`、`summary_sha256`、`execution_status`、`pending_gates[]`、`files[]`（`spec.json`、各步骤 JSON、`summary.json` 的精确大小与 SHA-256）及关联的 `exported_manifests[]`、`sumo_manifests[]`。
+
+新增稳定错误码：`WORKFLOW_NOT_FOUND`、`WORKFLOW_STATE_INVALID`、`WORKFLOW_APPROVAL_REQUIRED`（归入 `INVALID_ERROR_CODES`）以及 `WORKFLOW_VERIFICATION_FAILED`（`status=error`）。
+
+## 受控派生输入清单（ADR 0029 增量 1）
+
+位于 `runs/<task>/recipe/derived_inputs/`，详见 [ADR 0029](adr/0029-controlled-derived-input-generation.md)：
+
+- **`<case_id>/input_manifest.json`（`derived-input-1.0`）**：记录 `spec_sha256`、`case_id`、`calculation_type`（`static|relax|cell_relax|dos`）、`scan_mode`（`single|encut|kmesh|lattice`）、`scan_value`、`lattice_scale`、`source_structure`（原文件角色、大小与 SHA-256）、`potcar_binding`（强制 `potcar_file_present=false`、`potcar_aliases`、`species_order`、`ordered_potcar_sequence`）、`poscar`、`parameters[]`（每项含 `key`/`value`/`formatted`/`source`/`rationale`）、`kpoints`、`slurm_preview`（可选，仅含 `profile_id`/`partition`/`preview_run_id`/`resources`/`script_sha256`）、`advisories[]`、`files[]`（大小与 SHA-256）及 `created_at`。
+- **`bundle_manifest.json`（`derived-input-bundle-1.0`）**：记录 `spec_sha256`、`calculation_type`、`scan_mode`、`case_count`、`potcar_file_present=false`、`potcar_aliases`、`advisories[]` 与全部 `cases[]` 的 manifest 路径、大小及 SHA-256。
+- **`verify_workflow_task` 语义校验**：除字节哈希外，拒绝任何 symlink/junction 与任何 `POTCAR` 文件（大小写无关），并独立重解析 `POSCAR`、`INCAR`、`KPOINTS` 及可选 `run.sh` 核对清单一致性；`derived_inputs` 归档必须存在绑定当前 `recipe/manifest.json` 的 `input_review` 批准记录。

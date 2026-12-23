@@ -9,7 +9,7 @@ the exact plan/script bytes and the current profile digest before sending.
 from __future__ import annotations
 
 import json
-import os
+import math
 import re
 import shutil
 import time
@@ -24,15 +24,17 @@ from pydantic import Field, ValidationError, model_validator
 from ..core.config import Config
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.runtime import WORKBENCH_VERSION
-from ..core.security import sha256_file
+from ..core.security import rename_directory_no_replace, safe_relative_path, sha256_file
 from .config import (
     ID_PATTERN,
     ComputeProfile,
     StrictModel,
     config_digest,
+    derived_config_digest,
     input_set_or_error,
     load_compute_config,
     load_compute_config_snapshot,
+    potcar_library_or_error,
     profile_or_error,
 )
 from .ledger import ApprovalRecord, ComputeLedger, JobRecord, utc_now
@@ -49,8 +51,11 @@ from .plans import (
     RESULT_FILES,
     RUN_ID_PATTERN,
     TRANSPORT_MAX_FILE_BYTES,
+    DerivedPlanBinding,
     PlanArtifact,
+    PlanResources,
     load_plan,
+    prepare_derived_plan,
     render_script,
     result_files_for_schema,
     result_set_for_schema,
@@ -70,12 +75,26 @@ _MAX_WATCH_RUNS = 20
 _WatchStage = Literal["query", "fetch"]
 _PLAN_CHANGED = "The compute plan is invalid or has changed."
 _MANIFEST_MAX_BYTES = 65_536
+_rename_directory_no_replace = rename_directory_no_replace
 
 
 class SlurmAdapter(Protocol):
     def check(self, input_dir: str | None, vasp_executable: str, partition: str) -> dict[str, str]: ...
 
+    def check_potcar(self, library_dir: str, aliases: Sequence[str]) -> dict[str, Any]: ...
+
     def submit(self, run_id: str, input_dir: str, script: bytes) -> dict[str, Any]: ...
+
+    def submit_derived(
+        self,
+        run_id: str,
+        library_dir: str,
+        potcar_sequence: Sequence[str],
+        incar: bytes,
+        poscar: bytes,
+        kpoints: bytes,
+        script: bytes,
+    ) -> dict[str, Any]: ...
 
     def recover(self, run_id: str) -> dict[str, Any] | None: ...
 
@@ -97,7 +116,7 @@ class ResultFile(StrictModel):
 
 
 class ResultManifest(StrictModel):
-    schema_version: Literal["1.0", "2.0", "3.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0", "3.0", "4.0"] = "1.0"
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     profile_id: str = Field(pattern=ID_PATTERN)
     input_set_id: str = Field(pattern=ID_PATTERN)
@@ -116,6 +135,8 @@ class ResultManifest(StrictModel):
     missing_files: list[str]
     unfetched_files: list[str] = Field(default_factory=list)
     total_bytes: int = Field(ge=0)
+    result_set: Literal["basic", "dos", "band"] | None = None
+    potcar_metadata: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _consistent_file_set(self) -> ResultManifest:
@@ -129,10 +150,19 @@ class ResultManifest(StrictModel):
             or set(self.missing_files) & set(self.unfetched_files)
         ):
             raise ValueError("a result file is in more than one state")
-        expected = result_files_for_schema(self.schema_version)
+        if self.schema_version == "4.0":
+            if self.result_set is None:
+                raise ValueError("schema 4.0 manifest requires result_set")
+            if self.potcar_metadata is not None:
+                _validate_potcar_metadata(self.potcar_metadata, error_code=None)
+            expected = result_files_for_schema(self.schema_version, self.result_set)
+        else:
+            if self.result_set is not None or self.potcar_metadata is not None:
+                raise ValueError("result_set and potcar_metadata are only valid for schema 4.0")
+            expected = result_files_for_schema(self.schema_version)
         if set(names) | set(self.missing_files) | set(self.unfetched_files) != set(expected):
             raise ValueError("result file set does not match the manifest schema")
-        if self.schema_version == "3.0":
+        if self.schema_version in {"3.0", "4.0"}:
             expected_position = {name: index for index, name in enumerate(expected)}
             for group in groups:
                 positions = [expected_position[name] for name in group]
@@ -147,8 +177,55 @@ class ResultManifest(StrictModel):
         return self
 
 
+def _validate_potcar_metadata(value: Any, *, error_code: ErrorCode | None = ErrorCode.COMPUTE_SSH_FAILED) -> dict[str, Any]:
+    def fail() -> None:
+        if error_code is None:
+            raise ValueError("invalid potcar_metadata")
+        raise WorkbenchError(error_code, "The remote POTCAR metadata is invalid.")
+
+    if not isinstance(value, dict) or set(value) != {"potcar_sha256", "segments"}:
+        fail()
+    potcar_sha = value["potcar_sha256"]
+    segments = value["segments"]
+    if not isinstance(potcar_sha, str) or re.fullmatch(_SHA_RE, potcar_sha) is None:
+        fail()
+    if not isinstance(segments, list) or not 1 <= len(segments) <= 32:
+        fail()
+    cleaned_segments: list[dict[str, Any]] = []
+    for seg in segments:
+        if not isinstance(seg, dict) or set(seg) != {"alias", "sha256", "enmax", "titel", "vrhfin"}:
+            fail()
+        alias = seg["alias"]
+        sha = seg["sha256"]
+        enmax = seg["enmax"]
+        titel = seg["titel"]
+        vrhfin = seg["vrhfin"]
+        if not isinstance(alias, str) or re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", alias) is None or ".." in alias:
+            fail()
+        if not isinstance(sha, str) or re.fullmatch(_SHA_RE, sha) is None:
+            fail()
+        if isinstance(enmax, bool) or not isinstance(enmax, (int, float)) or not math.isfinite(float(enmax)) or float(enmax) <= 0.0:
+            fail()
+        if not isinstance(titel, str) or not 1 <= len(titel) <= 96 or any(ord(ch) < 0x20 or ord(ch) > 0x7E or ch in {"|", "="} for ch in titel):
+            fail()
+        if vrhfin is not None and (
+            not isinstance(vrhfin, str) or not 1 <= len(vrhfin) <= 64 or any(ord(ch) < 0x20 or ord(ch) > 0x7E or ch in {"|", "="} for ch in vrhfin)
+        ):
+            fail()
+        cleaned_segments.append(
+            {
+                "alias": alias,
+                "sha256": sha,
+                "enmax": float(enmax),
+                "titel": titel,
+                "vrhfin": vrhfin,
+            }
+        )
+    return {"potcar_sha256": potcar_sha, "segments": cleaned_segments}
+
+
 def _validate_receipt(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) - {"job_id", "cluster"}:
+    if not isinstance(value, dict) or set(value) - {"job_id", "cluster", "potcar_metadata"}:
         raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
     job_id = value.get("job_id")
     cluster = value.get("cluster")
@@ -156,7 +233,10 @@ def _validate_receipt(value: Any) -> dict[str, Any]:
         raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
     if cluster is not None and (not isinstance(cluster, str) or _CLUSTER_RE.fullmatch(cluster) is None):
         raise WorkbenchError(ErrorCode.COMPUTE_SSH_FAILED, "The scheduler receipt is invalid.")
-    return {"job_id": job_id, "cluster": cluster}
+    receipt: dict[str, Any] = {"job_id": job_id, "cluster": cluster}
+    if "potcar_metadata" in value and value["potcar_metadata"] is not None:
+        receipt["potcar_metadata"] = _validate_potcar_metadata(value["potcar_metadata"])
+    return receipt
 
 
 def _validate_scheduler_state(value: Any) -> str | None:
@@ -308,6 +388,168 @@ class ComputeService:
             "checks": checks,
         }
 
+    def check_potcar(
+        self,
+        profile_id: str,
+        potcar_library_id: str,
+        aliases: Sequence[str],
+        *,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only remote check of site POTCAR library aliases; returns metadata and SHA-256 only."""
+        snapshot = load_compute_config_snapshot(self.config.home)
+        if expected_revision is not None:
+            snapshot.require_revision(expected_revision)
+        profile = profile_or_error(snapshot.config, profile_id)
+        library_dir = potcar_library_or_error(profile, potcar_library_id)
+        self._ensure_identity_files(profile)
+        try:
+            result = self._adapter(profile).check_potcar(library_dir, aliases)
+        except WorkbenchError as exc:
+            if exc.code == ErrorCode.COMPUTE_SSH_FAILED:
+                raise WorkbenchError(exc.code, "Could not check the configured POTCAR library over SSH.") from None
+            raise
+        return {
+            "ok": bool(result["ok"]),
+            "profile_id": profile_id,
+            "potcar_library_id": potcar_library_id,
+            "library_ok": bool(result["library_ok"]),
+            "aliases": result["aliases"],
+        }
+
+    def prepare_derived_plans(
+        self,
+        *,
+        workspace_id: str,
+        task_name: str,
+        profile_id: str,
+        potcar_library_id: str,
+        resources: dict[str, int],
+        result_set: Literal["basic", "dos", "band"] = "basic",
+        case_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create schema-4.0 compute plans from an archived and verified ``derived_inputs`` workflow."""
+        from ..workflows.board import read_workflow_state, task_directory, verify_workflow_task
+        from ..workflows.models import RECIPE_DERIVED_INPUTS, WorkflowState
+
+        state = read_workflow_state(self.config, workspace_id, task_name)
+        if state.recipe_name != RECIPE_DERIVED_INPUTS:
+            raise WorkbenchError(
+                ErrorCode.WORKFLOW_STATE_INVALID,
+                "prepare-derived requires a workflow task using recipe derived_inputs.",
+            )
+        if state.state in {WorkflowState.pending_approval, WorkflowState.pending_review}:
+            raise WorkbenchError(
+                ErrorCode.WORKFLOW_APPROVAL_REQUIRED,
+                f"Workflow task {task_name} must be approved, reviewed, and archived before preparing compute plans.",
+            )
+        if state.state != WorkflowState.archived:
+            raise WorkbenchError(
+                ErrorCode.WORKFLOW_STATE_INVALID,
+                f"Cannot prepare compute plans from workflow task in state {state.state.value}.",
+            )
+        verified = verify_workflow_task(self.config, workspace_id, task_name)
+        if not verified.get("verified") or state.manifest_sha256 is None or state.derived_bundle_manifest is None:
+            raise WorkbenchError(
+                ErrorCode.WORKFLOW_VERIFICATION_FAILED,
+                "Derived input workflow failed verification.",
+            )
+
+        compute_config = self._compute_config()
+        profile = profile_or_error(compute_config, profile_id)
+        library_path = potcar_library_or_error(profile, potcar_library_id)
+        plan_resources = PlanResources(**resources)
+        validate_resources(profile, plan_resources)
+
+        _output_root, task_dir, _paths = task_directory(self.config, workspace_id, task_name)
+        bundle_rel = str(state.derived_bundle_manifest["relative_path"])
+        bundle_path = task_dir / Path(*safe_relative_path(bundle_rel).parts)
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        all_cases = bundle.get("cases") or []
+        by_id = {entry["case_id"]: entry for entry in all_cases}
+        if case_ids is not None:
+            selected_ids = list(case_ids)
+            if not 1 <= len(selected_ids) <= 20 or len(set(selected_ids)) != len(selected_ids):
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Provide 1 to 20 distinct case IDs.")
+            unknown = [cid for cid in selected_ids if cid not in by_id]
+            if unknown:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Unknown derived case ID(s): {', '.join(unknown)}.")
+        else:
+            selected_ids = [entry["case_id"] for entry in all_cases]
+            if not 1 <= len(selected_ids) <= 20:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Derived bundle must contain 1 to 20 cases.")
+
+        plans_out: list[dict[str, Any]] = []
+        run_ids: list[str] = []
+        for cid in selected_ids:
+            entry = by_id[cid]
+            case_dir = task_dir / Path(*safe_relative_path(entry["relative_dir"]).parts)
+            if any(p.name.lower() == "potcar" or p.name.lower().startswith("potcar.") for p in case_dir.iterdir()):
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, "Forbidden local POTCAR file found in derived case.")
+            im_rel = str(entry["manifest_relative_path"])
+            im_path = task_dir / Path(*safe_relative_path(im_rel).parts)
+            im_bytes = im_path.read_bytes()
+            im_sha = sha256_bytes(im_bytes)
+            if im_sha != entry["manifest_sha256"]:
+                raise WorkbenchError(ErrorCode.WORKFLOW_VERIFICATION_FAILED, "Derived input manifest changed.")
+            im = json.loads(im_bytes.decode("utf-8"))
+            potcar_binding = im.get("potcar_binding") or {}
+            if potcar_binding.get("potcar_file_present") is not False:
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, "Derived input manifest violates potcar_file_present=false.")
+            file_hashes = {item["name"]: item["sha256"] for item in im.get("files") or []}
+            for fname in ("INCAR", "POSCAR", "KPOINTS"):
+                fpath = case_dir / fname
+                if is_link_like(fpath) or not fpath.is_file() or sha256_file(fpath) != file_hashes.get(fname):
+                    raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, f"Derived input {fname} failed verification.")
+            binding = DerivedPlanBinding(
+                workspace_id=workspace_id,
+                task_name=task_name,
+                case_id=cid,
+                spec_sha256=state.spec_sha256,
+                workflow_manifest_sha256=state.manifest_sha256,
+                input_manifest_relative_path=im_rel,
+                input_manifest_sha256=im_sha,
+                potcar_library_id=potcar_library_id,
+                ordered_potcar_sequence=list(potcar_binding["ordered_potcar_sequence"]),
+                incar_sha256=file_hashes["INCAR"],
+                poscar_sha256=file_hashes["POSCAR"],
+                kpoints_sha256=file_hashes["KPOINTS"],
+            )
+            artifact = prepare_derived_plan(
+                output_root=self.config.security.output_root,
+                profile_id=profile_id,
+                profile=profile,
+                potcar_library_id=potcar_library_id,
+                potcar_library_path=library_path,
+                resources=plan_resources,
+                derived_input=binding,
+                result_set=result_set,
+            )
+            run_ids.append(artifact.run_id)
+            plans_out.append(
+                {
+                    "run_id": artifact.run_id,
+                    "case_id": cid,
+                    "schema_version": artifact.plan.schema_version,
+                    "result_set": result_set,
+                    "plan_path": plan_relative_path(artifact.run_id, "plan.json"),
+                    "script_path": plan_relative_path(artifact.run_id, "run.sh"),
+                    "plan_sha256": artifact.plan_sha256,
+                    "script_sha256": artifact.script_sha256,
+                    "ordered_potcar_sequence": list(binding.ordered_potcar_sequence),
+                }
+            )
+        return {
+            "ok": True,
+            "workspace_id": workspace_id,
+            "task_name": task_name,
+            "profile_id": profile_id,
+            "potcar_library_id": potcar_library_id,
+            "result_set": result_set,
+            "run_ids": run_ids,
+            "plans": plans_out,
+        }
+
     def _plan_context(self, run_id: str) -> tuple[PlanArtifact, ComputeProfile, str]:
         artifact = load_plan(self.config.security.output_root, run_id)
         compute_config = self._compute_config()
@@ -315,9 +557,16 @@ class ComputeService:
         if profile is None:
             raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
         try:
-            input_path = input_set_or_error(profile, artifact.plan.input_set_id)
-            if config_digest(profile, artifact.plan.input_set_id) != artifact.plan.config_digest:
-                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            if artifact.plan.schema_version == "4.0":
+                assert artifact.plan.derived_input is not None
+                lib_id = artifact.plan.derived_input.potcar_library_id
+                input_path = potcar_library_or_error(profile, lib_id)
+                if derived_config_digest(profile, lib_id) != artifact.plan.config_digest:
+                    raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            else:
+                input_path = input_set_or_error(profile, artifact.plan.input_set_id)
+                if config_digest(profile, artifact.plan.input_set_id) != artifact.plan.config_digest:
+                    raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
             if sha256_bytes(input_path.encode("utf-8")) != artifact.plan.input_set_path_sha256:
                 raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
             validate_resources(profile, artifact.plan.resources)
@@ -330,18 +579,50 @@ class ComputeService:
             raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
         return artifact, profile, input_path
 
+    def _read_verified_derived_inputs(self, artifact: PlanArtifact) -> tuple[bytes, bytes, bytes]:
+        from ..workflows.board import task_directory
+
+        binding = artifact.plan.derived_input
+        assert binding is not None
+        output_root, task_dir, _paths = task_directory(self.config, binding.workspace_id, binding.task_name)
+        im_rel = safe_relative_path(binding.input_manifest_relative_path)
+        im_path = task_dir.joinpath(*im_rel.parts)
+        case_dir = im_path.parent
+        reject_link_chain(output_root, case_dir)
+        if not case_dir.is_dir():
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        if any(p.name.lower() == "potcar" or p.name.lower().startswith("potcar.") for p in case_dir.iterdir()):
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        if is_link_like(im_path) or not im_path.is_file() or sha256_file(im_path) != binding.input_manifest_sha256:
+            raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+        loaded: dict[str, bytes] = {}
+        expected_map = {
+            "INCAR": binding.incar_sha256,
+            "POSCAR": binding.poscar_sha256,
+            "KPOINTS": binding.kpoints_sha256,
+        }
+        for name, expected_sha in expected_map.items():
+            fpath = case_dir / name
+            if is_link_like(fpath) or not fpath.is_file():
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            data = fpath.read_bytes()
+            if sha256_bytes(data) != expected_sha:
+                raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED)
+            loaded[name] = data
+        return loaded["INCAR"], loaded["POSCAR"], loaded["KPOINTS"]
+
     def approval_preview(self, run_id: str) -> dict[str, Any]:
         artifact, profile, _input_path = self._plan_context(run_id)
         try:
             script = artifact.script_bytes.decode("utf-8")
         except UnicodeError:
             raise WorkbenchError(ErrorCode.COMPUTE_PLAN_CHANGED, _PLAN_CHANGED) from None
-        return {
+        preview: dict[str, Any] = {
             "run_id": artifact.run_id,
             "profile_id": artifact.plan.profile_id,
             "input_set_id": artifact.plan.input_set_id,
             "schema_version": artifact.plan.schema_version,
-            "result_set": result_set_for_schema(artifact.plan.schema_version),
+            "result_set": result_set_for_schema(artifact.plan.schema_version, artifact.plan.result_set),
             "result_files": list(artifact.plan.result_files),
             "result_limits": {
                 "max_file_bytes": TRANSPORT_MAX_FILE_BYTES,
@@ -356,6 +637,9 @@ class ComputeService:
             "config_digest": artifact.plan.config_digest,
             "script": script,
         }
+        if artifact.plan.derived_input is not None:
+            preview["derived_input"] = artifact.plan.derived_input.model_dump(mode="json")
+        return preview
 
     def approve(
         self,
@@ -442,7 +726,7 @@ class ComputeService:
     @staticmethod
     def _submit_summary(job: JobRecord) -> dict[str, Any]:
         receipt = job.receipt or {}
-        return {
+        summary: dict[str, Any] = {
             "run_id": job.run_id,
             "state": job.state,
             "job_id": receipt.get("job_id"),
@@ -451,6 +735,9 @@ class ComputeService:
             "exit_code": job.exit_code,
             "observed_at": job.observed_at,
         }
+        if "potcar_metadata" in receipt:
+            summary["potcar_metadata"] = receipt["potcar_metadata"]
+        return summary
 
     def submit(self, run_id: str) -> dict[str, Any]:
         artifact, profile, input_path = self._plan_context(run_id)
@@ -464,13 +751,34 @@ class ComputeService:
         if job is not None and job.state != "approved":
             raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run was already submitted.")
         self._verify_approval(approval, artifact)
+        derived_files: tuple[bytes, bytes, bytes] | None = None
+        if artifact.plan.schema_version == "4.0":
+            derived_files = self._read_verified_derived_inputs(artifact)
         self._ensure_identity_files(profile)
         adapter = self._adapter(profile)
         if self.ledger.claim_submission(run_id, approval) is None:
             raise WorkbenchError(ErrorCode.COMPUTE_APPROVAL_REQUIRED, "This run was already submitted.")
         try:
-            receipt_value = adapter.submit(run_id, input_path, artifact.script_bytes)
-            receipt = _validate_receipt(receipt_value)
+            if derived_files is not None:
+                assert artifact.plan.derived_input is not None
+                incar, poscar, kpoints = derived_files
+                receipt_value = adapter.submit_derived(
+                    run_id,
+                    input_path,
+                    artifact.plan.derived_input.ordered_potcar_sequence,
+                    incar,
+                    poscar,
+                    kpoints,
+                    artifact.script_bytes,
+                )
+                receipt = _validate_receipt(receipt_value)
+                meta = receipt.get("potcar_metadata")
+                expected_seq = artifact.plan.derived_input.ordered_potcar_sequence
+                if meta is None or [seg["alias"] for seg in meta["segments"]] != expected_seq:
+                    raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "Remote POTCAR metadata does not match plan.")
+            else:
+                receipt_value = adapter.submit(run_id, input_path, artifact.script_bytes)
+                receipt = _validate_receipt(receipt_value)
         except Exception:
             job = self.ledger.mark_unknown(run_id, ErrorCode.COMPUTE_SSH_FAILED, utc_now())
             if job.state in _TERMINAL_STATES:
@@ -747,7 +1055,7 @@ class ComputeService:
                 "job_id": receipt["job_id"],
                 "cluster": receipt.get("cluster"),
                 "schema_version": artifact.plan.schema_version,
-                "result_set": result_set_for_schema(artifact.plan.schema_version),
+                "result_set": result_set_for_schema(artifact.plan.schema_version, artifact.plan.result_set),
                 "plan_sha256": artifact.plan_sha256,
                 "config_digest": artifact.plan.config_digest,
                 "plan_dir": str(artifact.plan_path.parent),
@@ -845,9 +1153,17 @@ class ComputeService:
                 missing_files=missing,
                 unfetched_files=unfetched,
                 total_bytes=sum(item.size_bytes for item in files),
+                result_set=artifact.plan.result_set if artifact.plan.schema_version == "4.0" else None,
+                potcar_metadata=(
+                    job.receipt.get("potcar_metadata") if artifact.plan.schema_version == "4.0" and job.receipt else None
+                ),
             )
+            dumped_manifest = manifest.model_dump(mode="json")
+            if manifest.schema_version != "4.0":
+                dumped_manifest.pop("result_set", None)
+                dumped_manifest.pop("potcar_metadata", None)
             manifest_bytes = (
-                json.dumps(manifest.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+                json.dumps(dumped_manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
             ).encode("utf-8")
             manifest_path = staging / "manifest.json"
             try:
@@ -885,7 +1201,7 @@ class ComputeService:
         directory; it leaves only an unreferenced staging directory.
         """
         try:
-            os.rename(staging, destination)
+            _rename_directory_no_replace(staging, destination)
         except FileExistsError:
             self._cleanup(staging)
             summary = self._verify_result(destination_root, destination, artifact, job)
@@ -938,6 +1254,7 @@ class ComputeService:
         if (
             manifest.run_id != job.run_id
             or manifest.schema_version != artifact.plan.schema_version
+            or manifest.result_set != artifact.plan.result_set
             or (
                 set(item.name for item in manifest.files)
                 | set(manifest.missing_files)
@@ -968,12 +1285,12 @@ class ComputeService:
                 raise
             except OSError:
                 raise WorkbenchError(ErrorCode.COMPUTE_RESULT_INVALID, "A published result file is unreadable.") from None
-        return {
+        summary_out: dict[str, Any] = {
             "run_id": manifest.run_id,
             "result_path": result_relative_path(manifest.run_id),
             "manifest_path": result_relative_path(manifest.run_id, "manifest.json"),
             "schema_version": manifest.schema_version,
-            "result_set": result_set_for_schema(manifest.schema_version),
+            "result_set": result_set_for_schema(manifest.schema_version, manifest.result_set),
             "status": manifest.status,
             "state": manifest.state,
             "slurm_state": manifest.slurm_state,
@@ -987,3 +1304,6 @@ class ComputeService:
             "missing_files": list(manifest.missing_files),
             "unfetched_files": list(manifest.unfetched_files),
         }
+        if manifest.schema_version == "4.0" and manifest.potcar_metadata is not None:
+            summary_out["potcar_metadata"] = manifest.potcar_metadata
+        return summary_out

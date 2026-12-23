@@ -77,7 +77,7 @@ def main() -> None:
     for relative, content in load_resources().items():
         assert package.joinpath(f"_starter_resources/{relative}").read_bytes() == content
     assert len(RESOURCE_PATHS) == 8
-    console = Path(sys.prefix) / "Scripts/dftw.exe"
+    console = Path(sys.prefix) / ("Scripts/dftw.exe" if sys.platform == "win32" else "bin/dftw")
     assert console.is_file()
     worker = module.parent / "plugins/sumo/worker.py"
     probe = subprocess.run(

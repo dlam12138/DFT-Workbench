@@ -18,3 +18,15 @@
 - Recheck the static calculation with `vasp.inspect_calculation` and `vasp.check_convergence`. A static calculation can have ionic status `not_applicable`; missing evidence remains `unknown`.
 
 If precise energies and forces are both required for a metal, the Wiki advises checking tetrahedron static energies separately from forces obtained with a suitable smearing setup. [Smearing technique](https://vasp.at/wiki/index.php/Smearing_technique)
+
+## Deterministic recipe for an existing pair
+
+When auditing an existing relaxation-to-static pair on a trusted local shell, prefer the versioned recipe over manual chaining:
+
+```text
+dftw workflow run <workspace_id> --task <task> --recipe relax_to_static --relax-path <relax> --static-path <static>
+dftw workflow verify <workspace_id> --task <task>
+dftw workflow review <workspace_id> --task <task> --gate diagnosis --decision approved_with_caveats --note "<evidence summary>"
+```
+
+Use `--require-approval` with `dftw workflow prepare` and `dftw workflow approve` when an explicit pre-execution gate is needed. A `pending_review` pause marks missing, non-converged, or handoff-review findings that still require judgment.

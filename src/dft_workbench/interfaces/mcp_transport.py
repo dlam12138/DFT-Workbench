@@ -19,6 +19,33 @@ class InputLimitExceeded(Exception):
     """Close this connection without reflecting any of its input."""
 
 
+MAX_JSON_DEPTH = 128
+
+
+def _exceeds_json_depth(text: str, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in "}]":
+            if depth > 0:
+                depth -= 1
+    return False
+
+
 class BoundedInput:
     def __init__(self, stream: Any, limit: int, on_close: Any) -> None:
         self.stream, self.limit, self.on_close = stream, limit, on_close
@@ -41,6 +68,9 @@ class BoundedInput:
         except UnicodeError:
             await self.on_close()
             raise InputLimitExceeded("MCP input is not valid UTF-8.") from None
+        if _exceeds_json_depth(text):
+            await self.on_close()
+            raise InputLimitExceeded("MCP input exceeds the maximum JSON nesting depth.")
         try:
             json.loads(text)
         except (ValueError, RecursionError):

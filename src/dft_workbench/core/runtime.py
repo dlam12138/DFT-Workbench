@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import AuditLogger
-from .config import Config, require_windows_platform
+from .config import Config, require_supported_platform
 from .context import PluginContext
 from .errors import INVALID_ERROR_CODES, ErrorCode, WorkbenchError
 from .models import ResultEnvelope, Status
@@ -17,7 +17,7 @@ from .plugin_manager import PluginManager
 from .registry import CommandRegistry, ToolSpec
 from .workspace import WorkspaceRegistry
 
-WORKBENCH_VERSION = "0.4.0"
+WORKBENCH_VERSION = "0.5.0.dev0"
 
 
 class Runtime:
@@ -30,7 +30,7 @@ class Runtime:
         lazy_plugins: bool = False,
         allowed_plugins: frozenset[str] | None = None,
     ) -> None:
-        require_windows_platform()
+        require_supported_platform()
         self._call_storage: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
             f"dftw_call_storage_{id(self)}", default=None
         )

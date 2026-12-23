@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import DatasetColumn, SourceType
 from .electronic import ELECTRONIC_COLUMNS, parse_electronic_data, validate_electronic_rows
+from .extxyz import EXTXYZ_COLUMNS, EXTXYZ_DATASET_KIND
 from .table_columns import TABLE_COLUMNS, parse_table
 from .table_columns import validate_rows as validate_table_rows
 
@@ -309,6 +310,8 @@ def compare_rows(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -
 
 
 def validate_columns(columns: list[dict[str, Any]], series_name: str) -> bool:
+    if series_name == EXTXYZ_DATASET_KIND:
+        return columns == [column.model_dump(mode="json") for column in EXTXYZ_COLUMNS]
     if series_name in TABLE_COLUMNS:
         return columns == [column.model_dump(mode="json") for column in TABLE_COLUMNS[series_name]]
     if series_name in ELECTRONIC_COLUMNS:

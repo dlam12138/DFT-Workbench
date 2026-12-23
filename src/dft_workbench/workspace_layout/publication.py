@@ -1,102 +1,107 @@
-"""Publish and verify files under pinned Windows directory handles."""
+"""Publish and verify files under pinned directory handles or POSIX descriptors."""
 
 from __future__ import annotations
 
 import ctypes
+import errno
 import hashlib
 import os
 import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from ..core.config import require_windows_platform
+from ..core.config import require_supported_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from .paths import _reject_link_chain, _validate_output_path
 
 _COPY_CHUNK_SIZE = 1024 * 1024
 
-_FILE_LIST_DIRECTORY = 0x00000001
-_DELETE = 0x00010000
-_FILE_READ_ATTRIBUTES = 0x00000080
-_FILE_SHARE_READ = 0x00000001
-_FILE_SHARE_WRITE = 0x00000002
-_FILE_SHARE_DELETE = 0x00000004
-_OPEN_EXISTING = 3
-_FILE_DISPOSITION_INFO_CLASS = 4
-_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
-_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+if os.name == "nt":
+    from ctypes import wintypes
+
+    _FILE_LIST_DIRECTORY = 0x00000001
+    _DELETE = 0x00010000
+    _FILE_READ_ATTRIBUTES = 0x00000080
+    _FILE_SHARE_READ = 0x00000001
+    _FILE_SHARE_WRITE = 0x00000002
+    _FILE_SHARE_DELETE = 0x00000004
+    _OPEN_EXISTING = 3
+    _FILE_DISPOSITION_INFO_CLASS = 4
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    _FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", _FileTime),
+            ("ftLastAccessTime", _FileTime),
+            ("ftLastWriteTime", _FileTime),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    class _FileDispositionInfo(ctypes.Structure):
+        _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+
+    def _windows_file_api() -> Any:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.GetFileInformationByHandle.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ByHandleFileInformation),
+        ]
+        kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+        kernel32.SetFileInformationByHandle.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        return kernel32
+
+    def _temporary_file_windows_identity(file_descriptor: int) -> tuple[int, int, int]:
+        import msvcrt
+
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
+        information = _ByHandleFileInformation()
+        if not _windows_file_api().GetFileInformationByHandle(handle, ctypes.byref(information)):
+            raise OSError(ctypes.get_last_error(), "Could not inspect a temporary collection file.")
+        return (
+            information.dwVolumeSerialNumber,
+            information.nFileIndexHigh,
+            information.nFileIndexLow,
+        )
 
 
-class _FileTime(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
-
-
-class _ByHandleFileInformation(ctypes.Structure):
-    _fields_ = [
-        ("dwFileAttributes", wintypes.DWORD),
-        ("ftCreationTime", _FileTime),
-        ("ftLastAccessTime", _FileTime),
-        ("ftLastWriteTime", _FileTime),
-        ("dwVolumeSerialNumber", wintypes.DWORD),
-        ("nFileSizeHigh", wintypes.DWORD),
-        ("nFileSizeLow", wintypes.DWORD),
-        ("nNumberOfLinks", wintypes.DWORD),
-        ("nFileIndexHigh", wintypes.DWORD),
-        ("nFileIndexLow", wintypes.DWORD),
-    ]
-
-
-class _FileDispositionInfo(ctypes.Structure):
-    _fields_ = [("DeleteFile", ctypes.c_ubyte)]
-
-
-def _windows_file_api() -> Any:
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.GetFileInformationByHandle.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(_ByHandleFileInformation),
-    ]
-    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
-    kernel32.SetFileInformationByHandle.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-    ]
-    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    return kernel32
-
-
-def _temporary_file_windows_identity(file_descriptor: int) -> tuple[int, int, int]:
-    import msvcrt
-
-    handle = wintypes.HANDLE(msvcrt.get_osfhandle(file_descriptor))
-    information = _ByHandleFileInformation()
-    if not _windows_file_api().GetFileInformationByHandle(handle, ctypes.byref(information)):
-        raise OSError(ctypes.get_last_error(), "Could not inspect a temporary collection file.")
-    return (
-        information.dwVolumeSerialNumber,
-        information.nFileIndexHigh,
-        information.nFileIndexLow,
-    )
+def _temporary_file_identity(file_descriptor: int) -> tuple[int, int, int | None]:
+    if os.name == "nt":
+        return _temporary_file_windows_identity(file_descriptor)
+    info = os.fstat(file_descriptor)
+    return info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
 
 
 def _preflight_existing_file(
@@ -127,8 +132,8 @@ def _preflight_existing_file(
 
 @contextmanager
 def _pin_directory_chain(root: Path, directory: Path) -> Iterator[None]:
-    """Hold Windows handles that prevent replacement of each output directory."""
-    require_windows_platform()
+    """Hold Windows handles or POSIX directory descriptors across publication."""
+    require_supported_platform()
     root_text = os.path.abspath(os.fspath(root))
     directory_text = os.path.abspath(os.fspath(directory))
     try:
@@ -146,86 +151,172 @@ def _pin_directory_chain(root: Path, directory: Path) -> Iterator[None]:
     for part in parts:
         directories.append(directories[-1] / part)
 
-    kernel32 = _windows_file_api()
-    invalid_handle = ctypes.c_void_p(-1).value
-    handles: list[int] = []
+    if os.name == "nt":
+        kernel32 = _windows_file_api()
+        invalid_handle = ctypes.c_void_p(-1).value
+        handles: list[int] = []
+        try:
+            for path in directories:
+                handle = kernel32.CreateFileW(
+                    str(path),
+                    # FILE_LIST_DIRECTORY is required for the directory rename share check.
+                    _FILE_LIST_DIRECTORY,
+                    # Deliberately omit FILE_SHARE_DELETE while publication is in progress.
+                    _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+                    None,
+                    _OPEN_EXISTING,
+                    _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+                    None,
+                )
+                if handle is None or handle == invalid_handle:
+                    raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not secure a collection directory.")
+                handles.append(handle)
+                information = _ByHandleFileInformation()
+                if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(information)):
+                    raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not inspect a collection directory.")
+                attributes = information.dwFileAttributes
+                if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Collection directories must not be links.")
+                if not attributes & _FILE_ATTRIBUTE_DIRECTORY:
+                    raise WorkbenchError(ErrorCode.PATH_INVALID, "A collection path component is not a directory.")
+            yield
+        finally:
+            for handle in reversed(handles):
+                kernel32.CloseHandle(handle)
+        return
+
+    def _posix_dir_open_error(exc: OSError, target: Path | str, *, dir_fd: int | None = None) -> WorkbenchError:
+        if exc.errno == errno.ELOOP:
+            return WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Collection directories must not be links.")
+        if exc.errno == errno.ENOTDIR:
+            try:
+                info = (
+                    os.stat(target, follow_symlinks=False)
+                    if dir_fd is None
+                    else os.stat(target, dir_fd=dir_fd, follow_symlinks=False)
+                )
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                return WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Collection directories must not be links.")
+            return WorkbenchError(ErrorCode.PATH_INVALID, "A collection path component is not a directory.")
+        return WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not secure a collection directory.")
+
+    _reject_link_chain(Path(root_text))
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fds: list[tuple[Path, int, tuple[int, int]]] = []
     try:
-        for path in directories:
-            handle = kernel32.CreateFileW(
-                str(path),
-                # FILE_LIST_DIRECTORY is required for the directory rename share check.
-                _FILE_LIST_DIRECTORY,
-                # Deliberately omit FILE_SHARE_DELETE while publication is in progress.
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE,
-                None,
-                _OPEN_EXISTING,
-                _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-            )
-            if handle is None or handle == invalid_handle:
-                raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not secure a collection directory.")
-            handles.append(handle)
-            information = _ByHandleFileInformation()
-            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(information)):
-                raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not inspect a collection directory.")
-            attributes = information.dwFileAttributes
-            if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-                raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Collection directories must not be links.")
-            if not attributes & _FILE_ATTRIBUTE_DIRECTORY:
+        root_path = Path(root_text)
+        try:
+            root_fd = os.open(root_path, dir_flags)
+        except OSError as exc:
+            raise _posix_dir_open_error(exc, root_path) from None
+        root_stat = os.fstat(root_fd)
+        if not stat.S_ISDIR(root_stat.st_mode):
+            os.close(root_fd)
+            raise WorkbenchError(ErrorCode.PATH_INVALID, "A collection path component is not a directory.")
+        fds.append((root_path, root_fd, (root_stat.st_dev, root_stat.st_ino)))
+        current_path = root_path
+        for part in parts:
+            parent_fd = fds[-1][1]
+            current_path = current_path / part
+            try:
+                fd = os.open(part, dir_flags, dir_fd=parent_fd)
+            except OSError as exc:
+                raise _posix_dir_open_error(exc, part, dir_fd=parent_fd) from None
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                os.close(fd)
                 raise WorkbenchError(ErrorCode.PATH_INVALID, "A collection path component is not a directory.")
+            fds.append((current_path, fd, (info.st_dev, info.st_ino)))
         yield
+        for pinned_path, _fd, expected_id in fds:
+            try:
+                after = os.stat(pinned_path, follow_symlinks=False)
+            except OSError:
+                raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "A collection directory changed during publication.") from None
+            if stat.S_ISLNK(after.st_mode) or not stat.S_ISDIR(after.st_mode) or (after.st_dev, after.st_ino) != expected_id:
+                raise WorkbenchError(ErrorCode.OUTPUT_EXISTS, "A collection directory changed during publication.")
     finally:
-        for handle in reversed(handles):
-            kernel32.CloseHandle(handle)
+        for _path, fd, _expected_id in reversed(fds):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
-def _mark_file_for_deletion(kernel32: Any, handle: int) -> None:
-    disposition = _FileDispositionInfo(1)
-    kernel32.SetFileInformationByHandle(
-        handle,
-        _FILE_DISPOSITION_INFO_CLASS,
-        ctypes.byref(disposition),
-        ctypes.sizeof(disposition),
-    )
+if os.name == "nt":
+
+    def _mark_file_for_deletion(kernel32: Any, handle: int) -> None:
+        disposition = _FileDispositionInfo(1)
+        kernel32.SetFileInformationByHandle(
+            handle,
+            _FILE_DISPOSITION_INFO_CLASS,
+            ctypes.byref(disposition),
+            ctypes.sizeof(disposition),
+        )
 
 
-def _remove_owned_temp_file(path: Path, expected_identity: tuple[int, int, int] | None) -> None:
+def _remove_owned_temp_file(path: Path, expected_identity: tuple[int, int, int | None] | None) -> None:
     if expected_identity is None:
         return
-    try:
-        kernel32 = _windows_file_api()
-        handle = kernel32.CreateFileW(
-            str(path),
-            _DELETE | _FILE_READ_ATTRIBUTES,
-            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
-            None,
-            _OPEN_EXISTING,
-            _FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-    except OSError:
-        return
-    invalid_handle = ctypes.c_void_p(-1).value
-    if handle is None or handle == invalid_handle:
-        return
-    try:
-        information = _ByHandleFileInformation()
-        if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(information)):
+    if os.name == "nt":
+        try:
+            kernel32 = _windows_file_api()
+            handle = kernel32.CreateFileW(
+                str(path),
+                _DELETE | _FILE_READ_ATTRIBUTES,
+                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                None,
+                _OPEN_EXISTING,
+                _FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        except OSError:
             return
-        attributes = information.dwFileAttributes
-        if attributes & (_FILE_ATTRIBUTE_DIRECTORY | _FILE_ATTRIBUTE_REPARSE_POINT):
+        invalid_handle = ctypes.c_void_p(-1).value
+        if handle is None or handle == invalid_handle:
             return
-        identity = (
-            information.dwVolumeSerialNumber,
-            information.nFileIndexHigh,
-            information.nFileIndexLow,
-        )
+        try:
+            information = _ByHandleFileInformation()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(information)):
+                return
+            attributes = information.dwFileAttributes
+            if attributes & (_FILE_ATTRIBUTE_DIRECTORY | _FILE_ATTRIBUTE_REPARSE_POINT):
+                return
+            identity = (
+                information.dwVolumeSerialNumber,
+                information.nFileIndexHigh,
+                information.nFileIndexLow,
+            )
+            if identity == expected_identity:
+                _mark_file_for_deletion(kernel32, handle)
+        except OSError:
+            pass
+        finally:
+            kernel32.CloseHandle(handle)
+        return
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        _reject_link_chain(path.parent)
+        parent_fd = os.open(path.parent, dir_flags)
+    except (OSError, WorkbenchError):
+        return
+    try:
+        info = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            return
+        identity = (info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None))
         if identity == expected_identity:
-            _mark_file_for_deletion(kernel32, handle)
+            os.unlink(path.name, dir_fd=parent_fd)
     except OSError:
         pass
     finally:
-        kernel32.CloseHandle(handle)
+        try:
+            os.close(parent_fd)
+        except OSError:
+            pass
 
 
 def _publish_copy_no_replace(
@@ -238,7 +329,7 @@ def _publish_copy_no_replace(
 ) -> None:
     temporary: Path | None = None
     temporary_identity: tuple[int, int] | None = None
-    temporary_windows_identity: tuple[int, int, int] | None = None
+    temporary_file_identity: tuple[int, int, int | None] | None = None
     try:
         with _pin_directory_chain(allowed_root, destination.parent):
             try:
@@ -267,7 +358,7 @@ def _publish_copy_no_replace(
                         mode="wb", dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
                     ) as target_handle:
                         temporary = Path(target_handle.name)
-                        temporary_windows_identity = _temporary_file_windows_identity(target_handle.fileno())
+                        temporary_file_identity = _temporary_file_identity(target_handle.fileno())
                         temporary_stat = os.fstat(target_handle.fileno())
                         if not stat.S_ISREG(temporary_stat.st_mode):
                             raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "A temporary collection file is invalid.")
@@ -322,11 +413,11 @@ def _publish_copy_no_replace(
                     expected_sha256,
                     allowed_root=allowed_root,
                     expected_temporary_identity=temporary_identity,
-                    expected_temporary_windows_identity=temporary_windows_identity,
+                    expected_temporary_windows_identity=temporary_file_identity,
                 )
             finally:
                 if temporary is not None:
-                    _remove_owned_temp_file(temporary, temporary_windows_identity)
+                    _remove_owned_temp_file(temporary, temporary_file_identity)
     except WorkbenchError:
         raise
     except OSError:
@@ -337,7 +428,7 @@ def _publish_bytes_no_replace(destination: Path, data: bytes, *, allowed_root: P
     digest = hashlib.sha256(data).hexdigest()
     temporary: Path | None = None
     temporary_identity: tuple[int, int] | None = None
-    temporary_windows_identity: tuple[int, int, int] | None = None
+    temporary_file_identity: tuple[int, int, int | None] | None = None
     try:
         with _pin_directory_chain(allowed_root, destination.parent):
             try:
@@ -349,7 +440,7 @@ def _publish_bytes_no_replace(destination: Path, data: bytes, *, allowed_root: P
                     mode="wb", dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
                 ) as handle:
                     temporary = Path(handle.name)
-                    temporary_windows_identity = _temporary_file_windows_identity(handle.fileno())
+                    temporary_file_identity = _temporary_file_identity(handle.fileno())
                     temporary_stat = os.fstat(handle.fileno())
                     if not stat.S_ISREG(temporary_stat.st_mode):
                         raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "A temporary collection file is invalid.")
@@ -377,11 +468,11 @@ def _publish_bytes_no_replace(destination: Path, data: bytes, *, allowed_root: P
                     digest,
                     allowed_root=allowed_root,
                     expected_temporary_identity=temporary_identity,
-                    expected_temporary_windows_identity=temporary_windows_identity,
+                    expected_temporary_windows_identity=temporary_file_identity,
                 )
             finally:
                 if temporary is not None:
-                    _remove_owned_temp_file(temporary, temporary_windows_identity)
+                    _remove_owned_temp_file(temporary, temporary_file_identity)
     except WorkbenchError:
         raise
     except OSError:
@@ -396,7 +487,7 @@ def _link_temp_no_replace(
     *,
     allowed_root: Path,
     expected_temporary_identity: tuple[int, int] | None = None,
-    expected_temporary_windows_identity: tuple[int, int, int],
+    expected_temporary_windows_identity: tuple[int, int, int | None],
 ) -> None:
     with ExitStack() as stack:
         pinned: set[str] = set()
@@ -455,7 +546,7 @@ def _file_identity(file_stat: os.stat_result) -> tuple[int, int, int]:
     return file_stat.st_dev, file_stat.st_ino, file_stat.st_size
 
 
-def _unlink_published_file_if_same(path: Path, expected_identity: tuple[int, int, int]) -> None:
+def _unlink_published_file_if_same(path: Path, expected_identity: tuple[int, int, int | None]) -> None:
     _remove_owned_temp_file(path, expected_identity)
 
 

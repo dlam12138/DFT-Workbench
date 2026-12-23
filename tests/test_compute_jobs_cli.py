@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from compute_jobs_fixtures import (
 )
 
 from dft_workbench.compute_admin import paths as paths_module
+from dft_workbench.compute_admin import scan_report as scan_report_module
 from dft_workbench.compute_admin import service as service_module
 from dft_workbench.compute_admin.ledger import LEDGER_FILENAME
 from dft_workbench.compute_admin.paths import (
@@ -227,19 +229,20 @@ def test_cli_report_publish_failure_preserves_archives_and_cleans_staging(
 ) -> None:
     _, home, output, second_id = published_scan
     monkeypatch.setattr(service_module, "default_adapter_factory", _reject_scan_ssh)
-    rename = Path.rename
+    rename = scan_report_module.rename_directory_no_replace
     destination = output / COMPUTE_DIR / SCAN_REPORTS_DIR / "scan"
 
-    def fail_publish(source: Path, target: Path) -> Path:
+    def fail_publish(source: Path, target: Path) -> None:
         assert target == destination
         assert {path.name for path in source.iterdir()} == {"points.csv", "analysis.json", "manifest.json"}
         if collision:
             target.mkdir()
             (target / "winner.txt").write_text("keep", encoding="utf-8")
-            return rename(source, target)
+            rename(source, target)
+            return
         raise OSError("simulated report publication failure")
 
-    monkeypatch.setattr(Path, "rename", fail_publish)
+    monkeypatch.setattr(scan_report_module, "rename_directory_no_replace", fail_publish)
     assert cli.main([*_scan_cli(home, RUN_ID, second_id), "--watch", "--report", "scan"]) == 2
     payload = json.loads(capsys.readouterr().out)
     assert payload["analysis"] is None
@@ -2026,10 +2029,13 @@ def test_list_scan_reports_real_directory_junction(
         reports = compute / SCAN_REPORTS_DIR
         reports.mkdir()
         junction = reports / "linked"
-    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)],
-                            capture_output=True, check=False)
-    if result.returncode:
-        pytest.skip("This Windows environment cannot create a directory junction.")
+    if os.name == "nt":
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)],
+                                capture_output=True, check=False)
+        if result.returncode:
+            pytest.skip("This Windows environment cannot create a directory junction.")
+    else:
+        os.symlink(target, junction, target_is_directory=True)
     expected = ErrorCode.PATH_SYMLINK_DENIED
     if placement == "parent":
         assert cli.main(_list_reports_cli(home)) == 2

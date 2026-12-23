@@ -4,7 +4,7 @@
 
 ## 入口与数据流
 
-`plugin.py`/`tools.toml` 区分模型 search/read 与本地管理命令；`services.py` 编排，`catalog.py` 验证来源/词表，`build.py` 入库和索引构建，`store.py` 管理状态/锁/代次，`search.py` 负责实时守卫/检索/引用。`parsers.py`、`chunking.py`、`text.py` 处理正文/分段/双语策略；`pdf_worker.py`/`ocr_worker.py` 是旧原生 PDF/OCR 固定子进程；`mineru.py`/`mineru_worker.py` 是可选 `pdf_backend="mineru"` 的父适配器与固定 4.2.3 worker，共享 `core/process.py` 的 `WindowsJob`；`bench.py` 度量检索。
+`plugin.py`/`tools.toml` 区分模型 search/read 与本地管理命令；`services.py` 编排，`catalog.py` 验证来源/词表，`build.py` 入库和索引构建，`store.py` 管理状态/锁/代次，`search.py` 负责实时守卫/检索/引用。`parsers.py`、`chunking.py`、`text.py` 处理正文/分段/双语策略；`pdf_worker.py`/`ocr_worker.py` 是旧原生 PDF/OCR 固定子进程；`mineru.py`/`mineru_worker.py` 是可选 `pdf_backend="mineru"` 的父适配器与固定 4.2.3 worker，共享 `core/process.py` 的 `create_process_containment()`（Windows 为 `WindowsJob`，Linux/macOS 为 `PosixProcessGroup` + `_posix_guardian.py`）；`bench.py` 度量检索。
 
 SQLite/FTS5 是可重建索引，不是唯一内容副本。API、源目录 schema、规范化文件、active 指针与 DB 各有版本，不能用单个 schema_version 代替全部。维护命令虽经 Runtime 注册，但没有模型 tool 声明；Python 本地管理也不等于 MCP 授权。
 

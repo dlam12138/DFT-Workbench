@@ -8,7 +8,7 @@ DFT Workbench 是独立的本地科研数据处理工作台，不依赖 DSH、Co
 第一阶段以 VASP 为 Engine Plugin，但 Core 不为 VASP 增加特判。
 
 > [!NOTE]
-> 本机宿主只支持原生 Windows（CPython 3.13）。三个接口、starter 和 MCP 在读取配置、创建 home 或启动 worker 之前统一检查宿主平台；其他本机操作系统以 `PLATFORM_UNSUPPORTED` 提前退出。该边界只针对本地实现：Windows 客户端仍通过 OpenSSH 驱动远端 POSIX/Bash Slurm 站点，归档/manifest 也继续使用 POSIX 风格相对路径。见 [ADR 0014](adr/0014-windows-host-only.md)。
+> 本机宿主支持原生 Windows、Linux 与 macOS（CPython 3.13）。三个接口、starter 和 MCP 在读取配置、创建 home 或启动 worker 之前统一检查宿主平台；其他本机操作系统以 `PLATFORM_UNSUPPORTED` 提前退出。所有受支持平台通过 OpenSSH 驱动远端 POSIX/Bash Slurm 站点，归档/manifest 也统一使用 POSIX 风格相对路径。见 [ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）。
 
 ```mermaid
 flowchart LR
@@ -54,18 +54,20 @@ flowchart LR
 | `core/plugin_manager.py` | 发现内置插件、校验 Manifest、依赖排序、加载/失败隔离 |
 | `core/config.py` | 配置读取、校验、原子保存、路径基准 |
 | `core/workspace.py` | Workspace 注册表和只读路径解析 |
-| `workspace_layout/` | `configuration.py` 管理布局和注册，`collection.py` 核对与组织归档，`paths.py` 检查路径，`publication.py` 管理 Windows 句柄与无覆盖发布 |
+| `core/process.py`、`core/_posix_guardian.py` | 跨平台进程 containment：Windows `WindowsJob`（`KILL_ON_JOB_CLOSE`）与 POSIX `PosixProcessGroup`（`start_new_session=True` + stdlib guardian 与 `killpg` 回收），由 MCP 与 MinerU adapter 共用 |
+| `workspace_layout/` | `configuration.py` 管理布局和注册，`collection.py` 核对与组织归档，`paths.py` 检查路径，`publication.py` 管理 Windows 句柄 / POSIX `dir_fd` (`O_NOFOLLOW`) 引脚固定与无覆盖发布 |
+| `workflows/` | 受信本机确定性科研工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、研究任务看板（`workflow_state.json` + 哈希链 `events.jsonl` + 不可变 `recipe/`）与统一审批闸 Policy Seam（经 `Runtime.call` 调度，零插件静态依赖）。见 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](adr/0029-controlled-derived-input-generation.md) |
 | `setup_admin.py` | 受信本机冷启动组件诊断与 Sumo 设置引导服务 |
 | `core/security.py` | 路径边界、symlink/junction、大小和输出保护 |
 | `core/pagination.py` | 为限定规模的数据表生成带来源与选择身份的整行页。只深复制最终页，使调用方的嵌套字典和列表与上游缓存隔离 |
 | `core/tool_schema.py` | 工具参数 Schema 校验和 JSON Schema 生成 |
 | `core/models.py` | 统一数据模型、状态、来源类型、Manifest |
 | `core/provenance.py` | SHA256、SourceFile、DatasetManifest 构造 |
-| `interfaces/cli.py` | `dftw` 主入口与参数解析，`cli_compute.py` 与 `cli_knowledge.py` 分别承载 `compute` 与 `knowledge` 子命令 |
+| `interfaces/cli.py` | `dftw` 主入口与参数解析，`cli_compute.py`、`cli_knowledge.py` 与 `cli_workflow.py` 分别承载 `compute`、`knowledge` 与 `workflow` 子命令 |
 | `interfaces/mcp_server.py` | 官方 MCP SDK stdio 适配层 |
 | `interfaces/python_api.py` | `Workbench` Python API |
 | `plugins/qe` | 独立 PWSCF 文本引擎。校验单文件，按 SCF 轮绑定电子步、力、应力及 BFGS 复算证据。见 [ADR 0022](adr/0022-qe-pwscf.md) |
-| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，有界 DOSCAR/EIGENVAL/PROCAR/电子上下文，`elements.py` 与 `electronic_xml.py` 分离元素符号表和流式 XML 解析 |
+| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，有界 DOSCAR/EIGENVAL/PROCAR/电子上下文，`ionic_frames.py`（[ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) 增量 1 只读离子帧读取），`elements.py` 与 `electronic_xml.py` 分离元素符号表和流式 XML 解析 |
 | `plugins/vasp/*_evidence.py` | 版本与参数来源、能量定义与末步对齐、收敛与交接证据各自维护 |
 | `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
@@ -88,8 +90,8 @@ flowchart LR
 
 ## 3. 启动与插件生命周期
 
-1. 检查本机宿主为 Windows；失败时不读取配置、不创建 home、不启动子进程。
-2. 读取 `DFTW_HOME`/`%APPDATA%\dft-workbench`，校验 `config.toml`。
+1. 检查本机宿主属于受支持平台（`win32`、`linux`、`darwin`）；失败时不读取配置、不创建 home、不启动子进程。
+2. 读取 `DFTW_HOME` 或 OS 默认 home（Windows `%APPDATA%\dft-workbench`、macOS `~/Library/Application Support/dft-workbench`、Linux `$XDG_CONFIG_HOME/dft-workbench` 或 `~/.config/dft-workbench`），校验 `config.toml`。
 3. 创建 `Runtime`，注册 Core 命令和 Core 工具声明。
 4. `PluginManager.discover()` 只扫描包内 `plugins/`，不扫描用户任意目录。
 5. 按 `core.enabled_plugins` 和 `depends` 拓扑顺序加载。
@@ -122,6 +124,7 @@ flowchart TB
     Analysis["electronic_structure.dos / bands / band_gap / d_band_center"]
     ElectronicExport["data_export.export_electronic - strict V2 analysis manifest / independent read-back"]
     Tables["data_export.export_table · fixed scalar columns / V2 table evidence"]
+    Extxyz["data_export.export_extxyz · gated OUTCAR frames / eV/A^3 stress / V2 extxyz read-back"]
     Validate["data_export.validate - re-hash manifest and output files"]
     Consumers["Origin / Python / other tools"]
 
@@ -175,7 +178,7 @@ WorkspaceRegistry 文件守卫，再由隔离的可选 Python 环境执行固定
 `knowledge.read`。快照、提取文本、数据库与报告全部在 `security.output_root/knowledge`，
 不进 Git；历史 chunk_id 在更新后仍可读取且不漂移。文本 PDF 先读原生层；无文本页可交给
 可选的离线 OCR worker（固定脚本 + 本地模型，无网络），逐页记录提取方式与置信度。
-本机也可选固定版本的 MinerU 处理 PDF。维护命令将源 PDF 的校验副本交给独立 Windows Worker。Worker 先提取原生文字，再对符合条件的页运行本地 CPU OCR。返回的段落按物理页分块，再进入同一不可变修订和索引构建流程。模型工具沿用现有检索和引用入口。
+本机也可选固定版本的 MinerU 处理 PDF。维护命令将源 PDF 的校验副本交给独立受控 Worker（Windows 使用 `WindowsJob`，POSIX 使用 `PosixProcessGroup`）。Worker 先提取原生文字，再对符合条件的页运行本地 CPU OCR。返回的段落按物理页分块，再进入同一不可变修订和索引构建流程。模型工具沿用现有检索和引用入口。
 参见 [知识库说明](KNOWLEDGE.md)、[OCR 后端](../knowledge/OCR_BACKEND.md) 和
 [ADR 0009](adr/0009-knowledge-corpus.md)。
 
@@ -248,6 +251,8 @@ VASP 计算作业由 `compute_jobs.prepare` 在派生输出根生成脚本和计
 `compute analyze-scan --report` 在同一本机流程中用分析信封和暂存输入身份生成报告。报告先写入调用期暂存目录并回读，再以同卷无覆盖重命名发布。[扫描报告](COMPUTE_JOBS.md#保存扫描报告)
 
 `compute verify-scan-report` 由 `compute_admin/scan_report.py` 从输出根回读已发布的报告文件。显式加 `--verify-inputs` 时，先校验报告，再复用本机归档服务核对报告记录的作业和文件身份。[校验扫描报告](COMPUTE_JOBS.md#校验扫描报告)
+
+确定性科研工序与研究任务看板位于 `src/dft_workbench/workflows/`，不新增 MCP 插件或模型写工具；所有科学步骤经 `Runtime.call` 执行，状态跃迁与审批/审阅工位由 `policy.py` 集中拦截，任务产物按 `no-replace` 写入 ADR 0016 的 `runs/<task>/` 并与 `logs/workbench.jsonl` 脱敏审计日志分离。[确定性工序](WORKFLOWS.md) · [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)
 
 ## 9. 选型、扩展与开发知识入口
 

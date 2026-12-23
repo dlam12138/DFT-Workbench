@@ -6,11 +6,11 @@
 First engine: VASP.</p>
 
 <p>
-<img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
+<img alt="Platform: Windows | Linux | macOS" src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4">
 <img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
 <img alt="VASP: 6.4.0–6.4.3 and 6.5.0" src="https://img.shields.io/badge/VASP-6.4.0%E2%80%936.4.3%20%2F%206.5.0-2E8B57">
 <img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
-<img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
+<img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue">
 </p>
 
 <p><strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a></p>
@@ -38,7 +38,7 @@ DFT Workbench keeps scientific file access, command execution, and evidence boun
 - **Scientific states stay distinct.** `converged`, `not_converged`, `not_applicable`, and `unknown` are not interchangeable.
 - **Missing data stays missing.** Unavailable values remain `null` or absent; they are never coerced to zero.
 - **Exports are checked.** CSV/JSON output is accompanied by a manifest and read-back verification; file verification does not establish scientific validity.
-- **The local host is Windows-only.** Other local operating systems fail early with `PLATFORM_UNSUPPORTED`. A Windows client can still use OpenSSH to work with remote POSIX/Bash Slurm sites.
+- **Cross-platform local host (Windows, Linux, macOS).** Unsupported operating systems fail early with `PLATFORM_UNSUPPORTED`. All three platforms use the local OpenSSH client to connect to remote POSIX/Bash Slurm sites ([ADR 0026](docs/adr/0026-cross-platform-local-host.md); Windows x64, WSL2 Linux x86_64 and macOS arm64 verified locally; hosted `macos-15` CI pending in `.github/workflows/posix-ci.yml`).
 
 > [!NOTE]
 > The project is local-first and agent-agnostic. MCP is a local stdio interface; it does not expose a remote HTTP service.
@@ -105,7 +105,7 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 |---|---|---|
 | Core | Always loaded | Runtime, configuration, workspace registry, shared result envelopes, path guards, provenance, CLI/Python/MCP interfaces, and `core.echo`. |
 | `vasp` | Enabled by default | Bounded P0 readers, workspace scan, calculation inspection, convergence evidence, series extraction, comparison, stage-handoff checks, and native DOSCAR/EIGENVAL/PROCAR/electronic-context readers. |
-| `data_export` | Enabled by default | Verified CSV/JSON for VASP series, electronic analyses and ten structure, trajectory, Bader, vibration or PWSCF tables. |
+| `data_export` | Enabled by default | Verified CSV/JSON for VASP series, electronic analyses, ten scientific tables, and gated Extended XYZ (`extxyz`) export for MLIP curation. |
 | `electronic_structure` | Optional | DOS/PDOS, bands, sampled-path band gaps, and d-band centers, derived through VASP public commands. |
 | `thermodynamics` | Optional | Inspect [reported OUTCAR vibrations](docs/CLI.md#振动与热力学) and calculate harmonic or molecular ideal-gas corrections at a specified temperature. |
 | `catalysis` | Optional | Check [adsorption, balanced surface reactions and candidate barriers](docs/CLI.md#静态能量与催化分析) for neutral static PBE calculations. |
@@ -116,7 +116,7 @@ The core validates declared tool inputs and routes calls. Plugins own their scie
 | `knowledge` | Optional | Cited local retrieval through `knowledge.search` and `knowledge.read`; maintenance commands remain trusted local operations. |
 | `compute_jobs` | Optional | Offline Slurm plan and script preparation, including basic, DOS, and band result sets; SSH checks and job lifecycle actions use the local `dftw compute` interface. |
 
-With the default `vasp` and `data_export` plugins, the model tool catalog has **21 tools**. Enabling all eleven built-in plugins exposes **53 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
+With the default `vasp` and `data_export` plugins, the model tool catalog has **23 tools**. Enabling all eleven built-in plugins exposes **55 tools**. The standalone starter exposes three tools, `core.echo`, `knowledge.search`, and `knowledge.read`.
 
 > [!IMPORTANT]
 > A completed job is not proof of scientific convergence. File integrity, parsed status, scientific applicability, and visual review are separate evidence.
@@ -211,7 +211,7 @@ Once opened in the project directory, three layers work together for the Agent:
 Paste a starter prompt like this after opening the folder:
 
 ```text
-Read AGENTS.md and docs/P0_STATUS.md first. Help me set up the Windows Python 3.13
+Read AGENTS.md and docs/P0_STATUS.md first. Help me set up the Python 3.13
 environment (.[vasp,mcp,dev]), show me the local command to register my VASP directory
 as a read-only workspace, then inspect calc-001 for electronic/ionic convergence and
 export its ionic_energy series to CSV with manifest verification.
@@ -233,9 +233,10 @@ dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
 
 The starter exports six self-owned knowledge cards and local catalog resources, registers the `starter` workspace, and enables only `knowledge`. Its fetch reads those local cards without network access. Applicability remains unknown; private GaAs data, third-party snapshots, OCR assets, and a Sumo environment are not included.
 
-### Developer Quick Start (Windows, Python 3.13)
+### Developer Quick Start (Python 3.13: Windows / Linux / macOS)
 
 ```powershell
+# Windows PowerShell
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[vasp,mcp,dev]"
@@ -248,14 +249,21 @@ dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","c
 dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
 ```
 
+```bash
+# Linux / macOS
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[vasp,mcp,dev]"
+```
+
 To check a quiet archive for duplicate P0 file sets, add `"fingerprint":"p0_sha256"` to the scan parameters.
 Review skipped directories, missing files and truncation before interpreting [matching hashes](docs/DATA_SCHEMA.md#归档指纹).
 
-The local host requires Windows and CPython 3.13. Use a fresh diagnostic home for first-run checks if you do not want to touch an existing configuration.
+The local host requires CPython 3.13 on Windows, Linux, or macOS. Use a fresh diagnostic home for first-run checks if you do not want to touch an existing configuration.
 
 ### Optional Backends & Where They Live
 
-You do **not** need to download optional backends or models into the repository folder. DFT Workbench never auto-installs packages or downloads models at runtime; each optional tier lives in its own clean location and is bound through local user configuration (`%APPDATA%\dft-workbench\config.toml`, or `--home` / `DFTW_HOME`):
+You do **not** need to download optional backends or models into the repository folder. DFT Workbench never auto-installs packages or downloads models at runtime; each optional tier lives in its own clean location and is bound through local user configuration (`%APPDATA%\dft-workbench\config.toml` on Windows, `~/Library/Application Support/dft-workbench/config.toml` on macOS, `~/.config/dft-workbench/config.toml` or `$XDG_CONFIG_HOME` on Linux, or `--home` / `DFTW_HOME`):
 
 | Tier | Backends | How to install & bind | Where it lives |
 |---|---|---|---|
@@ -294,7 +302,7 @@ Check both `data.verified` and `data.status`. A verified file may still carry pa
 
 ### VASP Jobs on Slurm
 
-On a desktop, `dftw compute settings` opens the site form. In a headless Windows session, `dftw compute init` creates a configuration template. Run `dftw compute check PROFILE` to check a saved site before registering an input set. When the inputs are ready, enable the optional `compute_jobs` plugin, replace `PROFILE` and `INPUT_SET` with your configured aliases, then check the site and input set, prepare a plan, review and approve the individual run, and use the local CLI for its lifecycle:
+On a desktop, `dftw compute settings` opens the site form. In a headless session, `dftw compute init` creates a configuration template. Run `dftw compute check PROFILE` to check a saved site before registering an input set. When the inputs are ready, enable the optional `compute_jobs` plugin, replace `PROFILE` and `INPUT_SET` with your configured aliases, then check the site and input set, prepare a plan, review and approve the individual run, and use the local CLI for its lifecycle:
 
 ```powershell
 dftw plugins enable compute_jobs
@@ -370,12 +378,12 @@ Model-visible results never expose POTCAR body text or raw tracebacks. Results c
 | [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) | Pinned as `mcp==2.3.0` for the local stdio tool server and bounded worker lifecycle. | Optional `mcp` extra; the verified SDK range is this pinned version. |
 | [Pydantic](https://github.com/pydantic/pydantic) | Pydantic v2 strict models validate versioned, typed data contracts; declared range is `>=2.10,<3`. | Core dependency. |
 | [tomli-w](https://github.com/hukkin/tomli-w) | Writes TOML configuration; declared range is `>=1.0,<2`. | Core dependency. |
-| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` is part of the pinned build toolchain for reproducible Windows packaging. | Build-system dependency, not a runtime dependency. |
+| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` is part of the pinned build toolchain for reproducible cross-platform packaging (`py3-none-any`). | Build-system dependency, not a runtime dependency. |
 | [SQLite FTS5](https://www.sqlite.org/fts5.html) | Local full-text indexing and bilingual retrieval for the `knowledge` plugin. | Uses SQLite through Python; no remote search service is required. |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / [pypdf](https://github.com/py-pdf/pypdf) | Optional native PDF text extraction providers for the `knowledge` plugin. | Separately provisioned local worker dependencies; not installed by the base package. |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) + [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Optional offline CPU OCR backend; the documented local environment pins `rapidocr-onnxruntime==1.3.25` and `onnxruntime==1.31.1`. | Isolated local site and model assets; not included in the project wheel. |
 | [MinerU](https://github.com/opendatalab/MinerU) | Optional PDF-only worker, pinned at `4.2.3`, for native extraction and local OCR of scanned pages. | Separate local environment and verified model files; not bundled. |
-| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | The optional `compute_jobs` plugin prepares plans; trusted Windows commands use key-based SSH for remote Slurm checks and approved jobs using `sbatch`, `squeue`, `sacct`, `srun`, and `sinfo`. | Slurm and remote VASP are site-provided; the OpenSSH client must be available on the Windows host. |
+| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | The optional `compute_jobs` plugin prepares plans; trusted local commands use key-based SSH for remote Slurm checks and approved jobs using `sbatch`, `squeue`, `sacct`, `srun`, and `sinfo`. | Slurm and remote VASP are site-provided; the OpenSSH client (`ssh` / `ssh-keygen`) must be available on the local host. |
 
 ### External Software & Agent Hosts
 
@@ -461,9 +469,6 @@ README and documentation files are source-distribution (`sdist`) build inputs; t
 
 Copyright © 2026 `dlam12138`.
 
-DFT Workbench is **dual-licensed**:
-
-- **Open Source License ([GNU AGPL-3.0](LICENSE)):** Free for personal, academic, and open-source use under the terms of the GNU Affero General Public License v3.0.
-- **Commercial License:** If you wish to use, integrate, or distribute DFT Workbench in proprietary software or commercial services without complying with the copyleft obligations of AGPL-3.0, please contact `dlam12138` to obtain a commercial license.
+DFT Workbench is released under the [MIT License](LICENSE).
 
 External software and optional backends (such as VASP, Origin, Sumo, MinerU, and OCR models) are not bundled and remain governed by their own respective licenses.

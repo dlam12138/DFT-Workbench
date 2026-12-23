@@ -2,7 +2,7 @@
 
 ## 项目、环境与任务启动
 
-本仓库（亦称 dftbench）是本地、插件化、Agent 无关的科研数据工作台；包名 dft-workbench，入口 dftw / python -m dft_workbench / Workbench。Core、科学插件、CLI/Python/MCP 和研究 Skills 各司其职。本机宿主仅支持原生 Windows：三个入口在读写配置或创建 home 前统一拒绝其他操作系统；远端 Slurm 仍使用 Windows OpenSSH 连接 POSIX/Bash 站点。若工作树位于上层工作区，显式阅读其 AGENTS.md；不假设宿主会越过 Git 根加载它。原始计算只读；派生结果受 security.output_root 约束。
+本仓库（用户亦称 dftbench）是本地、插件化、Agent 无关的科研数据工作台；包名 `dft-workbench`，入口 `dftw` / `python -m dft_workbench` / `Workbench`。Core、科学插件、CLI/Python/MCP 和研究 Skills 各司其职。本机宿主支持原生 Windows、Linux 与 macOS（CPython 3.13）：三个入口在读写配置或创建 home 前统一拒绝其他操作系统；远端 Slurm 通过本机 OpenSSH 客户端连接 POSIX/Bash 站点。若工作树位于上层工作区，显式阅读其 `AGENTS.md`；不假设宿主会越过 Git 根加载它。原始计算只读；派生结果受 `security.output_root` 约束。
 
 技术栈以 [pyproject.toml](pyproject.toml) 为准：Python `>=3.13,<3.14`、Pydantic 2、tomli-w；pymatgen、固定 MCP SDK、Sumo 为可选依赖；pytest/Ruff 用于开发，Hatchling 用于构建。声明依赖不表示后端已经安装或已验收。
 
@@ -20,6 +20,7 @@
 |---|---|---|
 | `src/dft_workbench/core/` | Runtime、配置、命令所有权、Schema、路径守卫、模型、溯源/审计 | [Core AGENTS](docs/agents/core/AGENTS.md) |
 | `src/dft_workbench/interfaces/` | CLI、Python API、MCP stdio/进程/传输限额 | [Interfaces AGENTS](docs/agents/interfaces/AGENTS.md) |
+| `src/dft_workbench/workflows/` | 受信本机确定性科研工序、研究任务看板与审批闸 Policy Seam | [WORKFLOWS](docs/WORKFLOWS.md)、[ADR 0028](docs/adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](docs/adr/0029-controlled-derived-input-generation.md) |
 | `src/dft_workbench/plugins/qe/` | 独立的 Quantum ESPRESSO PWSCF 文本读取、收敛与力 | [使用说明](src/dft_workbench/plugins/qe/agent.md) 与 [ADR 0022](docs/adr/0022-qe-pwscf.md) |
 | `src/dft_workbench/plugins/vasp/` | P0 文件、收敛证据、序列与可比性 | [VASP AGENTS](docs/agents/vasp/AGENTS.md) |
 | `src/dft_workbench/plugins/structure_analysis/` | 周期几何、松弛约束、XDATCAR 轨迹与 ACF 位点核查 | [结构使用说明](src/dft_workbench/plugins/structure_analysis/agent.md) 与 [ADR 0017](docs/adr/0017-structure-analysis.md)、[ADR 0020](docs/adr/0020-xdatcar.md)、[ADR 0021](docs/adr/0021-bader-tables.md) |
@@ -51,7 +52,7 @@
 | 来源、知识卡、OCR 或检索评测 | KNOWLEDGE、[OCR_BACKEND](knowledge/OCR_BACKEND.md)、相关来源与评测；历史设计不作本轮维护授权 |
 | 打包、starter、安装或宿主接入 | [DELIVERY](docs/DELIVERY.md)、CONTRIBUTING、MCP、[Agent 兼容性](docs/AGENT_COMPATIBILITY.md) |
 | Skills 修改/安装 | [skills/README](skills/README.md)、目标 SKILL 及引用、ADR 0006；方法论与已实现能力分别核查 |
-| 文档/指令治理 | CONTRIBUTING、Agent 兼容性、ADR 0011 |
+| 文档/指令治理 | CONTRIBUTING、Agent 兼容性、ADR 0011、[承重审查规范](docs/LOAD_BEARING_AUDIT.md) |
 | 发布 | [CHANGELOG](CHANGELOG.md)、pyproject、DELIVERY、P0_STATUS；SemVer 与制品身份分别记录 |
 
 历史设计和实施记录仅用于追溯，不产生新任务授权或覆盖当前契约。产品当前进度只维护在 P0_STATUS。
@@ -61,11 +62,11 @@
 - `PROJECT_SPEC.md` separates current implementation increments from the historical product design.
 - `docs/P0_STATUS.md` is the single authoritative current implementation-versus-validation matrix.
 - `docs/ARCHITECTURE.md`, `docs/PLUGINS.md`, `docs/SECURITY.md`, `docs/DATA_SCHEMA.md`, `docs/KNOWLEDGE.md` and `docs/MCP.md` define behavior.
-- docs/DELIVERY.md defines reproducible build/install and starter scope.
+- `docs/DELIVERY.md` defines reproducible build/install and starter scope.
 
 ## Current target and status
 
-The reviewed VASP versions are `6.4.0`, `6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Assess real-data coverage per version and workflow in [P0_STATUS](docs/P0_STATUS.md). Comparisons require evidence for each exact version and block mixed versions. Development, installation and local execution target native Windows (CPython 3.13, tested on Windows x64); non-Windows local hosts exit with `PLATFORM_UNSUPPORTED` before configuration, home creation or worker startup, and standard release wheels carry a Windows platform tag.
+The reviewed VASP versions are `6.4.0`, `6.4.1`, `6.4.2`, `6.4.3` and `6.5.0`. Assess real-data coverage per version and workflow in [P0_STATUS](docs/P0_STATUS.md). Comparisons require evidence for each exact version and block mixed versions. Development, installation and local execution target Windows, Linux and macOS (CPython 3.13; verified locally on Windows x64, WSL2 Ubuntu-24.04 Linux x86_64 and macOS arm64 under [ADR 0026](docs/adr/0026-cross-platform-local-host.md), with hosted `.github/workflows/posix-ci.yml` `macos-15` runner pending). Unsupported local hosts exit with `PLATFORM_UNSUPPORTED` before configuration, home creation or worker startup; release wheels are universal pure-Python (`py3-none-any`) built on supported platforms via `scripts/hatch_build.py`.
 
 Use [scientific table export](docs/adr/0023-scientific-table-export.md) for selected structure, relaxation, XDATCAR,
 trajectory, Bader, vibration or PWSCF records. Preserve scientific warnings even when file verification succeeds.
@@ -115,7 +116,7 @@ Rule 5 remains the logging constraint. New audit events use a validated fixed-fi
 
 ## Workflow
 
-以下本机命令仅面向原生 Windows PowerShell 环境；非 Windows 入口与构建会提前失败。
+以下本机命令同时支持原生 Windows PowerShell 与 Linux/macOS shell（CPython 3.13）；非受支持操作系统会在入口和构建阶段以 `PLATFORM_UNSUPPORTED` 提前失败。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
@@ -123,6 +124,15 @@ Rule 5 remains the logging constraint. New audit events use a validated fixed-fi
 # 一次性诊断 home，避免写入生产配置；不要使用待 init 的 starter home。
 $dftwReviewRoot = Join-Path (Get-Location) ("output/review-" + [guid]::NewGuid().ToString('N'))
 .\.venv\Scripts\dftw.exe --home $dftwReviewRoot --config (Join-Path $dftwReviewRoot 'config.toml') doctor
+```
+
+Linux / macOS 等价示例：
+
+```bash
+.venv/bin/python -m pytest -q
+.venv/bin/ruff check --no-cache src tests
+review_root="$PWD/output/review-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+.venv/bin/dftw --home "$review_root" --config "$review_root/config.toml" doctor
 ```
 
 For manual MCP verification use `dftw mcp serve` with a temp `DFTW_HOME`; never write diagnostics to stdout. For `starter init`, use a separate empty/nonexistent home before any command (including doctor) creates files there.

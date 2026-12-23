@@ -62,25 +62,33 @@ def parse_oszicar(path: Path) -> dict[str, Any]:
     scf_series: list[dict[str, Any]] = []
     current_scf: list[float] = []
     current_ionic = 1
+    nonfinite_energy_seen = False
     for line in text.splitlines():
         # Keep F/E0 markers even if the compatibility ionic-row parser skips this line.
         energy_marker = _IONIC_ENERGY_MARKER_RE.match(line)
         if energy_marker:
             ionic_step = int(energy_marker.group(1))
             sigma_marker = _E0_MARKER_RE.search(line)
+            free_marker_val = _finite_token(energy_marker.group(2))
+            sigma_marker_val = _finite_token(sigma_marker.group(1) if sigma_marker else None)
+            if free_marker_val is None or (sigma_marker is not None and sigma_marker_val is None):
+                nonfinite_energy_seen = True
             energy_records["free_energy_TOTEN_eV"].append(
-                {"ionic_step": ionic_step, "value_eV": _finite_token(energy_marker.group(2)), "legacy_selected": False}
+                {"ionic_step": ionic_step, "value_eV": free_marker_val, "legacy_selected": False}
             )
             energy_records["energy_sigma_to_zero_eV"].append(
                 {
                     "ionic_step": ionic_step,
-                    "value_eV": _finite_token(sigma_marker.group(1) if sigma_marker else None),
+                    "value_eV": sigma_marker_val,
                     "legacy_selected": False,
                 }
             )
         scf_match = _SCF_RE.match(line)
         if scf_match:
-            energy = float(scf_match.group(2))
+            energy = _finite_token(scf_match.group(2))
+            if energy is None:
+                nonfinite_energy_seen = True
+                continue
             current_scf.append(energy)
             scf_series.append(
                 {
@@ -93,19 +101,27 @@ def parse_oszicar(path: Path) -> dict[str, Any]:
         ionic_match = _IONIC_RE.match(line)
         if ionic_match:
             step_index = int(ionic_match.group(1))
+            free_val = _finite_token(ionic_match.group(2))
+            sigma_val = _finite_token(ionic_match.group(3))
+            delta_val = _finite_token(ionic_match.group(4))
+            if free_val is None or sigma_val is None or delta_val is None:
+                nonfinite_energy_seen = True
+                current_ionic = step_index + 1
+                current_scf = []
+                continue
             for records in energy_records.values():
                 if records and records[-1]["ionic_step"] == step_index:
                     records[-1]["legacy_selected"] = True
             ionic_steps.append(
                 {
                     "ionic_step": step_index,
-                    "free_energy_TOTEN_eV": float(ionic_match.group(2)),
-                    "energy_sigma_to_zero_eV": float(ionic_match.group(3)),
-                    "delta_e_eV": float(ionic_match.group(4)),
+                    "free_energy_TOTEN_eV": free_val,
+                    "energy_sigma_to_zero_eV": sigma_val,
+                    "delta_e_eV": delta_val,
                     "scf_energies_eV": current_scf,
                 }
             )
-            current_ionic = int(ionic_match.group(1)) + 1
+            current_ionic = step_index + 1
             current_scf = []
 
     for records in energy_records.values():
@@ -116,6 +132,8 @@ def parse_oszicar(path: Path) -> dict[str, Any]:
             record["legacy_selected"] = record is selected_record
 
     warnings: list[str] = []
+    if nonfinite_energy_seen:
+        warnings.append("OSZICAR contains a non-finite or overflowed energy record; affected rows were skipped.")
     if not ionic_steps:
         warnings.append("OSZICAR contained no recognized ionic-step records.")
     if not scf_series:

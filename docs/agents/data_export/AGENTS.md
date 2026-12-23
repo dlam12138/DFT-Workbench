@@ -4,9 +4,9 @@
 
 ## 职责、接口与关联
 
-`plugin.toml` 显式依赖 `vasp`。`plugin.py` 注册三个导出命令与 validate；`services.py` 对 P0 序列通过 `PluginContext.call("vasp.extract_series", ...)` 取值。`export_electronic` 只在该命令按需调用 `electronic_structure.*`，不得把分析插件加为 data_export 的硬依赖，也不能新增另一个 VASP parser 或分析算法。
+`plugin.toml` 显式依赖 `vasp`。`plugin.py` 注册四个导出命令与 validate；`services.py` 对 P0 序列通过 `PluginContext.call("vasp.extract_series", ...)` 取值，对 `export_extxyz` 通过 `PluginContext.call("vasp.read_ionic_frames", ...)` 取值。`export_electronic` 只在该命令按需调用 `electronic_structure.*`，不得把分析插件加为 data_export 的硬依赖，也不能新增另一个 VASP parser 或分析算法。
 
-`dataset_format.py` 按列定义写入和回读数据，`manifest.py` 处理版本识别与已发布对的独立回读，`output_paths.py` 守卫目标，`publication.py` 管理暂存、发布和恢复记录。
+`dataset_format.py` 按列定义写入和回读数据，`manifest.py` 处理版本识别与已发布对的独立回读，`output_paths.py` 守卫目标，`publication.py` 管理暂存、发布和恢复记录。`extxyz.py` 负责 `mlip.vasp_extxyz` 门禁过滤、`in kB` → `eV/A^3` 应力换算（`-0.1 / 160.2176634`）、LF UTF-8 序列化与独立语义回读；`publication.py` 的 `publish_extxyz` 复用 ADR 0012 manifest-last no-replace 流程。
 
 `data_export.export` 支持 `ionic_energy`、`scf_energy`、`force_summary`；`data_export.export_electronic` 支持 dos、pdos、bands 和 d-band-center summary。`data_export.export_table` 的十种固定表及按需插件见 [ADR 0023](../../adr/0023-scientific-table-export.md)。三条入口均为 csv/json。调用者的 output_path 与 manifest_path 都相对 output_root；不增加自由绝对路径或模型覆盖开关。
 

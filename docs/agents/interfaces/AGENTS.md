@@ -1,6 +1,6 @@
 # Interfaces 开发指令
 
-由[根指令](../../../AGENTS.md)指定用于 `src/dft_workbench/interfaces/`。必读 [API](../../API.md)、[CLI](../../CLI.md)、[MCP](../../MCP.md)、[SECURITY](../../SECURITY.md) 和 ADR 0005、0014；本文件不依赖从源码目录自动发现。
+由[根指令](../../../AGENTS.md)指定用于 `src/dft_workbench/interfaces/`。必读 [API](../../API.md)、[CLI](../../CLI.md)、[MCP](../../MCP.md)、[SECURITY](../../SECURITY.md) 和 ADR 0005、0014、0026；本文件不依赖从源码目录自动发现。
 
 ## 文件、接口和依赖
 
@@ -14,8 +14,8 @@
 
 - stdout 只承载 MCP wire。完整序列化帧包含 text 和 structuredContent 两份数据及转义/元数据；不得只限制内层 JSON 或截断结果。短错误仍超限时关闭连接。入口平台拒绝也必须把诊断写到 stderr，即使显式传了顶层 `--json`；`mcp serve` 的 `WorkbenchError` 分支已按 `args.func` 固定走 stderr，普通 `--json` 仍输出 JSON 错误。
 - 一条 MCP 连接最多一个执行中/回收中的工具调用；`tools/list` 保持响应。server 截止覆盖启动和执行，取消/EOF/服务死亡后的所有后代也要回收。
-- worker 在进程约束准入前不得执行任务；Windows Job Object 无法建立时拒绝执行，不退回后台线程。配置/工具/工作区使用连接启动时快照，活连接不能从磁盘扩权。
-- MCP SDK 固定版本及私有 API 是明确耦合点；版本变更必须重验消息与进程边界。本机宿主仅支持 Windows，无 POSIX 后备；非 Windows 在读取配置、创建 home 或启动 worker 前被拒绝。[ADR 0014](../../adr/0014-windows-host-only.md)
+- worker 在进程约束准入前不得执行任务；Windows `WindowsJob`（`KILL_ON_JOB_CLOSE`）或 POSIX `PosixProcessGroup`（`start_new_session` + `_posix_guardian.py`）无法建立时拒绝执行，不退回后台线程。配置/工具/工作区使用连接启动时快照，活连接不能从磁盘扩权。
+- MCP SDK 固定版本及私有 API 是明确耦合点；版本变更必须重验消息与进程边界。入站 `BoundedInput` 在 UTF-8/JSON 解析前独立执行有界深度上限 `MAX_JSON_DEPTH = 128`，避免 Linux 大栈上深度递归逃逸。本机支持 Windows、Linux 与 macOS；其他不受支持 OS 在读取配置、创建 home 或启动 worker 前被拒绝。[ADR 0026](../../adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](../../adr/0014-windows-host-only.md)）
 - `unknown`/`partial` 是有效业务结果，CLI 退出 0、MCP `isError=false`；只有 invalid/error 触发业务失败。不能从非空 data 推断成功。
 - 取消和断连后的继续调用/重连取决于客户端；已有 DSH/Codex direct-call 记录不证明模型、UI 或指令加载。
 

@@ -1,6 +1,6 @@
 # 用 12 张工作流卡离线复现检索
 
-手头有一个已完成的计算，想知道先看什么证据、遇到缺项该停在哪里，可以直接读下表里的卡。想核对检索器能否找回对应来源，可以在原生 Windows 的仓库根目录用已有 Python 3.13 开发环境运行。
+手头有一个已完成的计算，想知道先看什么证据、遇到缺项该停在哪里，可以直接读下表里的卡。想核对检索器能否找回对应来源，可以在 Windows、Linux 或 macOS 的仓库根目录用已有 Python 3.13 开发环境运行。
 
 ```powershell
 .\.venv\Scripts\python.exe -B knowledge\workflow_cards\evaluate.py

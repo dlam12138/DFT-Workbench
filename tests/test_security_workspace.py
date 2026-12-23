@@ -15,7 +15,14 @@ import tomli_w
 import dft_workbench.core.workspace as workspace_module
 from dft_workbench.core.config import Config
 from dft_workbench.core.errors import ErrorCode, WorkbenchError
-from dft_workbench.core.security import is_within, resolve_output_path, resolve_within, safe_relative_path
+from dft_workbench.core.security import (
+    is_os_root_alias,
+    is_within,
+    rename_directory_no_replace,
+    resolve_output_path,
+    resolve_within,
+    safe_relative_path,
+)
 from dft_workbench.core.workspace import Workspace, WorkspaceRegistry
 from dft_workbench.workspace_layout import collect_slurm_run, init_user_workspace
 
@@ -103,14 +110,17 @@ def test_symlink_escape_rejected(config: Config, tmp_path: Path) -> None:
     outside.mkdir()
     (outside / "secret").write_text("x", encoding="utf-8")
     link = root / "link"
-    created = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if created.returncode != 0:
-        pytest.skip("junction creation is unavailable on this host")
+    if os.name == "nt":
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if created.returncode != 0:
+            pytest.skip("junction creation is unavailable on this host")
+    else:
+        os.symlink(outside, link, target_is_directory=True)
     with pytest.raises(WorkbenchError) as caught:
         resolve_within(root, "link/secret")
     assert caught.value.code == ErrorCode.PATH_SYMLINK_DENIED
@@ -159,14 +169,17 @@ def test_user_workspace_rejects_link_like_inbox_root(config: Config, tmp_path: P
     outside = tmp_path / "outside"
     outside.mkdir()
     junction = tmp_path / "inbox-junction"
-    created = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if created.returncode != 0:
-        pytest.skip("junction creation is unavailable on this host")
+    if os.name == "nt":
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if created.returncode != 0:
+            pytest.skip("junction creation is unavailable on this host")
+    else:
+        os.symlink(outside, junction, target_is_directory=True)
     with pytest.raises(WorkbenchError) as caught:
         init_user_workspace(config, workspace_id="linked", inbox_root=junction)
     assert caught.value.code == ErrorCode.PATH_SYMLINK_DENIED
@@ -201,14 +214,23 @@ def test_concurrent_user_workspace_registration_keeps_all_records(config: Config
 def test_workspace_registry_lock_fails_immediately_on_noncontention_oserror(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import msvcrt
-
     sleeps: list[float] = []
 
-    def fail_lock(_fd: int, _mode: int, _count: int) -> None:
-        raise OSError(errno.EINVAL, "invalid lock request")
+    if os.name == "nt":
+        import msvcrt
 
-    monkeypatch.setattr(msvcrt, "locking", fail_lock)
+        def fail_lock(_fd: int, _mode: int, _count: int) -> None:
+            raise OSError(errno.EINVAL, "invalid lock request")
+
+        monkeypatch.setattr(msvcrt, "locking", fail_lock)
+    else:
+        import fcntl
+
+        def fail_flock(_fd: int, _operation: int) -> None:
+            raise OSError(errno.EINVAL, "invalid lock request")
+
+        monkeypatch.setattr(fcntl, "flock", fail_flock)
+
     monkeypatch.setattr(workspace_module.time, "sleep", sleeps.append)
 
     with pytest.raises(WorkbenchError) as caught:
@@ -222,17 +244,28 @@ def test_workspace_registry_lock_fails_immediately_on_noncontention_oserror(
 def test_workspace_registry_lock_times_out_on_lock_contention(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import msvcrt
-
     attempts = 0
     monkeypatch.setattr(workspace_module, "WORKSPACE_REGISTRY_LOCK_TIMEOUT_SECONDS", 0.01)
 
-    def contend(_fd: int, _mode: int, _count: int) -> None:
-        nonlocal attempts
-        attempts += 1
-        raise OSError(errno.EACCES, "lock is held")
+    if os.name == "nt":
+        import msvcrt
 
-    monkeypatch.setattr(msvcrt, "locking", contend)
+        def contend(_fd: int, _mode: int, _count: int) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise OSError(errno.EACCES, "lock is held")
+
+        monkeypatch.setattr(msvcrt, "locking", contend)
+    else:
+        import fcntl
+
+        def contend_flock(_fd: int, _operation: int) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise OSError(errno.EAGAIN, "lock is held")
+
+        monkeypatch.setattr(fcntl, "flock", contend_flock)
+
     started = time.monotonic()
 
     with pytest.raises(WorkbenchError) as caught:
@@ -275,3 +308,23 @@ def test_workspace_registry_lock_timeout_includes_same_process_thread_wait(
 
     assert caught.value.code == ErrorCode.CONFIG_WRITE_FAILED
     assert time.monotonic() - started < 0.5
+
+
+def test_rename_directory_no_replace_refuses_existing_empty_directory(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "payload.txt").write_text("published", encoding="utf-8")
+    destination.mkdir()
+
+    with pytest.raises(FileExistsError):
+        rename_directory_no_replace(source, destination)
+    assert source.is_dir()
+    assert (source / "payload.txt").is_file()
+    assert list(destination.iterdir()) == []
+
+
+def test_is_os_root_alias_behavior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert is_os_root_alias(tmp_path) is False
+    monkeypatch.setattr("dft_workbench.core.security.sys.platform", "linux")
+    assert is_os_root_alias(Path("/tmp")) is False

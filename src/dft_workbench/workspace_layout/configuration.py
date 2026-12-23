@@ -11,7 +11,7 @@ from typing import Any
 
 import tomli_w
 
-from ..core.config import Config, require_windows_platform
+from ..core.config import Config, require_supported_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.security import canonical_path, is_within
 from ..core.workspace import WorkspaceRegistry, validate_workspace_id, workspace_registry_lock
@@ -25,7 +25,7 @@ from .paths import (
     _require_directory,
     _same_path,
 )
-from .publication import _remove_owned_temp_file, _temporary_file_windows_identity
+from .publication import _remove_owned_temp_file, _temporary_file_identity
 
 _LAYOUTS_FILENAME = "workspace_layouts.toml"
 _LAYOUTS_SCHEMA = "1.0"
@@ -40,7 +40,7 @@ def init_user_workspace(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Create and register an inbox plus its output-root-backed directories."""
-    require_windows_platform()
+    require_supported_platform()
     validate_workspace_id(workspace_id)
     if name is not None and not isinstance(name, str):
         raise WorkbenchError(ErrorCode.WORKSPACE_INVALID, "Workspace name must be 1-128 characters.")
@@ -105,7 +105,7 @@ def init_user_workspace(
 
 def get_user_workspace_paths(config: Config, workspace_id: str) -> dict[str, Any]:
     """Read and cross-check a persisted three-directory workspace mapping."""
-    require_windows_platform()
+    require_supported_platform()
     validate_workspace_id(workspace_id)
     record = _read_layouts(config).get(workspace_id)
     if record is None:
@@ -262,7 +262,7 @@ def _write_layouts(config: Config, layouts: dict[str, dict[str, Any]]) -> None:
         "workspaces": {key: layouts[key] for key in sorted(layouts)},
     }
     temporary: Path | None = None
-    temporary_windows_identity: tuple[int, int, int] | None = None
+    temporary_identity: tuple[int, int, int | None] | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -274,7 +274,7 @@ def _write_layouts(config: Config, layouts: dict[str, dict[str, Any]]) -> None:
             delete=False,
         ) as handle:
             temporary = Path(handle.name)
-            temporary_windows_identity = _temporary_file_windows_identity(handle.fileno())
+            temporary_identity = _temporary_file_identity(handle.fileno())
             handle.write(tomli_w.dumps(payload))
             handle.flush()
             os.fsync(handle.fileno())
@@ -283,7 +283,7 @@ def _write_layouts(config: Config, layouts: dict[str, dict[str, Any]]) -> None:
         raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not save workspace layout metadata.") from None
     finally:
         if temporary is not None:
-            _remove_owned_temp_file(temporary, temporary_windows_identity)
+            _remove_owned_temp_file(temporary, temporary_identity)
 
 
 def _record_matches_paths(record: dict[str, Any], paths: dict[str, Path]) -> bool:

@@ -6,11 +6,11 @@
 首个计算引擎：VASP。</p>
 
 <p>
-<img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4">
+<img alt="Platform: Windows | Linux | macOS" src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4">
 <img alt="Python: 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB">
 <img alt="VASP: 6.4.0–6.4.3 和 6.5.0" src="https://img.shields.io/badge/VASP-6.4.0%E2%80%936.4.3%20%2F%206.5.0-2E8B57">
 <img alt="MCP SDK: 2.3.0" src="https://img.shields.io/badge/MCP%20SDK-2.3.0-6F42C1">
-<img alt="License: AGPL-3.0 / Commercial" src="https://img.shields.io/badge/License-AGPL--3.0%20%2F%20Commercial-blue">
+<img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue">
 </p>
 
 <p><a href="../README.md">English</a> · <strong>简体中文</strong></p>
@@ -39,7 +39,7 @@
 - **科学状态彼此区分。** `converged`、`not_converged`、`not_applicable` 和 `unknown` 不能互换。
 - **缺失值保持缺失。** 不可用的数据保持 `null` 或省略，不会被转换为 0。
 - **导出后执行核验。** CSV/JSON 数据带有 manifest，并进行回读验证；文件验证不等于科学有效性验证。
-- **本机宿主仅支持 Windows。** 其他本机操作系统会在早期以 `PLATFORM_UNSUPPORTED` 拒绝。Windows 客户端仍可通过 OpenSSH 连接远端 POSIX/Bash Slurm 站点。
+- **支持 Windows、Linux 与 macOS 本机宿主。** 其他不受支持操作系统会在早期以 `PLATFORM_UNSUPPORTED` 拒绝；三平台均通过本机 OpenSSH 客户端连接远端 POSIX/Bash Slurm 站点（[ADR 0026](adr/0026-cross-platform-local-host.md)；当前已在 Windows x64 与 WSL2 Ubuntu-24.04 Linux x86_64 完成本地验证，macOS CI 见 `.github/workflows/posix-ci.yml`）。
 
 > [!NOTE]
 > 本项目以本地运行为主，且不依赖特定 Agent。MCP 使用本地 stdio，不提供远程 HTTP 服务。
@@ -215,7 +215,7 @@ cd DFT-Workbench
 打开目录后，可以直接发给 Agent 这样一段开场提示词：
 
 ```text
-请先阅读 AGENTS.md 和 docs/P0_STATUS.md。帮我配置好本机 Windows Python 3.13 开发环境
+请先阅读 AGENTS.md 和 docs/P0_STATUS.md。帮我配置好本机 Python 3.13 开发环境
 （.[vasp,mcp,dev]），给出我本机登记 VASP 目录为只读 workspace 的命令；登记完成后，
 检查 calc-001 的电子与离子收敛状态，并将 ionic_energy 序列导出为带 manifest 校验的 CSV。
 ```
@@ -236,9 +236,10 @@ dftw --home E:\dftw-starter-new knowledge search "ENCUT" --limit 3
 
 starter 导出六张自有知识卡和本地 catalog 资源，注册 `starter` workspace，并且只启用 `knowledge`。fetch 只读取这些本地卡片，不访问网络。适用性保持 unknown；不包含私有 GaAs 数据、第三方快照、OCR 资源或 Sumo 环境。
 
-### 开发者快速开始（Windows、Python 3.13）
+### 开发者快速开始（Python 3.13：Windows / Linux / macOS）
 
 ```powershell
+# Windows PowerShell
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[vasp,mcp,dev]"
@@ -251,14 +252,21 @@ dftw --json call vasp.inspect_calculation --params '{"workspace_id":"project","c
 dftw --json call data_export.export --params '{"workspace_id":"project","calculation_path":"calc-001","series_name":"ionic_energy","format":"csv"}'
 ```
 
+```bash
+# Linux / macOS
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[vasp,mcp,dev]"
+```
+
 查找重复归档时，在扫描参数中增加 `"fingerprint":"p0_sha256"`。请选择已停止写入的目录，
 并检查跳过项、缺件和截断情况。见[归档指纹](DATA_SCHEMA.md#归档指纹)。
 
-本机运行要求 Windows 与 CPython 3.13。首次检查若不想使用已有配置，请为诊断单独指定一个 home。
+本机运行要求 CPython 3.13（Windows、Linux 或 macOS）。首次检查若不想使用已有配置，请为诊断单独指定一个 home。
 
 ### 可选后端与安装位置说明
 
-**无需**将可选后端或模型手动下载到项目源码目录中。DFT Workbench 运行时不会自动联网装包或下载模型；三类可选后端各自独立存放，并通过本机用户配置（默认 `%APPDATA%\dft-workbench\config.toml`，或由 `--home` / `DFTW_HOME` 指定）绑定路径：
+**无需**将可选后端或模型手动下载到项目源码目录中。DFT Workbench 运行时不会自动联网装包或下载模型；三类可选后端各自独立存放，并通过本机用户配置（Windows 默认 `%APPDATA%\dft-workbench\config.toml`，macOS 默认 `~/Library/Application Support/dft-workbench/config.toml`，Linux 默认 `~/.config/dft-workbench/config.toml` 或 `$XDG_CONFIG_HOME`，或由 `--home` / `DFTW_HOME` 指定）绑定路径：
 
 | 类别 | 对应后端 | 安装与绑定方式 | 存放位置 |
 |---|---|---|---|
@@ -297,7 +305,7 @@ dftw --json call data_export.validate --params '{"manifest_path":"tables/final.c
 
 ### VASP 作业提交到 Slurm
 
-桌面环境可用 `dftw compute settings` 打开站点设置表单。无桌面的 Windows 环境可用 `dftw compute init` 创建配置模板。登记输入集合前，可用 `dftw compute check PROFILE` 预检已保存的站点。输入就绪后，启用可选的 `compute_jobs` 插件并将 `PROFILE`、`INPUT_SET` 替换为已配置的站点和输入集别名，然后依次检查站点、准备计划、审阅并批准具体作业，再用本机 CLI 管理作业：
+桌面环境可用 `dftw compute settings` 打开站点设置表单。无桌面的环境可用 `dftw compute init` 创建配置模板。登记输入集合前，可用 `dftw compute check PROFILE` 预检已保存的站点。输入就绪后，启用可选的 `compute_jobs` 插件并将 `PROFILE`、`INPUT_SET` 替换为已配置的站点和输入集别名，然后依次检查站点、准备计划、审阅并批准具体作业，再用本机 CLI 管理作业：
 
 ```powershell
 dftw plugins enable compute_jobs
@@ -373,12 +381,12 @@ dftw workspace list
 | [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) | 固定为 `mcp==2.3.0`，用于本地 stdio 工具服务器和受限 worker 生命周期。 | 可选 `mcp` extra；已验证的 SDK 版本仅此固定版本。 |
 | [Pydantic](https://github.com/pydantic/pydantic) | Pydantic v2 严格模型用于校验版本化、强类型数据契约；声明范围为 `>=2.10,<3`。 | Core 依赖。 |
 | [tomli-w](https://github.com/hukkin/tomli-w) | 写入 TOML 配置；声明范围为 `>=1.0,<2`。 | Core 依赖。 |
-| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` 是固定构建工具链的一部分，用于可复现的 Windows 打包。 | 构建依赖，不是运行时依赖。 |
+| [Hatchling](https://github.com/pypa/hatch) | `hatchling==1.27.0` 是固定构建工具链的一部分，用于跨平台可复现打包（`py3-none-any`）。 | 构建依赖，不是运行时依赖。 |
 | [SQLite FTS5](https://www.sqlite.org/fts5.html) | 为 `knowledge` 插件提供本地全文索引和双语检索。 | 通过 Python 使用本地 SQLite；无需远端检索服务。 |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / [pypdf](https://github.com/py-pdf/pypdf) | `knowledge` 插件可选的原生 PDF 文本提取后端。 | 单独配置的本地 worker 依赖；基础包不会安装。 |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) + [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 可选离线 CPU OCR 后端；文档所述本地环境固定 `rapidocr-onnxruntime==1.3.25` 和 `onnxruntime==1.31.1`。 | 使用独立本地环境和模型资源；不包含在项目 wheel 中。 |
 | [MinerU](https://github.com/opendatalab/MinerU) | 可选 PDF 专用 worker，固定为 `4.2.3`，用于原生文本提取和扫描页本地 OCR。 | 需要独立本地环境和已核验的模型文件；不随包分发。 |
-| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | 可选 `compute_jobs` 插件准备计划；受信 Windows 命令通过密钥 SSH 执行远端 Slurm 检查和获批作业，涉及 `sbatch`、`squeue`、`sacct`、`srun` 和 `sinfo`。 | Slurm 与远端 VASP 由站点提供；Windows 宿主需提供可用的 OpenSSH 客户端。 |
+| [Slurm](https://slurm.schedmd.com/) + [OpenSSH](https://www.openssh.com/) | 可选 `compute_jobs` 插件准备计划；受信本机命令通过密钥 SSH 执行远端 Slurm 检查和获批作业，涉及 `sbatch`、`squeue`、`sacct`、`srun` 和 `sinfo`。 | Slurm 与远端 VASP 由站点提供；本机宿主需提供可用的 OpenSSH 客户端（`ssh` / `ssh-keygen`）。 |
 
 ### 外部协同软件与 Agent 宿主
 
@@ -462,13 +470,10 @@ README 和 docs 是源码分发包（sdist）的构建输入；它们不属于�
 > [!TIP]
 > 查询后端、宿主、数据集或 VASP 参数是否受支持时，请以 `docs/P0_STATUS.md` 中有日期的证据和边界为准。
 
-### 许可证与商业授权
+### 许可证
 
 Copyright © 2026 `dlam12138`.
 
-DFT Workbench 采用 **AGPL-3.0 + 商业双许可** 模式：
-
-- **开源许可（[GNU AGPL-3.0](../LICENSE)）**：个人学习、高校/科研院所与开源项目可依据 GNU Affero General Public License v3.0 条款免费使用、修改与分发。
-- **商业授权**：如需在闭源产品、商业集成或商业服务中使用本项目而不受 AGPL-3.0 开源条款约束，请联系版权持有人 `dlam12138` 获取商业许可。
+DFT Workbench 采用 [MIT License](../LICENSE) 开源许可。
 
 外部软件与可选后端（如 VASP、Origin、Sumo、MinerU 及 OCR 模型）均不随包分发，仍各自遵守其原有许可证。

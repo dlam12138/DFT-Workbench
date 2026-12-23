@@ -18,7 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "src"))
 
 from dft_workbench import Workbench  # noqa: E402
-from dft_workbench.core.config import Config, default_config, require_windows_platform  # noqa: E402
+from dft_workbench.core.config import Config, default_config, require_supported_platform  # noqa: E402
 from dft_workbench.core.errors import WorkbenchError  # noqa: E402
 
 # Pin the local-only catalog *before* interpreting its ingest instructions.
@@ -58,7 +58,9 @@ def ordinary(path: Path, *, directory: bool) -> None:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     check(
-        kind(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+        kind(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)),
         "Expected a local directory or regular file without links or junctions.",
     )
 
@@ -233,7 +235,7 @@ def evaluate(
     query: str | None = None,
     target_version: str | None = None,
 ) -> tuple[Path, dict]:
-    require_windows_platform()
+    require_supported_platform()
     files = snapshot(pack)
     cases = tomllib.loads(files["queries.toml"].decode())["queries"]
     dest, work = prepare(root, files)

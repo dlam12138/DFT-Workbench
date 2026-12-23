@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from ...core.errors import ErrorCode, WorkbenchError
-from ...core.process import WindowsJob
-from ...core.security import sha256_file
+from ...core.process import create_process_containment
+from ...core.security import is_os_root_alias, sha256_file
 from .chunking import Block
 from .mineru_worker import (
     DOCVORTEX_VERSION,
@@ -79,6 +79,33 @@ def _valid_dir(value: object) -> Path | None:
     if not path.is_absolute() or not path.is_dir() or _is_reparse(path):
         return None
     return path
+
+
+def _valid_interpreter(value: object) -> Path | None:
+    if os.name == "nt":
+        return _valid_file(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        return None
+    parent = path.parent
+    for item in (parent, *parent.parents):
+        if item != parent and is_os_root_alias(item):
+            continue
+        if _is_reparse(item):
+            return None
+    if not parent.is_dir():
+        return None
+    try:
+        target_stat = path.stat(follow_symlinks=True)
+        if not stat.S_ISREG(target_stat.st_mode):
+            return None
+        if not path.resolve(strict=True).is_file():
+            return None
+        return parent.resolve(strict=True) / path.name
+    except OSError:
+        return None
 
 
 def _clamp(value: object, low: int, high: int, default: int) -> int:
@@ -238,19 +265,10 @@ def _worker_environment(interpreter: Path, job_dir: Path) -> dict[str, str]:
     }
     for directory in (home, temporary, home / "mineru", *caches.values()):
         directory.mkdir(parents=True, exist_ok=True)
-    system_root = os.environ.get("SystemRoot", r"C:\Windows")
-    system_drive = os.environ.get("SystemDrive", "C:")
-    env = {
-        "PATH": os.pathsep.join((str(interpreter.parent), str(Path(system_root) / "System32"))),
-        "SystemRoot": system_root,
-        "SystemDrive": system_drive,
-        "WINDIR": system_root,
+    common = {
+        "HOME": str(home),
         "TEMP": str(temporary),
         "TMP": str(temporary),
-        "HOME": str(home),
-        "USERPROFILE": str(home),
-        "APPDATA": str(home / "AppData" / "Roaming"),
-        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "PYTHONNOUSERSITE": "1",
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
@@ -274,11 +292,39 @@ def _worker_environment(interpreter: Path, job_dir: Path) -> dict[str, str]:
         "OPENBLAS_NUM_THREADS": "1",
         **{name: str(value) for name, value in caches.items()},
     }
-    for directory in (home / "AppData" / "Roaming", home / "AppData" / "Local"):
+    if os.name == "nt":
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        system_drive = os.environ.get("SystemDrive", "C:")
+        env = {
+            "PATH": os.pathsep.join((str(interpreter.parent), str(Path(system_root) / "System32"))),
+            "SystemRoot": system_root,
+            "SystemDrive": system_drive,
+            "WINDIR": system_root,
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
+            **common,
+        }
+        for directory in (home / "AppData" / "Roaming", home / "AppData" / "Local"):
+            directory.mkdir(parents=True, exist_ok=True)
+        if "COMSPEC" in os.environ:
+            env["COMSPEC"] = os.environ["COMSPEC"]
+        return env
+
+    path_entries = [str(interpreter.parent), "/usr/bin", "/bin"]
+    xdg_config = home / ".config"
+    xdg_cache = home / ".cache"
+    xdg_data = home / ".local" / "share"
+    for directory in (xdg_config, xdg_cache, xdg_data):
         directory.mkdir(parents=True, exist_ok=True)
-    if "COMSPEC" in os.environ:
-        env["COMSPEC"] = os.environ["COMSPEC"]
-    return env
+    return {
+        "PATH": os.pathsep.join(dict.fromkeys(path_entries)),
+        "TMPDIR": str(temporary),
+        "XDG_CONFIG_HOME": str(xdg_config),
+        "XDG_CACHE_HOME": str(xdg_cache),
+        "XDG_DATA_HOME": str(xdg_data),
+        **common,
+    }
 
 
 def _read_result(path: Path, protocol: str, max_bytes: int) -> dict[str, Any] | None:
@@ -345,7 +391,7 @@ def _run_worker(
         worker = Path(__file__).with_name("mineru_worker.py")
         env = _worker_environment(interpreter, job_dir)
         try:
-            job = WindowsJob()
+            job = create_process_containment()
             process = subprocess.Popen(
                 [str(interpreter), "-I", "-B", str(worker)],
                 stdin=subprocess.PIPE,
@@ -353,7 +399,7 @@ def _run_worker(
                 stderr=subprocess.DEVNULL,
                 cwd=str(job_dir),
                 env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                **job.spawn_kwargs(),
             )
         except OSError:
             return None
@@ -410,7 +456,7 @@ def load_mineru_identity(
     work_root: Path,
 ) -> dict[str, Any]:
     """Probe the isolated interpreter and compare it with the trusted manifest."""
-    executable = _valid_file(interpreter)
+    executable = _valid_interpreter(interpreter)
     if executable is None:
         return _unavailable("MinerU interpreter is missing")
     if site_packages and _valid_dir(site_packages) is None:
@@ -692,7 +738,7 @@ def parse_pdf_mineru(
     threshold enter the single ``basic``/``ocr`` pass, with page/char/pixel
     limits and explicit partial results. No legacy OCR worker is involved.
     """
-    interpreter = _valid_file(str(options.get("pdf_python_executable", "") or ""))
+    interpreter = _valid_interpreter(str(options.get("pdf_python_executable", "") or ""))
     if interpreter is None:
         raise WorkbenchError(
             ErrorCode.KNOWLEDGE_PDF_UNAVAILABLE,

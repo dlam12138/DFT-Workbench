@@ -277,3 +277,125 @@ type = "integer"
 description = "qe_forces only. Select a 1-based SCF cycle, defaulting to the last observed one."
 minimum = 1
 maximum = 8192
+
+[tools."data_export.export_extxyz"]
+title = "Export curated Extended XYZ frames"
+description = "Read OUTCAR ionic frames via vasp.read_ionic_frames, apply explicit MLIP curation gates, convert VASP kbar stress to ASE/MACE eV/A^3, and publish an Extended XYZ file with a strict V2 manifest and independent read-back."
+read_only = false
+required = ["workspace_id"]
+
+[tools."data_export.export_extxyz".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."data_export.export_extxyz".parameters.calculation_path]
+type = "string"
+description = "Calculation directory relative to the workspace root; '.' means the workspace root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."data_export.export_extxyz".parameters.output_path]
+type = "string"
+description = "Optional path relative to security.output_root. Defaults to exports/<workspace>/<calculation>/ionic_frames.extxyz."
+min_length = 1
+max_length = 512
+
+[tools."data_export.export_extxyz".parameters.start_frame]
+type = "integer"
+description = "First ionic frame in OUTCAR file order (1-based)."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."data_export.export_extxyz".parameters.end_frame]
+type = "integer"
+description = "Last ionic frame in OUTCAR file order (inclusive). Defaults to the last parsed frame."
+minimum = 1
+maximum = 16384
+nullable = true
+
+[tools."data_export.export_extxyz".parameters.stride]
+type = "integer"
+description = "Select every nth ionic frame starting at start_frame."
+minimum = 1
+maximum = 16384
+default = 1
+
+[tools."data_export.export_extxyz".parameters.energy_quantity]
+type = "string"
+description = "VASP OUTCAR energy definition to export; never falls back to another definition."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."data_export.export_extxyz".parameters.energy_key]
+type = "string"
+description = "Extended XYZ comment key for the selected energy."
+enum = ["energy", "REF_energy"]
+default = "energy"
+
+[tools."data_export.export_extxyz".parameters.forces_key]
+type = "string"
+description = "Extended XYZ Properties key for atomic forces."
+enum = ["forces", "REF_forces"]
+default = "forces"
+
+[tools."data_export.export_extxyz".parameters.stress_key]
+type = "string"
+description = "Extended XYZ comment key for the converted 3x3 stress tensor."
+enum = ["stress", "REF_stress"]
+default = "stress"
+
+[tools."data_export.export_extxyz".parameters.pbc]
+type = "string"
+description = "Periodic boundary condition flag written to every extxyz frame."
+enum = ["T T T", "T T F", "T F T", "F T T", "T F F", "F T F", "F F T", "F F F"]
+default = "T T T"
+
+[tools."data_export.export_extxyz".parameters.require_electronic_converged]
+type = "boolean"
+description = "Reject frames whose electronic convergence is false or unknown."
+default = true
+
+[tools."data_export.export_extxyz".parameters.require_valid_forces]
+type = "boolean"
+description = "Reject frames whose upstream force_valid flag is false."
+default = true
+
+[tools."data_export.export_extxyz".parameters.require_valid_stress]
+type = "boolean"
+description = "Reject frames lacking a valid stress tensor."
+default = false
+
+[tools."data_export.export_extxyz".parameters.exclude_truncated_final_step]
+type = "boolean"
+description = "Reject an incomplete final step when OUTCAR ended before completion."
+default = true
+
+[tools."data_export.export_extxyz".parameters.max_force_ev_per_a]
+type = "number"
+description = "Optional strictly positive maximum allowed per-atom force norm in eV/A."
+nullable = true
+
+[tools."data_export.export_extxyz".parameters.min_energy_ev]
+type = "number"
+description = "Optional minimum allowed energy (eV) for the selected energy_quantity."
+nullable = true
+
+[tools."data_export.export_extxyz".parameters.max_energy_ev]
+type = "number"
+description = "Optional maximum allowed energy (eV) for the selected energy_quantity."
+nullable = true
+
+[tools."data_export.export_extxyz".parameters.min_magnetization_mub]
+type = "number"
+description = "Optional minimum allowed total collinear magnetization (muB). Rejects frames missing scalar magnetization when set."
+nullable = true
+
+[tools."data_export.export_extxyz".parameters.max_magnetization_mub]
+type = "number"
+description = "Optional maximum allowed total collinear magnetization (muB). Rejects frames missing scalar magnetization when set."
+nullable = true

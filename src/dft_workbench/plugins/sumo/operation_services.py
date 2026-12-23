@@ -74,6 +74,22 @@ def _stat_sig(path: Path) -> tuple[int, int] | None:
     return (st.st_size, st.st_mtime_ns)
 
 
+def _site_packages_dir(python_path: Path) -> Path:
+    resolved_py = python_path.resolve()
+    candidates: list[Path] = []
+    for base in (python_path, resolved_py):
+        candidates.append(base.parent.parent / "Lib" / "site-packages")
+        candidates.append(base.parent / "Lib" / "site-packages")
+        lib_dir = base.parent.parent / "lib"
+        candidates.append(lib_dir / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+        if lib_dir.is_dir():
+            candidates.extend(sorted(lib_dir.glob("python*/site-packages")))
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return resolved_py.parent.parent / "Lib" / "site-packages"
+
+
 class SumoOperationService:
     """Execute isolated Sumo 3 operations and validate schema 2.0 output manifests."""
 
@@ -135,10 +151,9 @@ class SumoOperationService:
             python_sig = _stat_sig(python_path)
             if python_sig is not None:
                 resolved_py = python_path.resolve()
-                site_dir = resolved_py.parent.parent / "Lib" / "site-packages"
-                if not site_dir.is_dir():
-                    site_dir = resolved_py.parent / "Lib" / "site-packages"
+                site_dir = _site_packages_dir(python_path)
                 cache_key = (
+                    str(python_path),
                     str(resolved_py),
                     timeout,
                     str(worker),
@@ -168,7 +183,7 @@ class SumoOperationService:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    timeout=min(timeout, 20),
+                    timeout=min(timeout, 45),
                     check=False,
                 )
             except (OSError, subprocess.TimeoutExpired):

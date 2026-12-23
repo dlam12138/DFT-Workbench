@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ..core.config import Config, require_windows_platform
+from ..core.config import Config, require_supported_platform
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.security import canonical_path, is_within, safe_relative_path, sha256_file
 from ..core.workspace import WorkspaceRegistry, validate_workspace_id, workspace_registry_lock
@@ -48,7 +48,7 @@ def collect_slurm_run(
     compute_service: Any | None = None,
 ) -> dict[str, Any]:
     """Archive a locally verified Slurm plan and its published result files."""
-    require_windows_platform()
+    require_supported_platform()
     validate_workspace_id(workspace_id)
     _validate_task_name(task_name)
     _validate_run_id(run_id)
@@ -142,7 +142,7 @@ def collect_sumo_deliverable(
     runtime: Any | None = None,
 ) -> dict[str, Any]:
     """Collect Sumo outputs only after public manifest validation succeeds."""
-    require_windows_platform()
+    require_supported_platform()
     validate_workspace_id(workspace_id)
     _validate_task_name(task_name)
     paths = get_user_workspace_paths(config, workspace_id)

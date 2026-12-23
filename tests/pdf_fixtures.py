@@ -8,7 +8,9 @@ the knowledge plugin already requires a configured PDF interpreter.
 
 from __future__ import annotations
 
+import os
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 SCRIPT = r'''
@@ -99,7 +101,32 @@ def build(python_executable: str, target: Path, timeout: int = 120) -> bool:
     return completed.returncode == 0 and "FIXTURES_OK" in completed.stdout
 
 
+@lru_cache(maxsize=8)
+def has_pymupdf(python_executable: str, timeout: int = 20) -> bool:
+    """Return True when the interpreter can import ``pymupdf`` in isolated mode."""
+    interpreter = Path(python_executable)
+    if not interpreter.is_absolute() or not interpreter.is_file():
+        return False
+    try:
+        completed = subprocess.run(
+            [str(interpreter), "-s", "-c", "import pymupdf"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
 def default_pdf_python() -> str:
     """Repository-local fallback used by the local test suite."""
-    candidate = Path(__file__).resolve().parent.parent / ".venv-sumo" / "Scripts" / "python.exe"
-    return str(candidate) if candidate.is_file() else ""
+    venv = Path(__file__).resolve().parent.parent / ".venv-sumo"
+    candidates = [venv / "Scripts" / "python.exe", venv / "bin" / "python"]
+    if os.name != "nt":
+        candidates.reverse()
+    for candidate in candidates:
+        if candidate.is_file() and has_pymupdf(str(candidate)):
+            return str(candidate)
+    return ""

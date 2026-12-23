@@ -9,7 +9,7 @@ dftw mcp serve
 ```
 
 > [!NOTE]
-> MCP 服务器只通过本地 stdio 通信：stdout 专用于 MCP wire，日志写入 `DFTW_HOME/logs/workbench.jsonl`。不提供远程 HTTP、Cookie、任意 URL 或 Shell 入口。本机宿主仅支持原生 Windows；其他平台会在读取配置、创建 home 或启动 worker 前以 `PLATFORM_UNSUPPORTED` 退出。入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr，以免把非 JSON-RPC 文本写入 MCP wire；普通 `--json` 命令仍输出 JSON 错误。[ADR 0014](adr/0014-windows-host-only.md)
+> MCP 服务器只通过本地 stdio 通信：stdout 专用于 MCP wire，日志写入 `DFTW_HOME/logs/workbench.jsonl`。不提供远程 HTTP、Cookie、任意 URL 或 Shell 入口。本机宿主支持 Windows、Linux 与 macOS（CPython 3.13）；其他操作系统会在读取配置、创建 home 或启动 worker 前以 `PLATFORM_UNSUPPORTED` 退出。入口失败时 stdout 保持为空，即使显式传入顶层 `--json` 也只写 stderr，以免把非 JSON-RPC 文本写入 MCP wire；普通 `--json` 命令仍输出 JSON 错误。[ADR 0026](adr/0026-cross-platform-local-host.md)（取代 [ADR 0014](adr/0014-windows-host-only.md)）
 
 ## 合成硅算例的交付验证
 
@@ -87,6 +87,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `data_export.export` | `data_export_export` | 默认：data_export |
 | `data_export.export_table` | `data_export_export_table` | 默认随 data_export 提供，分析与 PWSCF 表按需启用提供方 |
 | `data_export.export_electronic` | `data_export_export_electronic` | 默认：data_export |
+| `data_export.export_extxyz` | `data_export_export_extxyz` | 默认：data_export（经 `vasp.read_ionic_frames` 读取并清洗导出） |
 | `data_export.validate` | `data_export_validate` | 默认：data_export |
 
 ### Electronic Structure（可选插件）
@@ -178,7 +179,7 @@ MCP 工具名由命令名中的点替换为下划线。以下目录按插件命�
 | `compute_jobs.prepare` | `compute_jobs_prepare` | 可选：compute_jobs |
 | `compute_jobs.status` | `compute_jobs_status` | 可选：compute_jobs |
 
-默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **21 个工具**。十一个内置插件全部启用时共 **53 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
+默认配置启用 `vasp` 和 `data_export`，并始终注册 Core，共 **23 个工具**。十一个内置插件全部启用时共 **55 个工具**。starter 启用 `core.echo`、`knowledge.search` 和 `knowledge.read`，共 **3 个工具**。启停插件后可重新发现工具或建立新连接，以取得最新工具目录。
 
 `dftw workspace init/paths/collect` 和 `dftw setup check/sumo` 是受信本机 CLI 管理入口，不是 MCP 工具；MCP 不提供工作区分区创建、归档收集或冷启动诊断。
 
@@ -258,16 +259,16 @@ request_timeout_seconds = 120
 
 上述工具执行失败使用 `ResultEnvelope.status="error"` 和 `CallToolResult.isError=true`；完整出站帧超限使用前述 JSON-RPC 错误。业务调用仍通过统一路径 `Runtime.call_mcp_tool` → `Runtime.call` 执行，既有 `partial`/`unknown` 语义不变。
 
-每次工具调用都在固定的独立 worker 中执行，模型不能选择脚本、解释器或代码。在一次调用正常完成后，服务端可在连接空闲期间按同一冻结快照和独立 Job Object 预启动至多 1 个待命 worker 并在其内按目标工具所属插件及其已启用依赖按需加载（首次调用、异常恢复与启动故障测试路径保持冷启动）；但无论是否命中待命进程，每次工具调用仍严格独占一进程并在完成后立即终止回收，连接关闭或服务端退出时同步清理待命进程。worker 使用该连接启动时的父进程配置、工具声明和 workspace 快照；修改磁盘配置不会扩大现有连接的权限。每个连接最多同时执行一个工具调用；长调用期间 `tools/list` 仍可响应。配置改变后应建立新连接。
+每次工具调用都在固定的独立 worker 中执行，模型不能选择脚本、解释器或代码。在一次调用正常完成后，服务端可在连接空闲期间按同一冻结快照和独立进程 containment（Windows 为 `WindowsJob`，POSIX 为 `PosixProcessGroup`）预启动至多 1 个待命 worker 并在其内按目标工具所属插件及其已启用依赖按需加载（首次调用、异常恢复与启动故障测试路径保持冷启动）；但无论是否命中待命进程，每次工具调用仍严格独占一进程并在完成后立即终止回收，连接关闭或服务端退出时同步清理待命进程。worker 使用该连接启动时的父进程配置、工具声明和 workspace 快照；修改磁盘配置不会扩大现有连接的权限。每个连接最多同时执行一个工具调用；长调用期间 `tools/list` 仍可响应。配置改变后应建立新连接。
 
 `request_timeout_seconds` 范围为 1–600 秒，覆盖 worker 启动和工具执行；服务器实施硬截止时间，不依赖客户端先超时。仅进程创建与登记的短暂临界区屏蔽取消；启动等待和业务执行可取消。发送任务前会再次检查取消状态和截止时间。客户端 timeout 应大于服务器值，并为进程回收和传输留出余量。普通工具超时返回 `MCP_TIMEOUT` 后，同一连接仍可继续调用 `core_echo`。
 
-Windows 使用父进程独占且不可继承的 Job Object（`KILL_ON_JOB_CLOSE`），先把 worker 纳入 Job 再发送任务。超时、MCP `notifications/cancelled`、stdin EOF/连接关闭和正常完成都会终止并回收 worker 及仍存活的后代；宿主强杀服务器时，Job 句柄关闭也会清理进程树。回收阶段屏蔽进一步取消，并排空、丢弃残余管道数据，避免超大 worker 输出阻塞退出。无法建立进程约束时拒绝执行，不回退到后台线程。
+Windows 使用父进程独占且不可继承的 Job Object（`KILL_ON_JOB_CLOSE`），POSIX（Linux / macOS）使用 `start_new_session=True` 独立进程组配合无外部依赖的 `_posix_guardian.py` 父存活守护进程（干净关闭以 `b"D"` 解除武装，父进程异常退出时执行 `os.killpg(..., SIGKILL)`）；两者都在发送任务前建立 containment。超时、MCP `notifications/cancelled`、stdin EOF/连接关闭和正常完成都会终止并回收 worker 及仍存活的后代；宿主强杀服务器时，Job 句柄或 guardian 管道关闭也会清理进程树。回收阶段屏蔽进一步取消，并排空、丢弃残余管道数据，避免超大 worker 输出阻塞退出。入站 `BoundedInput` 在完整行限制外统一检查 JSON 嵌套深度上限（`MAX_JSON_DEPTH = 128`），保证深嵌套帧在 Linux/macOS 大栈环境与 Windows 一致被拒绝。无法建立进程约束时拒绝执行，不回退到后台线程。
 
 > [!IMPORTANT]
 > 取消、终止或断连不等于副作用回滚。此前完成的文件写入可能仍然存在；调用方应先检查实际输出，不得自动重试。取消请求遵循 SDK/MCP 语义，客户端不应等待被取消请求的原始响应。生命周期故障注入只使用测试专用 fixture；生产工具目录没有 sleep 或测试执行入口。
 
-本机服务端生命周期测试实际覆盖 Windows。本机宿主只支持 Windows Job Object；不保留 POSIX 进程组、父存活管道或 `killpg` 后备。非 Windows 入口会在启动前被拒绝，这不等于在 POSIX 主机提供替代实现。适配层只在当前安装的 MCP SDK **2.3.0** 上验证，并复用 SDK 的 stdio 和私有句柄管理接口；所需私有 API 缺失时会导入失败并拒绝启动，不会退回无限额传输。SDK 升级后必须重跑消息边界和进程生命周期测试。
+跨平台进程生命周期自 `v0.5.0.dev0`（[ADR 0026](adr/0026-cross-platform-local-host.md)）起已在原生 Windows x64 与 WSL2 Ubuntu-24.04 Linux x86_64 实测通过（macOS 由 `.github/workflows/posix-ci.yml` 定义，待真实 macOS runner 验证）。适配层仍在固定 MCP SDK **2.3.0** 上运行，并复用 SDK 的 stdio 和私有句柄管理接口；所需私有 API 缺失时会导入失败并拒绝启动，不会退回无限额传输。SDK 升级后必须重跑消息边界和进程生命周期测试。
 
 ## 当前验证边界
 

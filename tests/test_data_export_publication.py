@@ -1435,40 +1435,51 @@ def test_real_windows_hard_link_no_replace_and_sharing_violation(tmp_path: Path)
     locked_target_dir.mkdir()
     locked_target = locked_target_dir / "locked.data"
     locked_source.write_bytes(b"sharing violation probe")
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.restype = ctypes.c_void_p
-    kernel32.CreateFileW.argtypes = [
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-    ]
-    handle = kernel32.CreateFileW(
-        str(locked_target_dir), 0x0002, 0, None, 3, 0x02000000, None
-    )
-    invalid = ctypes.c_void_p(-1).value
-    assert handle != invalid, f"CreateFileW directory lock failed with {ctypes.get_last_error()}"
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    try:
-        with pytest.raises(OSError) as error:
-            publication._link_no_replace(locked_source, locked_target)
-        winerror = getattr(error.value, "winerror", None)
-        assert winerror in {32, 33}
-        assert not locked_target.exists()
-    finally:
-        kernel32.CloseHandle(ctypes.c_void_p(handle))
-    (tmp_path / "sharing-violation.json").write_text(json.dumps({
-        "os_name": os.name,
-        "primitive": "Python os.link backed by the real Windows filesystem",
-        "source_bytes": len(locked_source.read_bytes()),
-        "source_sha256": sha256_file(locked_source),
-        "target_exists_after_denial": locked_target.exists(),
-        "winerror": winerror,
-        "error_category": type(error.value).__name__,
-    }, indent=2), encoding="utf-8")
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        handle = kernel32.CreateFileW(
+            str(locked_target_dir), 0x0002, 0, None, 3, 0x02000000, None
+        )
+        invalid = ctypes.c_void_p(-1).value
+        assert handle != invalid, f"CreateFileW directory lock failed with {ctypes.get_last_error()}"
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        try:
+            with pytest.raises(OSError) as error:
+                publication._link_no_replace(locked_source, locked_target)
+            winerror = getattr(error.value, "winerror", None)
+            assert winerror in {32, 33}
+            assert not locked_target.exists()
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        (tmp_path / "sharing-violation.json").write_text(json.dumps({
+            "os_name": os.name,
+            "primitive": "Python os.link backed by the real Windows filesystem",
+            "source_bytes": len(locked_source.read_bytes()),
+            "source_sha256": sha256_file(locked_source),
+            "target_exists_after_denial": locked_target.exists(),
+            "winerror": winerror,
+            "error_category": type(error.value).__name__,
+        }, indent=2), encoding="utf-8")
+    else:
+        if getattr(os, "geteuid", lambda: 1)() == 0:
+            pytest.skip("Unprivileged filesystem permission denial cannot be checked as root.")
+        os.chmod(locked_target_dir, 0o555)
+        try:
+            with pytest.raises(PermissionError):
+                publication._link_no_replace(locked_source, locked_target)
+            assert not locked_target.exists()
+        finally:
+            os.chmod(locked_target_dir, 0o755)
 
 
 def test_cleanup_never_removes_replaced_modified_or_unknown_objects(tmp_path: Path) -> None:

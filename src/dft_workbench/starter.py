@@ -19,7 +19,7 @@ import tomli_w
 
 from .core.config import Config
 from .core.errors import ErrorCode, WorkbenchError
-from .core.security import resolve_output_path
+from .core.security import is_os_root_alias, resolve_output_path
 
 RESOURCE_PATHS = (
     "topics/bands.md",
@@ -138,6 +138,8 @@ def _check_admin_paths(home: Path, *, registry_created: bool = False) -> None:
 
 def _reject_links(path: Path) -> None:
     for item in (path, *path.parents):
+        if item != path and is_os_root_alias(item):
+            continue
         if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
             raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "Starter initialization does not accept linked paths.")
 

@@ -999,11 +999,13 @@ def local_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalEnv:
         + 'if [ -n "${DFTW_KEEP+x}" ]; then printf \'kept\\n\' > sbatch.kept; fi\n'
         "printf '%s\\n' '7001'\n",
     )
+    real_ln = shutil.which("ln")
+    real_ln_posix = posix_path(Path(real_ln)) if real_ln else "/usr/bin/ln"
     write_tool(
         bin_path,
         "ln",
         'printf \'%s\\n\' "$@" > "$DFTW_LN_RECORD"\n'
-        'exec /usr/bin/ln "$@"\n',
+        f"exec {shlex.quote(real_ln_posix)} \"$@\"\n",
     )
     write_tool(
         bin_path,
@@ -1211,7 +1213,18 @@ def test_local_lost_reply_is_recovered_without_resubmission(local_env: LocalEnv)
 @pytest.mark.subprocess
 @pytest_local
 def test_local_recover_accepts_only_a_complete_temporary_receipt(local_env: LocalEnv) -> None:
-    write_tool(local_env.bin_path, "mv", 'case "$2" in */submit.receipt) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n')
+    real_path = os.pathsep.join(
+        entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if Path(entry) != local_env.bin_path
+    )
+    real_mv = shutil.which("mv", path=real_path)
+    real_mv_posix = posix_path(Path(real_mv)) if real_mv else "/usr/bin/mv"
+    write_tool(
+        local_env.bin_path,
+        "mv",
+        'case "$2" in */submit.receipt) exit 1 ;; esac\n'
+        f'exec {shlex.quote(real_mv_posix)} "$@"\n',
+    )
     transport = LocalSSH(local_env.profile)
     with pytest.raises(WorkbenchError) as error:
         run_local_submit(local_env)

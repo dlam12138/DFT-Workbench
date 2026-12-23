@@ -8,6 +8,9 @@ Implemented:
 - `data_export.export`: export `ionic_energy`, `scf_energy`, or `force_summary` to CSV or JSON.
 - `data_export.export_electronic`: export DOS, PDOS, sampled-path bands, or d-band-center summaries.
   It calls the optional `electronic_structure` plugin on demand; enable that plugin before exporting.
+- `data_export.export_extxyz`: read `OUTCAR` ionic frames via `vasp.read_ionic_frames`, apply explicit
+  MLIP curation gates, convert VASP `in kB` stress to ASE/MACE `eV/A^3` (`-0.1 / 160.2176634`), and
+  publish an Extended XYZ file with a strict `extxyz-1.0` V2 manifest and independent semantic read-back.
 - `data_export.export_table` reads one fixed public selection. Choose `structure`, `xdatcar`, `bader`
   or `vibrations` for source records. Enable `structure_analysis` for `relaxation`, `trajectory`
   and `bader_sites`. Enable `qe` for `qe_cycles`, `qe_iterations` and `qe_forces`.
@@ -28,7 +31,7 @@ Implemented:
   d-band moment ratios without rereading or recomputing raw VASP data.
 - Scientific tables bind the selected rows, source hashes, warnings and typed facts in the V2 table field.
   Validate checks column relations and units without access to the original files. Retain trusted source hashes separately.
-- Electronic and scientific table output is bounded to 50,000 rows, 16 MiB per data file and 192 KiB per manifest,
+- Electronic and scientific table (and `extxyz`) output is bounded to 50,000 rows (16,384 frames / 512,000 atom-step records for `extxyz`), 16 MiB per data file and 192 KiB per manifest,
   further limited by `security.max_file_size_bytes`.
 - Before creating parent directories or staging, all three export routes resolve their targets and check
   the ancestor chain for any raw calculation in a registered workspace, including directory aliases and

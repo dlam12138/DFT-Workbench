@@ -8,8 +8,8 @@
     {
       "path": "SKILL.md",
       "purpose": "Agent entry point, public tool routing, evidence boundaries, and safety rules.",
-      "sha256": "9141cac45d855f1b4dbb67ee91e74f13643befec00cb8ab0cb0921a49d2c2783",
-      "sha256_crlf": "80b38a302bcf73f9ee484f7f92e827fa2de3d2399c5b822024a527d104cecc6b"
+      "sha256": "cb7c8c76eacf4b19c3c51f36430e4aec1b1689632f0e31e31133fd64ac9acef3",
+      "sha256_crlf": "33a486e53ee67dee479a5ce814973592e7435cb4242d879c9202b4bd1dfffd0b"
     },
     {
       "path": "README.md",
@@ -32,8 +32,8 @@
     {
       "path": "workflows/relax-static.md",
       "purpose": "Relaxation, convergence review, and static SCF handoff.",
-      "sha256": "d2fc899f7fa3de3073cb09ee630c6fc4283989ee88462b75a405d68a2456a445",
-      "sha256_crlf": "2610cbec77a5a9d546d68000520865ad18f101cb7f3f7c7d6521950940695149"
+      "sha256": "b1f1d898f4a3566c7b37a2db36e2871d4ad3fa521728f069a8c83a1d9d21908c",
+      "sha256_crlf": "f93688226af4cc1bf5614433d1344287be8ecb0a08d8a49a2adf8c0465527dfd"
     },
     {
       "path": "workflows/convergence.md",
@@ -50,8 +50,8 @@
     {
       "path": "workflows/electronic.md",
       "purpose": "DOS/PDOS, sampled-path band analysis, and plotting workflow.",
-      "sha256": "e061776c00b3cb95a2a819256ccbb8b82eb3010d5d7f735fe8e9b35d4ad959f0",
-      "sha256_crlf": "5269a3721a1f3b788bc8530c086fd28697870eb3f5f7e11575fcdfec0cdafc57"
+      "sha256": "5b6b8226bf6759192c8d3a004033cf876f870d49091bcdcf6638166e9f24b617",
+      "sha256_crlf": "5bf497343985cd6c7968cabfe701cf4e9401fe60b881a8f382aff92ceadb6b91"
     },
     {
       "path": "workflows/stability.md",

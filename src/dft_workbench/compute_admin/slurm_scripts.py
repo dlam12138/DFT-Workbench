@@ -530,3 +530,336 @@ if ! cat "$file"; then
 fi
 """
 )
+
+
+_POTCAR_HEADER_AWK = r"""
+BEGIN { titel = ""; enmax = ""; vrhfin = "" }
+NR > 200 { exit }
+{
+    line = $0
+    sub(/\r$/, "", line)
+    if (line ~ /^[ \t]*TITEL[ \t]*=/) {
+        val = line
+        sub(/^[ \t]*TITEL[ \t]*=[ \t]*/, "", val)
+        sub(/[ \t]*$/, "", val)
+        gsub(/[|=]/, " ", val)
+        titel = substr(val, 1, 96)
+    } else if (line ~ /^[ \t]*ENMAX[ \t]*=/) {
+        val = line
+        sub(/^[ \t]*ENMAX[ \t]*=[ \t]*/, "", val)
+        sub(/[ \t;].*$/, "", val)
+        gsub(/[|=]/, "", val)
+        enmax = substr(val, 1, 32)
+    } else if (line ~ /^[ \t]*VRHFIN[ \t]*=/) {
+        val = line
+        sub(/^[ \t]*VRHFIN[ \t]*=[ \t]*/, "", val)
+        sub(/[ \t]*$/, "", val)
+        gsub(/[|=]/, " ", val)
+        vrhfin = substr(val, 1, 64)
+    }
+    if (titel != "" && enmax != "" && vrhfin != "") { exit }
+}
+END {
+    if (titel == "" || enmax == "") { exit 2 }
+    printf "%s|%s|%s\n", enmax, titel, vrhfin
+}
+"""
+
+
+_POTCAR_HELPER_SH = (
+    r"""
+validate_alias() {
+    a=$1
+    case "$a" in
+        ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    case "$a" in
+        *..*) return 1 ;;
+    esac
+    if [ ${#a} -gt 32 ]; then return 1; fi
+    return 0
+}
+
+validate_lib_dir() {
+    lib=$1
+    case "$lib" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    if [ "$lib" = "/" ]; then return 1; fi
+    case "$lib" in
+        */) return 1 ;;
+    esac
+    if [ "$lib" = "$root" ]; then return 1; fi
+    case "$lib" in
+        "$root"/*) return 1 ;;
+    esac
+    case "$root" in
+        "$lib"/*) return 1 ;;
+    esac
+    lib_phys=$(cd "$lib" 2>/dev/null && pwd -P) || return 1
+    if [ "$lib_phys" != "$lib" ]; then return 1; fi
+    return 0
+}
+
+inspect_potcar_alias() {
+    lib=$1
+    alias_name=$2
+    pot_dir="$lib/$alias_name"
+    pot_file="$pot_dir/POTCAR"
+    pot_reason=''
+    pot_sha=''
+    pot_meta=''
+    if ! validate_alias "$alias_name"; then
+        pot_reason='alias_invalid'
+        return 1
+    fi
+    if [ -L "$pot_dir" ] || [ ! -d "$pot_dir" ]; then
+        pot_reason='alias_missing'
+        return 1
+    fi
+    dir_phys=$(cd "$pot_dir" 2>/dev/null && pwd -P) || { pot_reason='alias_missing'; return 1; }
+    if [ "$dir_phys" != "$pot_dir" ]; then
+        pot_reason='alias_mismatch'
+        return 1
+    fi
+    if [ -L "$pot_file" ] || [ ! -f "$pot_file" ] || [ ! -r "$pot_file" ]; then
+        pot_reason='potcar_invalid'
+        return 1
+    fi
+    pot_size=$(wc -c < "$pot_file" 2>/dev/null | tr -d ' ')
+    case "$pot_size" in
+        ''|*[!0-9]*) pot_reason='potcar_invalid'; return 1 ;;
+    esac
+    if [ "$pot_size" -lt 1 ] || [ "$pot_size" -gt 33554432 ]; then
+        pot_reason='potcar_invalid'
+        return 1
+    fi
+    sha_line=$(sha256sum "$pot_file" 2>/dev/null) || { pot_reason='sha_failed'; return 1; }
+    pot_sha=${sha_line%% *}
+    case "$pot_sha" in
+        *[!0-9a-f]*) pot_reason='sha_failed'; return 1 ;;
+    esac
+    if [ ${#pot_sha} -ne 64 ]; then
+        pot_reason='sha_failed'
+        return 1
+    fi
+    pot_meta=$(awk '"""
+    + _POTCAR_HEADER_AWK
+    + r"""' "$pot_file" 2>/dev/null) || { pot_reason='metadata_missing'; return 1; }
+    if [ -z "$pot_meta" ]; then
+        pot_reason='metadata_missing'
+        return 1
+    fi
+    return 0
+}
+"""
+)
+
+
+_POTCAR_CHECK_REMOTE = (
+    r"""set -eu
+LC_ALL=C
+export LC_ALL
+unset SLURM_CLUSTERS SINFO_ALL SINFO_FEDERATION SQUEUE_FEDERATION SQUEUE_SIBLING SACCT_FEDERATION
+root=$1
+lib=$2
+aliases_csv=$3
+"""
+    + _POTCAR_HELPER_SH
+    + r"""
+if [ -z "$aliases_csv" ]; then
+    printf 'DFTW-SLURM-POTCAR-CHECK-1\nstatus=failed\nreason=aliases_invalid\n'
+    exit 0
+fi
+printf 'DFTW-SLURM-POTCAR-CHECK-1\nstatus=ok\n'
+if ! validate_lib_dir "$lib"; then
+    printf 'lib=failed\n'
+    exit 0
+fi
+printf 'lib=ok\n'
+rest=$aliases_csv
+idx=0
+while :; do
+    case "$rest" in
+        *,*) item=${rest%%,*}; rest=${rest#*,} ;;
+        *) item=$rest; rest='' ;;
+    esac
+    idx=$((idx + 1))
+    if [ "$idx" -gt 32 ]; then
+        break
+    fi
+    if inspect_potcar_alias "$lib" "$item"; then
+        printf 'alias_%s=%s|ok|%s|%s\n' "$idx" "$item" "$pot_sha" "$pot_meta"
+    else
+        printf 'alias_%s=%s|failed|%s\n' "$idx" "$item" "$pot_reason"
+    fi
+    if [ -z "$rest" ]; then
+        break
+    fi
+done
+"""
+)
+
+
+_SUBMIT_DERIVED_REMOTE = (
+    _COMMON_REMOTE
+    + _POTCAR_HELPER_SH
+    + r"""
+validate_run
+require_root
+lib=$1
+aliases_csv=$2
+incar_lines=$3
+incar_sha=$4
+poscar_lines=$5
+poscar_sha=$6
+kpoints_lines=$7
+kpoints_sha=$8
+script_lines=$9
+script_sha=${10}
+
+validate_lib_dir "$lib" || fail lib_invalid
+if [ -z "$aliases_csv" ]; then fail aliases_invalid; fi
+for nval in "$incar_lines" "$poscar_lines" "$kpoints_lines" "$script_lines"; do
+    case "$nval" in
+        ''|0|*[!0-9]*) fail line_count_invalid ;;
+    esac
+    if [ ${#nval} -gt 8 ]; then fail line_count_invalid; fi
+done
+for hval in "$incar_sha" "$poscar_sha" "$kpoints_sha" "$script_sha"; do
+    case "$hval" in
+        ''|*[!0-9a-f]*) fail hash_invalid ;;
+    esac
+    if [ ${#hval} -ne 64 ]; then fail hash_invalid; fi
+done
+
+# Pre-validate every POTCAR segment before creating $rundir or calling sbatch.
+seg_count=0
+rest=$aliases_csv
+while :; do
+    case "$rest" in
+        *,*) item=${rest%%,*}; rest=${rest#*,} ;;
+        *) item=$rest; rest='' ;;
+    esac
+    seg_count=$((seg_count + 1))
+    if [ "$seg_count" -gt 32 ]; then fail aliases_invalid; fi
+    if ! inspect_potcar_alias "$lib" "$item"; then fail "$pot_reason"; fi
+    if [ -z "$rest" ]; then break; fi
+done
+
+if ! mkdir "$rundir" 2>/dev/null; then
+    fail run_exists
+fi
+
+if ! DFTW_F1="$rundir/INCAR" DFTW_F2="$rundir/POSCAR" DFTW_F3="$rundir/KPOINTS" DFTW_F4="$rundir/job.sh" \
+    awk -v n1="$incar_lines" -v n2="$poscar_lines" -v n3="$kpoints_lines" -v n4="$script_lines" '
+        BEGIN {
+            f1 = ENVIRON["DFTW_F1"]; f2 = ENVIRON["DFTW_F2"]
+            f3 = ENVIRON["DFTW_F3"]; f4 = ENVIRON["DFTW_F4"]
+            t = n1 + n2 + n3 + n4
+            bad = 0
+        }
+        NR <= n1 { print > f1; next }
+        NR <= n1 + n2 { print > f2; next }
+        NR <= n1 + n2 + n3 { print > f3; next }
+        NR <= t { print > f4; next }
+        { bad = 1 }
+        END {
+            close(f1); close(f2); close(f3); close(f4)
+            if (bad || NR != t) exit 2
+        }
+    ' 2>/dev/null; then
+    fail payload_split_failed
+fi
+
+check_sha() {
+    target_file=$1
+    expected_sha=$2
+    if ! line_sha=$(sha256sum "$target_file" 2>/dev/null); then fail sha_failed; fi
+    actual_sha=${line_sha%% *}
+    if [ "$actual_sha" != "$expected_sha" ]; then fail input_hash_mismatch; fi
+}
+
+check_sha "$rundir/INCAR" "$incar_sha"
+check_sha "$rundir/POSCAR" "$poscar_sha"
+check_sha "$rundir/KPOINTS" "$kpoints_sha"
+check_sha "$rundir/job.sh" "$script_sha"
+
+# Assemble POTCAR strictly from validated site library paths; never emit body text.
+potcar_out="$rundir/POTCAR"
+: > "$potcar_out" || fail potcar_assemble_failed
+segment_report=''
+seg_idx=0
+rest=$aliases_csv
+while :; do
+    case "$rest" in
+        *,*) item=${rest%%,*}; rest=${rest#*,} ;;
+        *) item=$rest; rest='' ;;
+    esac
+    seg_idx=$((seg_idx + 1))
+    if ! inspect_potcar_alias "$lib" "$item"; then fail "$pot_reason"; fi
+    cat "$lib/$item/POTCAR" >> "$potcar_out" 2>/dev/null || fail potcar_assemble_failed
+    segment_report="${segment_report}segment_${seg_idx}=${item}|${pot_sha}|${pot_meta}
+"
+    if [ -z "$rest" ]; then break; fi
+done
+
+if ! pot_line=$(sha256sum "$potcar_out" 2>/dev/null); then fail sha_failed; fi
+assembled_pot_sha=${pot_line%% *}
+case "$assembled_pot_sha" in
+    *[!0-9a-f]*) fail sha_failed ;;
+esac
+if [ ${#assembled_pot_sha} -ne 64 ]; then fail sha_failed; fi
+
+if ! chmod 600 "$rundir/job.sh" "$potcar_out" 2>/dev/null; then fail script_write_failed; fi
+if ! cd "$rundir" 2>/dev/null; then fail chdir_failed; fi
+
+if ! env_output=$(env 2>/dev/null); then fail env_failed; fi
+if ! sbatch_vars=$(printf '%s\n' "$env_output" | sed -n 's/^\(SBATCH_[A-Za-z0-9_]*\)=.*/\1/p' 2>/dev/null); then
+    fail env_failed
+fi
+while IFS= read -r sbatch_var; do
+    if [ -n "$sbatch_var" ]; then unset "$sbatch_var"; fi
+done <<EOF
+$sbatch_vars
+EOF
+
+if ! submit_output=$(sbatch --parsable --no-requeue --job-name="dftw-$run" ./job.sh 2>/dev/null); then
+    fail sbatch_failed
+fi
+
+job_id=${submit_output%%;*}
+cluster=''
+case "$submit_output" in
+    *';'*) cluster=${submit_output#*;} ;;
+esac
+case "$job_id" in
+    ''|*[!0-9]*) fail receipt_invalid ;;
+esac
+if [ ${#job_id} -gt 20 ]; then fail receipt_invalid; fi
+case "$cluster" in
+    *';'*) fail receipt_invalid ;;
+esac
+if [ -n "$cluster" ]; then
+    case "$cluster" in
+        [!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) fail receipt_invalid ;;
+    esac
+    if [ ${#cluster} -gt 64 ]; then fail receipt_invalid; fi
+    case "$cluster" in
+        [aA][lL][lL]) fail receipt_invalid ;;
+    esac
+fi
+
+receipt_tmp="$rundir/.submit.receipt.tmp"
+{
+    printf 'DFTW-SLURM-RECEIPT-1\n'
+    printf 'run_id=%s\n' "$run"
+    printf 'job_id=%s\n' "$job_id"
+    printf 'cluster=%s\n' "$cluster"
+} > "$receipt_tmp" 2>/dev/null || fail receipt_write_failed
+if ! mv "$receipt_tmp" "$rundir/submit.receipt" 2>/dev/null; then fail receipt_write_failed; fi
+printf 'DFTW-SLURM-SUBMIT-DERIVED-1\nstatus=ok\njob_id=%s\ncluster=%s\npotcar_sha256=%s\npotcar_segments=%s\n%s' \
+    "$job_id" "$cluster" "$assembled_pot_sha" "$seg_idx" "$segment_report"
+"""
+)

@@ -2334,3 +2334,17 @@ def test_runtime_bench_keeps_stable_expected_search_errors_in_quality_and_latenc
     assert record["quality"]["execution_errors"] == 1
     assert record["latency"]["execution_errors"] == 1
     assert "failure_observation" not in record
+
+
+def test_default_pdf_python_requires_pymupdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_venv = tmp_path / ".venv-sumo"
+    fake_python = fake_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text("", encoding="utf-8")
+    fake_module = tmp_path / "tests" / "pdf_fixtures.py"
+    fake_module.parent.mkdir(parents=True)
+    monkeypatch.setattr(pdf_fixtures, "__file__", str(fake_module))
+    monkeypatch.setattr(pdf_fixtures, "has_pymupdf", lambda _path: False)
+    assert pdf_fixtures.default_pdf_python() == ""
+    monkeypatch.setattr(pdf_fixtures, "has_pymupdf", lambda path: path == str(fake_python))
+    assert pdf_fixtures.default_pdf_python() == str(fake_python)

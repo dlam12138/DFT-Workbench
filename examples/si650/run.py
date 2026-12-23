@@ -643,8 +643,13 @@ def _export(
 def _sumo_python(value: str | None, *, probe_root: Path) -> Path:
     configured = value or os.environ.get("DFTW_SUMO_PYTHON")
     if configured is None:
-        configured = str(REPOSITORY_ROOT / ".venv-sumo" / "Scripts" / "python.exe")
-    path = Path(configured).expanduser().resolve()
+        venv = REPOSITORY_ROOT / ".venv-sumo"
+        candidates = (venv / "Scripts" / "python.exe", venv / "bin" / "python")
+        if os.name != "nt":
+            candidates = (venv / "bin" / "python", venv / "Scripts" / "python.exe")
+        configured = str(next((candidate for candidate in candidates if candidate.is_file()), candidates[0]))
+    path = Path(configured).expanduser()
+    path = path.resolve() if os.name == "nt" else (path.parent.resolve() / path.name)
     if not path.is_file():
         raise DemoError("Sumo Python was not found; pass --sumo-python or set DFTW_SUMO_PYTHON.")
     probe = subprocess.run(

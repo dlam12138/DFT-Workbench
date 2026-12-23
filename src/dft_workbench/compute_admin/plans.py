@@ -32,6 +32,7 @@ from .config import (
     ComputeProfile,
     StrictModel,
     config_digest,
+    derived_config_digest,
 )
 from .paths import is_link_like, plan_relative_path, plans_root, reject_link_chain
 
@@ -70,15 +71,34 @@ SCHEMA_VERSION_RESULT_SET: dict[str, str] = {
 }
 
 
-def result_set_for_schema(schema_version: str) -> str:
+def result_set_for_schema(schema_version: str, result_set: str | None = None) -> str:
+    if schema_version == "4.0":
+        if not isinstance(result_set, str) or result_set not in RESULT_SET_FILES:
+            raise ValueError("Schema 4.0 requires an explicit valid result set.")
+        return result_set
     try:
         return SCHEMA_VERSION_RESULT_SET[schema_version]
     except (KeyError, TypeError):
         raise ValueError("Unsupported compute result schema version.") from None
 
 
-def result_files_for_schema(schema_version: str) -> tuple[str, ...]:
-    return RESULT_SET_FILES[result_set_for_schema(schema_version)]
+def result_files_for_schema(schema_version: str, result_set: str | None = None) -> tuple[str, ...]:
+    return RESULT_SET_FILES[result_set_for_schema(schema_version, result_set)]
+
+
+class DerivedPlanBinding(StrictModel):
+    workspace_id: str = Field(pattern=ID_PATTERN)
+    task_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    case_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    spec_sha256: str = Field(pattern=_SHA_RE)
+    workflow_manifest_sha256: str = Field(pattern=_SHA_RE)
+    input_manifest_relative_path: str = Field(min_length=1, max_length=256)
+    input_manifest_sha256: str = Field(pattern=_SHA_RE)
+    potcar_library_id: str = Field(pattern=ID_PATTERN)
+    ordered_potcar_sequence: list[str] = Field(min_length=1, max_length=32)
+    incar_sha256: str = Field(pattern=_SHA_RE)
+    poscar_sha256: str = Field(pattern=_SHA_RE)
+    kpoints_sha256: str = Field(pattern=_SHA_RE)
 
 
 class PlanResources(StrictModel):
@@ -90,7 +110,7 @@ class PlanResources(StrictModel):
 
 
 class ComputePlan(StrictModel):
-    schema_version: Literal["1.0", "2.0", "3.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0", "3.0", "4.0"] = "1.0"
     run_id: str = Field(pattern=RUN_ID_PATTERN)
     workbench_version: str
     created_at: str = Field(min_length=20, max_length=40)
@@ -102,12 +122,23 @@ class ComputePlan(StrictModel):
     job_name: str = Field(pattern=r"^dftw-[0-9a-f]{32}$")
     script_sha256: str = Field(pattern=_SHA_RE)
     result_files: list[str]
+    result_set: Literal["basic", "dos", "band"] | None = None
+    derived_input: DerivedPlanBinding | None = None
 
     @model_validator(mode="after")
     def _fixed_bindings(self) -> ComputePlan:
         if self.job_name != f"dftw-{self.run_id}":
             raise ValueError("job name must be derived from the run id")
-        expected = result_files_for_schema(self.schema_version)
+        if self.schema_version == "4.0":
+            if self.derived_input is None or self.result_set is None:
+                raise ValueError("schema 4.0 requires derived_input and result_set")
+            if self.input_set_id != self.derived_input.potcar_library_id:
+                raise ValueError("schema 4.0 input_set_id must match derived_input.potcar_library_id")
+            expected = result_files_for_schema(self.schema_version, self.result_set)
+        else:
+            if self.derived_input is not None or self.result_set is not None:
+                raise ValueError("derived_input and result_set are only valid for schema 4.0")
+            expected = result_files_for_schema(self.schema_version)
         if self.result_files != list(expected):
             raise ValueError("result file set does not match the plan schema")
         return self
@@ -232,9 +263,58 @@ def prepare_plan(
         result_files=list(RESULT_SET_FILES[result_set]),
     )
     plan_bytes = (
-        json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        json.dumps(plan.model_dump(mode="json", exclude_none=True), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     ).encode("utf-8")
 
+    return _persist_plan(output_root, plan, plan_bytes, script)
+
+
+def prepare_derived_plan(
+    *,
+    output_root: Path,
+    profile_id: str,
+    profile: ComputeProfile,
+    potcar_library_id: str,
+    potcar_library_path: str,
+    resources: PlanResources,
+    derived_input: DerivedPlanBinding,
+    result_set: Literal["basic", "dos", "band"] = "basic",
+    run_id: str | None = None,
+) -> PlanArtifact:
+    """Write a schema-4.0 derived-input ``plan.json`` and ``run.sh`` in an exclusive plan directory."""
+    if run_id is None:
+        run_id = uuid4().hex
+    if _RUN_ID_RE.fullmatch(run_id) is None:
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The run id is invalid.")
+    if not isinstance(result_set, str) or result_set not in RESULT_SET_FILES:
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The requested result set is invalid.")
+    validate_resources(profile, resources)
+    script = render_script(profile, resources, run_id)
+    script_sha256 = sha256_bytes(script)
+    plan = ComputePlan(
+        schema_version="4.0",
+        run_id=run_id,
+        workbench_version=WORKBENCH_VERSION,
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        profile_id=profile_id,
+        input_set_id=potcar_library_id,
+        input_set_path_sha256=sha256_bytes(potcar_library_path.encode("utf-8")),
+        config_digest=derived_config_digest(profile, potcar_library_id),
+        resources=resources,
+        job_name=f"dftw-{run_id}",
+        script_sha256=script_sha256,
+        result_files=list(RESULT_SET_FILES[result_set]),
+        result_set=result_set,
+        derived_input=derived_input,
+    )
+    plan_bytes = (
+        json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+    return _persist_plan(output_root, plan, plan_bytes, script)
+
+
+def _persist_plan(output_root: Path, plan: ComputePlan, plan_bytes: bytes, script: bytes) -> PlanArtifact:
+    run_id = plan.run_id
     root = plans_root(output_root)
     plan_dir = root / run_id
     try:

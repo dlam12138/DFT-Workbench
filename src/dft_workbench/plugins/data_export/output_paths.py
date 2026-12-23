@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 
 from ...core.errors import ErrorCode, WorkbenchError
-from ...core.security import canonical_path, is_within, resolve_output_path, safe_relative_path
+from ...core.security import canonical_path, is_os_root_alias, is_within, resolve_output_path, safe_relative_path
 
 _WINDOWS_RESERVED = {
     "con", "prn", "aux", "nul",
@@ -45,6 +45,8 @@ def _is_link(path: Path) -> bool:
 def _reject_root_links(root: Path) -> None:
     current = root.absolute()
     for item in (current, *current.parents):
+        if item != current and is_os_root_alias(item):
+            continue
         if _is_link(item):
             raise WorkbenchError(ErrorCode.PATH_SYMLINK_DENIED, "The output root contains a linked path.")
 

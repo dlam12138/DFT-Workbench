@@ -837,3 +837,32 @@ def test_parent_permanent_result_blocker_is_audited_internal_error(sumo_runtime,
         for record in records
     )
     assert b"Traceback" not in sumo_runtime.audit.path.read_bytes()
+
+
+def test_worker_checks_sumo_before_matplotlib_and_silences_font_cache_warning(monkeypatch) -> None:
+    import importlib.util
+    import logging
+
+    worker = Path(__file__).parents[1] / "src/dft_workbench/plugins/sumo/worker.py"
+    spec = importlib.util.spec_from_file_location("sumo_worker_fast_fail_test", worker)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    logger = logging.getLogger("matplotlib.font_manager")
+    previous_level = logger.level
+    logger.setLevel(logging.NOTSET)
+    calls: list[str] = []
+
+    def fake_import(name: str):
+        calls.append(name)
+        raise ImportError("sumo missing")
+
+    monkeypatch.setattr(module.importlib, "import_module", fake_import)
+    try:
+        with pytest.raises(ImportError, match="sumo missing"):
+            module.render({"parameters": {}, "input_root": "", "output_root": ""})
+        assert calls == ["sumo.electronic_structure.dos"]
+        assert logger.level == logging.ERROR
+    finally:
+        logger.setLevel(previous_level)

@@ -35,7 +35,7 @@ def _identity(info: os.stat_result) -> Identity:
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_nlink != 1
-        or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
     ):
         raise _Skipped("unsafe_entry")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns

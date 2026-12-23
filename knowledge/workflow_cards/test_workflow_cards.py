@@ -96,7 +96,10 @@ def test_reject_junction_before_output(tmp_path, monkeypatch):
 
     def reparse(path):
         if path == tmp_path / "output":
-            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR,
+                st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+            )
         return original(path)
 
     monkeypatch.setattr(Path, "lstat", reparse)
@@ -105,10 +108,11 @@ def test_reject_junction_before_output(tmp_path, monkeypatch):
     assert not (tmp_path / "output" / "workflow-cards").exists()
 
 
-def test_reject_non_windows_before_snapshot(tmp_path, monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    with pytest.raises(example.WorkbenchError, match="Windows"):
+def test_reject_unsupported_platform_before_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    with pytest.raises(example.WorkbenchError) as exc:
         example.evaluate(tmp_path, pack=tmp_path / "missing")
+    assert exc.value.code == "PLATFORM_UNSUPPORTED"
     assert not (tmp_path / "output").exists()
 
 

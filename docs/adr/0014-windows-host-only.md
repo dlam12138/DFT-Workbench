@@ -1,6 +1,6 @@
 # ADR 0014 — Windows-Only Local Host
 
-- 状态：Accepted
+- 状态：Superseded by [ADR 0026](0026-cross-platform-local-host.md)（2026-12-14）；原文作为 2026-11-25 历史决策保留。
 - 日期：2026-11-25
 - 关联：ADR 0003、ADR 0004、ADR 0005、ADR 0012；AGENTS、ARCHITECTURE、SECURITY、MCP、COMPUTE_JOBS、DELIVERY
 

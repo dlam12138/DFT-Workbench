@@ -6,12 +6,18 @@ No Workbench imports: this file runs in a separate optional Sumo environment.
 from __future__ import annotations
 
 import csv
+import importlib
 import importlib.metadata
 import json
+import logging
 import math
 import re
 import sys
 from pathlib import Path
+
+
+def _silence_matplotlib_font_cache_warning() -> None:
+    logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 
 class InvalidCalculation(Exception):
@@ -24,6 +30,9 @@ def write_json(path, data):
 
 
 def render(request):
+    _silence_matplotlib_font_cache_warning()
+    # Fail fast if the optional Sumo backend is absent before Matplotlib scans system fonts.
+    importlib.import_module("sumo.electronic_structure.dos")
     import matplotlib
 
     matplotlib.use("Agg")
@@ -462,6 +471,7 @@ def _probe():
 
 
 def main():
+    _silence_matplotlib_font_cache_warning()
     if len(sys.argv) == 2 and sys.argv[1] == "--probe":
         return _probe()
 

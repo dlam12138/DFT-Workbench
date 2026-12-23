@@ -30,6 +30,30 @@ def register_compute_parser(groups: argparse._SubParsersAction[argparse.Argument
     compute_check.add_argument("profile_id")
     compute_check.add_argument("input_set_id", nargs="?", help="Registered input set to include in the check")
     compute_check.set_defaults(func=_cmd_compute_check)
+    compute_check_potcar = compute_commands.add_parser(
+        "check-potcar", help="Read-only check of site POTCAR library aliases (metadata and SHA-256 only)"
+    )
+    compute_check_potcar.add_argument("profile_id")
+    compute_check_potcar.add_argument("potcar_library_id")
+    compute_check_potcar.add_argument(
+        "--alias", dest="aliases", action="append", required=True, help="POTCAR alias directory name (repeatable)"
+    )
+    compute_check_potcar.set_defaults(func=_cmd_compute_check_potcar)
+    compute_prepare_derived = compute_commands.add_parser(
+        "prepare-derived", help="Create schema-4.0 compute plans from an archived derived_inputs workflow"
+    )
+    compute_prepare_derived.add_argument("workspace_id")
+    compute_prepare_derived.add_argument("--task", required=True, dest="task_name")
+    compute_prepare_derived.add_argument("--profile", required=True, dest="profile_id")
+    compute_prepare_derived.add_argument("--potcar-library", required=True, dest="potcar_library_id")
+    compute_prepare_derived.add_argument("--nodes", required=True, type=int)
+    compute_prepare_derived.add_argument("--mpi-ranks", required=True, type=int)
+    compute_prepare_derived.add_argument("--threads-per-rank", required=True, type=int)
+    compute_prepare_derived.add_argument("--memory-mib-per-node", required=True, type=int)
+    compute_prepare_derived.add_argument("--walltime-min", required=True, type=int)
+    compute_prepare_derived.add_argument("--result-set", choices=("basic", "dos", "band"), default="basic")
+    compute_prepare_derived.add_argument("--case-id", dest="case_ids", action="append", help="Select specific derived case IDs (repeatable)")
+    compute_prepare_derived.set_defaults(func=_cmd_compute_prepare_derived)
     compute_approve = compute_commands.add_parser("approve", help="Review and approve one prepared run")
     compute_approve.add_argument("run_id")
     compute_approve.set_defaults(func=_cmd_compute_approve)
@@ -111,12 +135,61 @@ def _cmd_compute_check(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _cmd_compute_check_potcar(args: argparse.Namespace) -> int:
+    from ..compute_admin.service import ComputeService
+    from . import cli
+
+    result = ComputeService(cli._config(args)).check_potcar(
+        args.profile_id, args.potcar_library_id, args.aliases
+    )
+    if args.as_json:
+        print(cli._json_dump(result))
+    else:
+        print(f"POTCAR library {result['profile_id']} / {result['potcar_library_id']} (lib_ok={result['library_ok']})")
+        for alias, info in result["aliases"].items():
+            detail = info.get("titel") or info.get("reason") or ""
+            print(f"  {alias}: {info['status']} {detail}".rstrip())
+    return 0 if result["ok"] else 1
+
+
+def _cmd_compute_prepare_derived(args: argparse.Namespace) -> int:
+    from ..compute_admin.service import ComputeService
+    from . import cli
+
+    result = ComputeService(cli._config(args)).prepare_derived_plans(
+        workspace_id=args.workspace_id,
+        task_name=args.task_name,
+        profile_id=args.profile_id,
+        potcar_library_id=args.potcar_library_id,
+        resources={
+            "nodes": args.nodes,
+            "mpi_ranks": args.mpi_ranks,
+            "threads_per_rank": args.threads_per_rank,
+            "memory_mib_per_node": args.memory_mib_per_node,
+            "walltime_min": args.walltime_min,
+        },
+        result_set=args.result_set,
+        case_ids=args.case_ids,
+    )
+    if args.as_json:
+        print(cli._json_dump(result))
+    else:
+        print(f"Prepared {len(result['plans'])} schema-4.0 compute plan(s) for {result['task_name']}")
+        for item in result["plans"]:
+            print(f"  {item['case_id']}: run_id={item['run_id']} potcar={','.join(item['ordered_potcar_sequence'])}")
+    return 0
+
+
 def _print_approval_preview(preview: dict[str, Any]) -> None:
     resources = preview["resources"]
     print("Compute approval preview", file=sys.stderr)
     print(f"  run_id: {preview['run_id']}", file=sys.stderr)
     print(f"  profile_id: {preview['profile_id']}", file=sys.stderr)
     print(f"  input_set_id: {preview['input_set_id']}", file=sys.stderr)
+    derived = preview.get("derived_input")
+    if isinstance(derived, dict):
+        print(f"  derived_case: {derived['workspace_id']}/{derived['task_name']}/{derived['case_id']}", file=sys.stderr)
+        print(f"  potcar_sequence: {', '.join(derived['ordered_potcar_sequence'])}", file=sys.stderr)
     print(f"  result_files: {', '.join(preview['result_files'])}", file=sys.stderr)
     print(f"  job_name: {preview['job_name']}", file=sys.stderr)
     print(

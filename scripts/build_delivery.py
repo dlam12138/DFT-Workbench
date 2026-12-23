@@ -1,8 +1,9 @@
 """Offline reproducible build and genuinely isolated installed-package smoke.
 
-Run on CPython 3.13 Windows x64 with an official-PyPI wheelhouse matching both
-hash locks. All subprocesses run outside the checkout. No environment is reused,
-no archive is rewritten, and temporary environments are retained for inspection.
+Run on CPython 3.13 (Windows, Linux, or macOS) with an official-PyPI wheelhouse
+matching both hash locks. All subprocesses run outside the checkout. No
+environment is reused, no archive is rewritten, and temporary environments are
+retained for inspection.
 """
 
 from __future__ import annotations
@@ -51,7 +52,6 @@ EXCLUDED_SDIST_PREFIXES = {
     "knowledge/sources",
     "skills/dft-vasp-research-workflow",
 }
-EXCLUDED_SDIST_FILES = {"scripts/install-skills.sh"}
 EXCLUDED_SDIST_DIRECTORY_NAMES = {"history", "historical", "internal", "private"}
 PRIVATE_SUFFIXES = {".pdf", ".docx", ".sqlite", ".sqlite3", ".db", ".onnx", ".pkl", ".pth", ".pyc"}
 PRIVATE_NAMES = {"potcar", "wavecar", "chgcar", "chg", "outcar", "oszicar", "eigenval", "doscar", "procar"}
@@ -62,7 +62,7 @@ def digest(content: bytes) -> str:
 
 
 def audit_entries(entries: dict[str, bytes], kind: str) -> list[dict]:
-    """Audit every archive member; only explicit knowledge resource inputs pass."""
+    """Audit every archive member; only explicit public resource inputs pass."""
     inventory = []
     seen_resources = set()
     for name, content in sorted(entries.items()):
@@ -71,7 +71,6 @@ def audit_entries(entries: dict[str, bytes], kind: str) -> list[dict]:
         if kind == "sdist":
             lowered = name.lower()
             assert not _is_excluded(lowered, EXCLUDED_SDIST_PREFIXES), f"Excluded sdist path: {name}"
-            assert lowered not in EXCLUDED_SDIST_FILES, f"Excluded sdist file: {name}"
             assert not any(
                 part.lower() in EXCLUDED_SDIST_DIRECTORY_NAMES for part in path.parts
             ), f"Excluded sdist directory: {name}"
@@ -148,8 +147,18 @@ def archive_entries(path: Path) -> dict[str, bytes]:
 
 def clean_environment() -> dict[str, str]:
     """Do not inherit Python path/config or service credentials into build/smoke."""
-    allowed = {"SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATH", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
-    environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    if sys.platform == "win32":
+        allowed = {
+            "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATH", "PATHEXT",
+            "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        }
+        environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    else:
+        allowed = {
+            "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        }
+        environment = {key: value for key, value in os.environ.items() if key in allowed}
     environment.update({
         "SOURCE_DATE_EPOCH": SOURCE_DATE_EPOCH, "PYTHONUTF8": "1", "PIP_NO_INDEX": "1",
         "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1",
@@ -198,8 +207,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     assert sys.version_info[:2] == (3, 13), "Use CPython 3.13"
-    assert sys.platform == "win32", "These dependency wheel hashes are locked for Windows x64"
-    assert sysconfig.get_platform() == "win-amd64", "Use 64-bit CPython on Windows x64"
+    assert sys.platform in {"win32", "linux", "darwin"}, (
+        f"Unsupported build host platform: {sys.platform}"
+    )
     repo = Path(__file__).resolve().parents[1]
     wheelhouse = args.wheelhouse.resolve()
     output = args.output.resolve()
@@ -229,8 +239,8 @@ def main() -> None:
 
     def make_environment(name: str, *, build: bool, smoke: bool) -> Path:
         target = temporary / name
-        venv.EnvBuilder(with_pip=True, system_site_packages=False).create(target)
-        python = target / "Scripts/python.exe"
+        venv.EnvBuilder(with_pip=True, system_site_packages=False, symlinks=(os.name != "nt")).create(target)
+        python = target / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         for lock, needed in (("requirements-build.lock", build), ("requirements-smoke.lock", smoke)):
             if needed:
                 run([str(python), "-I", "-m", "pip", "install", "--no-index", "--find-links", str(wheelhouse),
@@ -278,14 +288,15 @@ def main() -> None:
              "--repo", str(repo), "--report", str(output / f"smoke-{label}.json")])
         (output / f"installed-{label}-freeze.txt").write_text(run([str(python), "-I", "-m", "pip", "freeze", "--all"]).stdout, encoding="utf-8")
     manifest = {
-        "ok": True, "python": sys.version, "platform": sys.platform, "source_date_epoch": SOURCE_DATE_EPOCH,
+        "ok": True, "python": sys.version, "platform": sys.platform, "platform_tag": sysconfig.get_platform(),
+        "source_date_epoch": SOURCE_DATE_EPOCH,
         "temporary_root": str(temporary), "source_file_count": len(inputs),
         "source_fingerprint": digest(json.dumps({name: digest(content) for name, content in sorted(inputs.items())}, sort_keys=True).encode()),
         "artifacts": {key: {"path": str(path.relative_to(output)), "sha256": hashes[key], "bytes": path.stat().st_size} for key, path in artifacts.items()},
         "build_lock_sha256": digest(inputs["requirements-build.lock"]), "smoke_lock_sha256": digest(inputs["requirements-smoke.lock"]),
         "reproducible": {"two_independent_sdists": True, "two_sdist_wheels_and_direct_source_wheel": True},
         "offline": True, "archive_rewriting": False, "clean_smokes": ["smoke-a.json", "smoke-b.json"],
-        "scope": "Windows x64 CPython 3.13 core + MCP + local starter; VASP/Sumo/OCR optional environments excluded.",
+        "scope": f"{sys.platform} ({sysconfig.get_platform()}) CPython 3.13 core + MCP + local starter; VASP/Sumo/OCR optional environments excluded.",
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(manifest, indent=2))

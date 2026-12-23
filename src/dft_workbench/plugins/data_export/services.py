@@ -15,8 +15,9 @@ from ...core.runtime import WORKBENCH_VERSION
 from ...core.security import canonical_path, is_within
 from .dataset_format import SERIES_COLUMNS, normalize_series
 from .electronic import ANALYSIS_COMMANDS, DATASET_INPUTS, ELECTRONIC_COLUMNS
+from .extxyz import EXTXYZ_COLUMNS, EXTXYZ_DATASET_KIND, EXTXYZ_FORMAT, collect_extxyz
 from .manifest import bounded_file_identity, validate_manifest_file, validate_source_records
-from .publication import PublicationOutcome, publish_dataset
+from .publication import PublicationOutcome, publish_dataset, publish_extxyz
 from .table_columns import PW_NAMES, TABLE_COLUMNS
 from .table_pages import collect_table
 
@@ -385,6 +386,74 @@ class DataExportService:
                 "publication": {"operation_id": result.operation_id, "protocol": "manifest-last-no-replace-v1",
                                 "state": "committed", "cleanup_outcome": result.cleanup_outcome,
                                 "residuals": result.residuals},
+                "manifest": result.manifest,
+            },
+            warnings=warnings,
+        )
+
+    def export_extxyz(self, params: dict[str, Any]) -> ServiceResult:
+        workspace = params["workspace_id"]
+        directory = params.get("calculation_path", ".")
+        collection = collect_extxyz(self.context, params)
+        output = params.get("output_path") or _default_output_path(workspace, directory, "ionic_frames", EXTXYZ_FORMAT)
+
+        def recheck() -> None:
+            self._recheck_sources(workspace, collection.sources)
+            self._reject_raw_calculation_target(workspace, directory, None, output)
+
+        recheck()
+        result = publish_extxyz(
+            output_root=self.context.output_root,
+            data_relative_path=output,
+            frames=collection.frames,
+            evidence=collection.evidence,
+            status=collection.status,
+            sources=collection.sources,
+            assumptions=[
+                "Frames read exclusively via vasp.read_ionic_frames (OUTCAR only); no implicit energy fallback.",
+                "Stress converted from VASP in kB to ASE/MACE eV/A^3 via (-0.1 / 160.2176634).",
+                "File verification and curation gates do not establish MLIP training suitability or scientific accuracy.",
+            ],
+            warnings=collection.warnings,
+            workbench_version=WORKBENCH_VERSION,
+            recheck_sources=recheck,
+            max_file_size_bytes=self.context.config.security.max_file_size_bytes,
+        )
+        warnings = list(collection.warnings)
+        if result.cleanup_outcome != "cleaned":
+            warnings.append("The export was verified. Safe staging remnants were retained.")
+        ev = collection.evidence
+        return ServiceResult(
+            status=collection.status,
+            data={
+                "workspace_id": workspace,
+                "calculation_path": directory,
+                "dataset_kind": EXTXYZ_DATASET_KIND,
+                "format": EXTXYZ_FORMAT,
+                "frame_count": ev.kept_frame_count,
+                "selected_frame_count": ev.selected_frame_count,
+                "rejected_frame_count": ev.rejected_frame_count,
+                "rejection_counts": dict(ev.rejection_counts),
+                "frames_with_stress": ev.frames_with_stress,
+                "atom_count": ev.atom_count,
+                "columns": [column.model_dump(mode="json") for column in EXTXYZ_COLUMNS],
+                "output_path": result.data_relative_path,
+                "output_sha256": result.data_sha256,
+                "manifest_path": result.manifest_relative_path,
+                "manifest_sha256": result.manifest_sha256,
+                "verification": {
+                    "status": "ok",
+                    "rows_read_back": result.row_count,
+                    "values_match": True,
+                    "publication_state": "committed",
+                },
+                "publication": {
+                    "operation_id": result.operation_id,
+                    "protocol": "manifest-last-no-replace-v1",
+                    "state": "committed",
+                    "cleanup_outcome": result.cleanup_outcome,
+                    "residuals": result.residuals,
+                },
                 "manifest": result.manifest,
             },
             warnings=warnings,

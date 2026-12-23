@@ -279,9 +279,13 @@ def _find_sumo_python() -> Path:
         assert python.is_file(), "DFTW_SUMO_PYTHON does not point to a Python executable"
         return python
 
-    bundled = REPOSITORY_ROOT / ".venv-sumo" / "Scripts" / "python.exe"
-    if bundled.is_file():
-        return bundled
+    venv = REPOSITORY_ROOT / ".venv-sumo"
+    candidates = [venv / "Scripts" / "python.exe", venv / "bin" / "python"]
+    if os.name != "nt":
+        candidates.reverse()
+    for bundled in candidates:
+        if bundled.is_file():
+            return bundled
     pytest.skip("No DFTW_SUMO_PYTHON or repository .venv-sumo Python is available.")
 
 

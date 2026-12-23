@@ -432,14 +432,17 @@ def test_collect_rejects_parent_replaced_by_junction_before_publication(
         original_ensure(path, allowed_root=allowed_root)
         if Path(path) == target and not replaced:
             target.rmdir()
-            result = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(target), str(outside)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if result.returncode != 0:
-                pytest.skip("junction creation is unavailable on this host")
+            if os.name == "nt":
+                result = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(target), str(outside)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if result.returncode != 0:
+                    pytest.skip("junction creation is unavailable on this host")
+            else:
+                os.symlink(outside, target, target_is_directory=True)
             replaced = True
 
     monkeypatch.setattr(workspace_collection, "_ensure_directory", replace_parent)
@@ -461,6 +464,8 @@ def test_collect_rejects_parent_replaced_by_junction_before_publication(
 def test_hard_link_publication_keeps_parent_pinned_until_link(
     config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if os.name != "nt":
+        pytest.skip("Directory handle sharing semantics are Windows-specific.")
     output_root = config.security.output_root
     output_root.mkdir(parents=True, exist_ok=True)
     target_parent = output_root / "link-race"
@@ -470,7 +475,7 @@ def test_hard_link_publication_keeps_parent_pinned_until_link(
     temporary = output_root / "temporary.bin"
     temporary.write_bytes(b"publication payload")
     with temporary.open("rb") as handle:
-        temporary_windows_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
+        temporary_windows_identity = workspace_publication._temporary_file_identity(handle.fileno())
     destination = target_parent / "published.bin"
     original_link = workspace_publication.os.link
     replacement_blocked = False
@@ -559,7 +564,7 @@ def test_temporary_cleanup_preserves_path_replacement_after_identity_check(
     displaced_owned_file = tmp_path / "displaced-owned.bin"
     owned_file.write_bytes(owned_bytes)
     with owned_file.open("rb") as handle:
-        expected_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
+        expected_identity = workspace_publication._temporary_file_identity(handle.fileno())
 
     original_mark = workspace_publication._mark_file_for_deletion
     replaced_after_check = False
@@ -590,7 +595,7 @@ def test_published_file_cleanup_preserves_path_replacement_after_identity_check(
     displaced_published_file = tmp_path / "displaced-published.bin"
     published_file.write_bytes(published_bytes)
     with published_file.open("rb") as handle:
-        expected_identity = workspace_publication._temporary_file_windows_identity(handle.fileno())
+        expected_identity = workspace_publication._temporary_file_identity(handle.fileno())
 
     original_mark = workspace_publication._mark_file_for_deletion
     replaced_after_check = False
@@ -874,3 +879,51 @@ def test_exports_from_inbox_to_deliverables_and_validate_without_changing_source
     assert Path(config.security.output_root, p0.data["output_path"]).is_file()
     assert Path(config.security.output_root, electronic.data["output_path"]).is_file()
     assert _hash_tree(inbox) == source_hashes
+
+
+def test_posix_pin_directory_chain_rejects_symlink_and_detects_swap(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX O_NOFOLLOW directory descriptor pinning test.")
+    root = tmp_path / "pinned-root"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = root / "real" / "leaf"
+    target.mkdir(parents=True)
+
+    linked_target = root / "alias" / "leaf"
+    os.symlink(outside, root / "alias")
+    with pytest.raises(WorkbenchError) as caught:
+        with workspace_publication._pin_directory_chain(root, linked_target):
+            pass
+    assert caught.value.code == ErrorCode.PATH_SYMLINK_DENIED
+
+    swapped = root / "swapped"
+    with pytest.raises(WorkbenchError) as caught_swap:
+        with workspace_publication._pin_directory_chain(root, target):
+            (root / "real").rename(swapped)
+            (root / "real").mkdir()
+            (root / "real" / "leaf").mkdir()
+    assert caught_swap.value.code == ErrorCode.OUTPUT_EXISTS
+
+
+def test_posix_remove_owned_temp_file_checks_identity(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX owned-file cleanup test.")
+    owned = tmp_path / "owned.tmp"
+    owned.write_bytes(b"owned")
+    with owned.open("rb") as handle:
+        identity = workspace_publication._temporary_file_identity(handle.fileno())
+    workspace_publication._remove_owned_temp_file(owned, identity)
+    assert not owned.exists()
+
+    displaced = tmp_path / "displaced.tmp"
+    replacement = tmp_path / "replacement.tmp"
+    displaced.write_bytes(b"first")
+    replacement.write_bytes(b"second")
+    with displaced.open("rb") as handle:
+        old_identity = workspace_publication._temporary_file_identity(handle.fileno())
+    displaced.unlink()
+    replacement.replace(displaced)
+    workspace_publication._remove_owned_temp_file(displaced, old_identity)
+    assert displaced.is_file()
+    assert displaced.read_bytes() == b"second"

@@ -102,7 +102,7 @@ jobs:
           from packaging.utils import parse_wheel_filename
 
           release = Path(sys.argv[1])
-          expected = Tag("py3", "none", "win_amd64")
+          expected = Tag("py3", "none", "any")
           for label in ("wheel-a", "wheel-b", "wheel-source"):
               wheels = list((release / label).glob("*.whl"))
               assert len(wheels) == 1, (label, wheels)
