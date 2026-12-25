@@ -44,6 +44,13 @@ description = "Optional index of a single nonzero imaginary mode for a candidate
 minimum = 1
 maximum = 3072
 
+[tools."thermodynamics.harmonic".parameters.low_frequency_cutoff_cm_inverse]
+type = "number"
+nullable = true
+description = "Optional Truhlar low-frequency entropy floor in cm^-1 (1-500). Raises positive real modes below this wavenumber for vibrational entropy only; ZPE, U_vib and C_v stay unclamped. Zero and imaginary modes remain blocked."
+minimum = 1.0
+maximum = 500.0
+
 [tools."thermodynamics.ideal_gas"]
 title = "Ideal-gas Gibbs correction"
 description = "Use an isolated molecule's complete OUTCAR modes and masses for a rigid-rotor ideal-gas correction. Confirm the molecule is whole in the printed coordinates and identify its rigid modes."
@@ -104,3 +111,10 @@ description = "Explicit translation and rotation mode indices, five for a linear
 min_items = 5
 max_items = 6
 items = { type = "integer", minimum = 1, maximum = 3072 }
+
+[tools."thermodynamics.ideal_gas".parameters.low_frequency_cutoff_cm_inverse]
+type = "number"
+nullable = true
+description = "Optional Truhlar low-frequency entropy floor in cm^-1 (1-500). Raises positive real modes below this wavenumber for vibrational entropy only; ZPE, U_vib and C_v stay unclamped. Zero and imaginary modes remain blocked."
+minimum = 1.0
+maximum = 500.0

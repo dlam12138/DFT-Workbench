@@ -46,7 +46,7 @@
    - `dftw setup check` 与 `dftw setup sumo` 已落地；Setup 检查可在空 home 零写入，compute SSH 预检离线检查本机 known_hosts。
    - 公开通用 `skills/vasp-research-workflow/` 与清单安装器、Codex/DSH/Claude Code 显式加载说明已加入；宿主发现与正文加载的当前证据见 [P0_STATUS](P0_STATUS.md#v02-工程验收与公开发行)。
 3. **Slurm 作业流增强**
-   - 本机 `compute watch` 支持一批已提交作业的前台跟踪，各作业独立提醒和取回。跨站改派仍待设计。[长时间排队](COMPUTE_JOBS.md#长时间排队)
+   - 本机 `compute watch` 支持一批已提交作业的前台跟踪，各作业独立提醒和取回。跨站改派已按 [ADR 0033](adr/0033-slurm-cross-site-reassignment.md) 落地为受信本机 `dftw compute reassign`（无自动重提或自动 `scancel`）。[长时间排队](COMPUTE_JOBS.md#长时间排队)
    - 已提交的扫描作业可用 `compute analyze-scan --watch` 跟踪、取回并分析。已有归档可直接按 `run_id` 核验和分析，两种用法都可用 `--report NAME` 保存 CSV、分析 JSON 和校验清单。[按作业号分析](COMPUTE_JOBS.md#按作业号分析收敛扫描)
    - `result_set="band"` 的 schema 3.0 取回清单包含七个基础文件及 `EIGENVAL`、`PROCAR`，受每文件及站点总量上限约束。既有线路径作业完成 9/9 取回、二次复用和线路径投影回读。当前证据及 `sampled_path` 边界见 [P0_STATUS](P0_STATUS.md#slurm-现场验收)。
    - `vasp.check_stage_handoff` 已提供松弛 `CONTCAR` → 静态 `POSCAR` 的结构字节、收敛和参数证据核对。归档回放结果及现场验收范围见 [P0_STATUS](P0_STATUS.md#v02-工程验收与公开发行)。
@@ -70,7 +70,7 @@
 7. **核心科研分析插件（延续 [PROJECT_SPEC](../PROJECT_SPEC.md) §8 规划）**
    - `catalysis`：中性非磁性 PBE 静态表面反应、吸附参考和候选能垒见 [CLI](CLI.md#静态能量与催化分析)。继续验证真实配对的洁净表面、吸附态和参考分子，再评估自旋、色散、偶极修正与过渡态验证。
    - `thermodynamics` 首版支持[零点能、振动熵和分子理想气体校正](CLI.md#振动与热力学)。已验证[短输出下的分子条件校正](P0_STATUS.md#v040-收口与公开归档复验)。后续补齐含运行质量汇总的分子和过渡态，评估低频处理、固体全布里渊区积分以及与静态参考态的绑定。
-   - `structure_analysis`：位点距离、截断配位、松弛位移与选择性动力学约束核查见 [CLI](CLI.md#结构分析)。已支持[轨迹检查](CLI.md#轨迹检查)。松弛端点可按需复核同元素位点的最小位移配对。后续需结合中间帧核对真实交换并扩展多文件结构序列。
+   - `structure_analysis`：位点距离、截断配位、松弛位移与选择性动力学约束核查见 [CLI](CLI.md#结构分析)。已支持[轨迹检查](CLI.md#轨迹检查)（含 [ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md) 显式多段重启衔接与中间帧原子交换核验）。松弛端点可按需复核同元素位点的最小位移配对。
    - `convergence`：首版提供跨目录 ENCUT、无偏移规则 Γ 网格及均匀晶格扫描的能量点汇总与阈值判定。入口见 [CLI](CLI.md#跨目录收敛分析)，当前实测见 [P0_STATUS](P0_STATUS.md)。
 
 ---
@@ -80,7 +80,7 @@
 *目标：支持更大数据量、更复杂文献和 VASP 之外的第二计算引擎。*
 
 8. **轨迹、受控电荷分析与列式导出**
-   - 已支持 [XDATCAR 有界分页及位移](CLI.md#轨迹检查)。后续核对多段重启和物理时间证据。
+   - 已支持 [XDATCAR 有界分页、位移、显式多段重启衔接与中间帧原子交换核验](CLI.md#轨迹检查)（[ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md)）。明确裁剪缺乏已验证 `POTIM`/采样/统计依据的物理时间推断与扩散系数拟合。
    - [科学数据表](CLI.md#导出科学数据表)支持十种固定 CSV/JSON 表和独立回读。后续评估 `Parquet` 输出、跨实现校验和大电子结构网格分批读取。
    - 已支持[既有 Bader ACF.dat 积分与位点核对](CLI.md#bader-积分)。后续可扩展可审计的密度来源和价电子参考。
 9. **知识库保真度与检索生态深化**
@@ -125,6 +125,17 @@
 13. **对外展示收口、公开仓库同步与协议确认**
     - **已完成（2026-12-23）**：已切换为 MIT 协议、完成 [ADR 0030](adr/0030-readonly-mcp-workflow-board.md) 只读 MCP 任务板投影插件、收口中英文 README 叙事并准备 `v0.5.0` 正式版本与公开 GitHub Release（`windows-2025`、`ubuntu-24.04` 与 `macos-15` CI 证据见 [P0_STATUS](P0_STATUS.md) 与外置交付报告）。
 
+#### 核心主线缺口收敛矩阵（2026-12-25 确认）
+
+针对既有四大主线缺口完成范围裁剪，避免无序横向扩张：
+
+| 缺口方向 | 决策 | 收敛范围与边界 |
+|---|---|---|
+| **1. 催化过渡态与自旋/色散/偶极审计** | **本轮落地（[ADR 0032](adr/0032-catalysis-ts-spin-free-energy.md)）** | Opt-in `catalysis-static-pbe-v2`（`ISPIN=2`/`NUPDOWN`/`MAGMOM` 与过渡金属/总磁矩异常审计、`IVDW` ∈ `{0,10,11,12}`、`LDIPOL`/`IDIPOL`/`DIPOL`、`ISMEAR` ∈ `{0,1,2}`、`ALGO`/`IALGO` 匹配）、只读 `vasp.read_neb`、`catalysis.barrier` 联动 `neb_path` + `vibration_path` 核验一阶鞍点。暂缓带电体系、`LSOL`、跨组成 `LDA+U` 与 VTST Dimer |
+| **2. 热力学低频截断与反应自由能 ΔG** | **本轮落地（[ADR 0032](adr/0032-catalysis-ts-spin-free-energy.md)）** | `thermodynamics.harmonic`/`ideal_gas` 支持可选 Truhlar 低频熵底（`low_frequency_cutoff_cm_inverse`，零/虚频仍严格阻断），新增 `catalysis.free_energy`（按需调用 `thermodynamics`，组合静态能与逐项热修正）。暂缓全布里渊区声子积分与隐式溶剂化 |
+| **3. Slurm 跨站改派** | **本轮落地（[ADR 0033](adr/0033-slurm-cross-site-reassignment.md)）** | 受信本机 CLI（`dftw compute reassign`），零新增插件/MCP 工具/SSH 脚本，支持 schema `1.0`–`4.0`、源状态门禁、可选只读 `--check-site`/`--check-potcar` 与 `config_digest`/目标运行环境重绑定、向后兼容谱系记录及脱敏只读投影；不做无人值守自动重提或自动 `scancel` |
+| **4. 轨迹与多结构深化** | **本轮落地（[ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md)）** | 在既有 `structure_analysis.trajectory` 上落地显式多段 `XDATCAR` 重启衔接（`trajectory-2`、接缝分类与受控去重）与中间帧原子交换核验（六档判定与全轨迹评估预算）；明确裁剪缺乏已验证 `POTIM`/采样/统计依据的扩散系数拟合 |
+
 ---
 
 ## 四、当前明确非目标（需独立 ADR 与用户显式授权）
@@ -136,3 +147,4 @@
 - 第三方不可信动态插件加载。
 - 向模型上下文或日志直接暴露 `POTCAR` 正文、原始 `WAVECAR`/`CHGCAR` 正文或内部 traceback。
 - 将全布里渊区带边极值、未经实测的 SOC/hybrid/声子结果或未目视检查的图像自动标记为科学/视觉验收通过。
+- 与 VASPKIT 等既有成熟 VASP 前后处理工具横向拼后处理菜单数量（如弹性常数、功函数/`LOCPOT` 平面平均、差分电荷密度/ELF、能带反折叠等通用衍生性质菜单）；后续演进聚焦差异化主线——Agent 安全护栏与可审计契约、催化过渡态/自旋审计、受门禁的 MLIP 数据治理与可审批工作流，而非重复造轮子（2026-12-23 记录）。

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.runtime import WORKBENCH_VERSION
@@ -109,6 +109,39 @@ class PlanResources(StrictModel):
     walltime_min: int = Field(ge=1, le=MAX_WALLTIME_MIN, strict=True)
 
 
+_SOURCE_STATES = Literal[
+    "planned",
+    "approved",
+    "submitting",
+    "submitted",
+    "queued",
+    "running",
+    "failed",
+    "unknown",
+]
+
+
+class ReassignmentLineage(StrictModel):
+    source_run_id: str = Field(pattern=RUN_ID_PATTERN)
+    source_profile_id: str = Field(pattern=ID_PATTERN)
+    source_input_set_id: str = Field(pattern=ID_PATTERN)
+    source_plan_sha256: str = Field(pattern=_SHA_RE)
+    source_state: _SOURCE_STATES
+    source_slurm_state: str | None = Field(default=None, min_length=1, max_length=64)
+    source_exit_code: str | None = Field(default=None, pattern=r"^[0-9]{1,10}:[0-9]{1,10}$")
+    allow_active_source: bool = False
+    potcar_checked: bool = False
+    site_checked: bool = False
+    reassigned_at: str = Field(min_length=20, max_length=40)
+
+    @field_validator("source_slurm_state")
+    @classmethod
+    def _validate_slurm_state(cls, value: str | None) -> str | None:
+        if value is not None and any(ord(ch) < 32 or ord(ch) > 126 for ch in value):
+            raise ValueError("source_slurm_state must be printable ASCII")
+        return value
+
+
 class ComputePlan(StrictModel):
     schema_version: Literal["1.0", "2.0", "3.0", "4.0"] = "1.0"
     run_id: str = Field(pattern=RUN_ID_PATTERN)
@@ -124,11 +157,14 @@ class ComputePlan(StrictModel):
     result_files: list[str]
     result_set: Literal["basic", "dos", "band"] | None = None
     derived_input: DerivedPlanBinding | None = None
+    reassigned_from: ReassignmentLineage | None = None
 
     @model_validator(mode="after")
     def _fixed_bindings(self) -> ComputePlan:
         if self.job_name != f"dftw-{self.run_id}":
             raise ValueError("job name must be derived from the run id")
+        if self.reassigned_from is not None and self.reassigned_from.source_run_id == self.run_id:
+            raise ValueError("reassigned_from.source_run_id must differ from run_id")
         if self.schema_version == "4.0":
             if self.derived_input is None or self.result_set is None:
                 raise ValueError("schema 4.0 requires derived_input and result_set")
@@ -207,13 +243,46 @@ def render_script(profile: ComputeProfile, resources: PlanResources, run_id: str
             "#SBATCH --error=slurm-%j.err",
             "set -euo pipefail",
             f"export OMP_NUM_THREADS={resources.threads_per_rank}",
-            (
-                f'srun --ntasks={resources.mpi_ranks} --cpus-per-task={resources.threads_per_rank} '
-                f'--exact "{profile.vasp_executable}"'
-            ),
-            "",
         ]
     )
+    if profile.env_setup_script is not None:
+        lines.extend(
+            [
+                "dftw_run_dir=$PWD",
+                "set +u",
+                "unset SETVARS_COMPLETED",
+                f'source "{profile.env_setup_script}"',
+                "set -u",
+                'cd "$dftw_run_dir"',
+            ]
+        )
+    if profile.stack_limit is not None:
+        lines.append(f"ulimit -S -s {profile.stack_limit}")
+    if profile.mpi_launcher == "srun":
+        launch_cmd = (
+            f'srun --ntasks={resources.mpi_ranks} --cpus-per-task={resources.threads_per_rank} '
+            f'--exact "{profile.vasp_executable}"'
+        )
+    else:
+        launch_cmd = f'mpirun -np {resources.mpi_ranks} "{profile.vasp_executable}"'
+    if profile.accounting_mode == "sacct":
+        lines.extend([launch_cmd, ""])
+    else:
+        lines.extend(
+            [
+                "set +e",
+                launch_cmd,
+                "dftw_rc=$?",
+                "set -e",
+                (
+                    f"printf 'DFTW-SLURM-EXIT-1\\nrun_id={run_id}\\njob_id=%s\\nexit_code=%d:0\\n' "
+                    '"${SLURM_JOB_ID:-}" "$dftw_rc" > .dftw.exit.tmp'
+                ),
+                "mv .dftw.exit.tmp dftw.exit",
+                'exit "$dftw_rc"',
+                "",
+            ]
+        )
     return "\n".join(lines).encode("utf-8")
 
 
@@ -227,6 +296,16 @@ def _write_exclusive(path: Path, content: bytes) -> None:
         raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not write the compute plan.") from None
 
 
+def _serialize_plan(plan: ComputePlan) -> bytes:
+    dumped = plan.model_dump(mode="json")
+    if plan.schema_version != "4.0":
+        dumped.pop("result_set", None)
+        dumped.pop("derived_input", None)
+    if plan.reassigned_from is None:
+        dumped.pop("reassigned_from", None)
+    return (json.dumps(dumped, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def prepare_plan(
     *,
     output_root: Path,
@@ -237,6 +316,7 @@ def prepare_plan(
     resources: PlanResources,
     result_set: Literal["basic", "dos", "band"] = "basic",
     run_id: str | None = None,
+    reassigned_from: ReassignmentLineage | None = None,
 ) -> PlanArtifact:
     """Write ``run.sh`` and ``plan.json`` in a new exclusive plan directory."""
     if run_id is None:
@@ -261,10 +341,9 @@ def prepare_plan(
         job_name=f"dftw-{run_id}",
         script_sha256=script_sha256,
         result_files=list(RESULT_SET_FILES[result_set]),
+        reassigned_from=reassigned_from,
     )
-    plan_bytes = (
-        json.dumps(plan.model_dump(mode="json", exclude_none=True), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    ).encode("utf-8")
+    plan_bytes = _serialize_plan(plan)
 
     return _persist_plan(output_root, plan, plan_bytes, script)
 
@@ -280,6 +359,7 @@ def prepare_derived_plan(
     derived_input: DerivedPlanBinding,
     result_set: Literal["basic", "dos", "band"] = "basic",
     run_id: str | None = None,
+    reassigned_from: ReassignmentLineage | None = None,
 ) -> PlanArtifact:
     """Write a schema-4.0 derived-input ``plan.json`` and ``run.sh`` in an exclusive plan directory."""
     if run_id is None:
@@ -306,11 +386,24 @@ def prepare_derived_plan(
         result_files=list(RESULT_SET_FILES[result_set]),
         result_set=result_set,
         derived_input=derived_input,
+        reassigned_from=reassigned_from,
     )
-    plan_bytes = (
-        json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    ).encode("utf-8")
+    plan_bytes = _serialize_plan(plan)
     return _persist_plan(output_root, plan, plan_bytes, script)
+
+
+def cleanup_uncommitted_plan(artifact: PlanArtifact) -> None:
+    """Remove a newly written plan directory only if its bytes are unchanged."""
+    for path, content in ((artifact.script_path, artifact.script_bytes), (artifact.plan_path, artifact.plan_bytes)):
+        try:
+            if not is_link_like(path) and path.is_file() and _read_bounded(path, len(content)) == content:
+                path.unlink()
+        except (OSError, WorkbenchError):
+            pass
+    try:
+        artifact.plan_path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def _persist_plan(output_root: Path, plan: ComputePlan, plan_bytes: bytes, script: bytes) -> PlanArtifact:

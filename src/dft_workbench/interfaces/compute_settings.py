@@ -62,13 +62,20 @@ _LIMIT_FIELDS = (
     ("max_result_mib", "结果取回总量 (MiB)"),
 )
 _INTEGER_FIELDS = {"port", *(name for name, _label in _LIMIT_FIELDS)}
+_STACK_HINT = "可选，留空沿用站点默认；可填 unlimited 或 8192–67108864（例如 102400）。"
+_ENV_SCRIPT_HINT = "可选，如 /opt/intel/oneapi/setvars.sh；须为服务器绝对路径且不含空格。"
+_ACCOUNTING_HINT = "默认 sacct；若站点关闭 slurmdbd 记账，可选 scontrol_marker。"
 _CHECK_NAMES = {
     "run_root": "远端作业目录",
     "input_dir": "输入目录",
     "vasp_executable": "VASP 程序",
+    "env_setup_script": "环境初始化脚本",
+    "mpirun": "MPI 启动器 (mpirun)",
+    "srun": "Slurm 启动器 (srun)",
     "partition_up": "Slurm 分区状态",
     "queue_query": "队列查询",
     "accounting_query": "记账查询",
+    "scontrol": "状态查询 (scontrol)",
 }
 _OUTCOMES = {"ok": "通过", "failed": "未通过", "skipped": "已跳过"}
 
@@ -161,7 +168,7 @@ class _ComputeSettings:
         self.snapshot: ComputeConfigSnapshot | None = None
         self.profile_id: str | None = None
         self.variables: dict[str, tk.StringVar] = {}
-        self.entries: dict[str, tuple[ttk.Entry, ttk.Frame, str]] = {}
+        self.entries: dict[str, tuple[ttk.Entry | ttk.Combobox, ttk.Frame, str]] = {}
         self.check_result: SimpleQueue[dict[str, Any] | WorkbenchError] = SimpleQueue()
         self.poll_id: str | None = None
         _configure_styles(root)
@@ -232,6 +239,9 @@ class _ComputeSettings:
         limits = self._tab("资源限额")
         self._make_fields(limits, _LIMIT_FIELDS)
 
+        runtime = self._tab("运行环境")
+        self._make_runtime_fields(runtime)
+
     def _tab(self, title: str) -> ttk.Frame:
         tab = ttk.Frame(self.tabs, padding=(22, 12))
         tab.columnconfigure(1, weight=1)
@@ -250,6 +260,32 @@ class _ComputeSettings:
                 ttk.Button(tab, text="浏览…", command=lambda field=name: self._browse(field)).grid(
                     row=row, column=2, sticky="e", padx=(8, 0), pady=2
                 )
+
+    def _make_runtime_fields(self, tab: ttk.Frame) -> None:
+        rows: list[tuple[str, str, tuple[str, ...] | None, str | None]] = [
+            ("mpi_launcher", "MPI 启动方式", ("srun", "mpirun"), None),
+            ("env_setup_script", "环境初始化脚本", None, _ENV_SCRIPT_HINT),
+            ("stack_limit", "栈限制 (KiB / unlimited)", None, _STACK_HINT),
+            ("accounting_mode", "终态查询方式", ("sacct", "scontrol_marker"), _ACCOUNTING_HINT),
+        ]
+        grid_row = 0
+        for name, label, choices, hint in rows:
+            ttk.Label(tab, text=label).grid(row=grid_row, column=0, padx=(0, 15), pady=4, sticky="w")
+            value = tk.StringVar(self.root)
+            widget: ttk.Entry | ttk.Combobox
+            if choices is not None:
+                widget = ttk.Combobox(tab, textvariable=value, values=choices, state="readonly")
+            else:
+                widget = ttk.Entry(tab, textvariable=value)
+            widget.grid(row=grid_row, column=1, pady=4, sticky="ew")
+            self.variables[name] = value
+            self.entries[name] = (widget, tab, label)
+            grid_row += 1
+            if hint is not None:
+                ttk.Label(tab, text=hint, foreground=_MUTED, wraplength=540, justify="left").grid(
+                    row=grid_row, column=1, sticky="w", pady=(0, 6)
+                )
+                grid_row += 1
 
     def _make_inputs(self, tab: ttk.Frame) -> None:
         buttons = ttk.Frame(tab)
@@ -386,6 +422,28 @@ class _ComputeSettings:
             if name in {"input_sets", "potcar_libraries"}:
                 continue
             text = self.variables[name].get().strip()
+            if name == "mpi_launcher":
+                text = text or "srun"
+                if text != "srun":
+                    data[name] = text
+                continue
+            if name == "accounting_mode":
+                text = text or "sacct"
+                if text != "sacct":
+                    data[name] = text
+                continue
+            if name == "stack_limit":
+                if not text:
+                    continue
+                if text == "unlimited":
+                    data[name] = "unlimited"
+                else:
+                    try:
+                        data[name] = int(text)
+                    except ValueError:
+                        self._field_error(name, _STACK_HINT)
+                        return None
+                continue
             if not text:
                 if field.is_required():
                     self._field_error(name, f"请填写“{self.entries[name][2]}”。")
@@ -404,8 +462,10 @@ class _ComputeSettings:
             if field == "input_sets":
                 self.tabs.select(1)
                 self._status("请检查输入集合，单个站点最多可以登记 128 项。", error=True)
-            elif field in {"remote_run_root", "vasp_executable"}:
+            elif field in {"remote_run_root", "vasp_executable", "env_setup_script"}:
                 self._field_error(field, _PATH_HINT)
+            elif field == "stack_limit":
+                self._field_error(field, _STACK_HINT)
             elif field in {"known_hosts", "identity_file"}:
                 self._field_error(field, "请选择本机文件或填写绝对路径。")
             elif issue["type"] in {"greater_than_equal", "less_than_equal"}:

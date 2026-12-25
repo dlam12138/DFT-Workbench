@@ -4,6 +4,13 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
+- Add ADR 0031 Slurm site runtime adaptation in trusted local `compute.toml` (`mpi_launcher`, `env_setup_script`, `stack_limit`, `accounting_mode="scontrol_marker"` with atomic `dftw.exit` marker recovery and `scontrol` fallback), plus two fixes discovered during live Slurm closed-loop verification: allow `fetched -> fetched` self-loop in `workflows/policy.py` for linking multiple runs, and update `comparison_evidence.py` (`vasp-comparison-r1.9`) to accept omitted `INCAR` `LHFCALC` paired with bound XML `LHFCALC=false`.
+- Add ADR 0032 catalysis static protocol v2 (`catalysis-static-pbe-v2` with `ISPIN=2`/`spin_audit`, `IVDW` in `{0, 10, 11, 12}`, dipole corrections, `ISMEAR`, and `ALGO`/`IALGO` checks), read-only `vasp.read_neb`, `catalysis.barrier` CI-NEB and unique-imaginary-mode saddle linkage, optional Truhlar low-frequency entropy floor (`low_frequency_cutoff_cm_inverse`) in `thermodynamics.harmonic`/`ideal_gas`, and `catalysis.free_energy` (12 built-in plugins / 59 public tools / 24 default / 3 starter).
+- Add ADR 0033 trusted local Slurm cross-site reassignment (`dftw compute reassign`, zero new plugins/MCP tools/SSH scripts) covering schema `1.0`–`4.0`, fail-closed source-state guardrails, optional read-only `--check-site`/`--check-potcar` preflights, backward-compatible `ReassignmentLineage` and SQLite `reassignments` ledger table, and redacted read-only `reassigned_from`/`reassigned_to` projection in `compute_jobs.status`.
+- Add ADR 0034 explicit multi-segment `XDATCAR` restart continuity linking (`trajectory-2`, seam classification, and controlled `deduplicate_overlap`) and intermediate-frame atom-exchange verification (`check_site_exchange` with 6-way verdict and `131,072` total pair-evaluation budget) on `structure_analysis.trajectory`. Physical time inference and diffusion-coefficient fitting remain explicitly excluded (`elapsed_time_fs=null`).
+
 ## [0.5.0] - 2026-12-23
 
 - Switch project license from `AGPL-3.0-only` (dual-licensed) to `MIT` (`LICENSE`, `pyproject.toml`, and bilingual README).

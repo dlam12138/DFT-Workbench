@@ -1,32 +1,42 @@
 # 当前实现与验证矩阵
 
-更新于 2026-12-23。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
+更新于 2026-12-25。本文件记录当前实现与验证范围。每项证据只覆盖相应版本、输入和调用路径。
 
 ## 当前范围
 
-`0.5.0` 为当前正式版本，采用 [MIT License](../LICENSE)；上一公开正式版本为 [v0.4.0](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.4.0)。系统规模为 **12 个内置插件、57 个公开工具（默认 23 个、starter 3 个）、37 项 wheel 运行资源、8 项 starter 资源与 30 份 ADR**。
+`0.5.1` 为当前发布版本，采用 [MIT License](../LICENSE)；上一公开正式版本为 [v0.5.0](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.5.0)。系统规模为 **12 个内置插件、59 个公开工具（默认 24 个、starter 3 个）、37 项 wheel 运行资源、8 项 starter 资源与 34 份 ADR**。
 
 | 能力 | 实现 | 验证与证据 | 限制 |
 |---|---|---|---|
-| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime（12 个内置插件、57 个公开工具；默认 23、starter 3）。支持原生 Windows、Linux 与 macOS（CPython 3.13） | 核心接口、配置、生命周期、实际 stdio、MCP standby worker 预热、`PosixProcessGroup` + `_posix_guardian.py`、入站 `MAX_JSON_DEPTH = 128` 守卫均有自动化测试；[公开 Si 双服务交付演示](MCP.md#合成硅算例的交付验证) | Windows x64、`ubuntu-24.04` 与 `macos-15` 已完成本地与公开 CI 验证；MCP 固定 2.3.0；断开/取消不保证回滚已写输出 |
+| Core、插件运行时、CLI/Python/MCP | 三入口共用 Runtime（12 个内置插件、59 个公开工具；默认 24、starter 3）。支持原生 Windows、Linux 与 macOS（CPython 3.13） | 核心接口、配置、生命周期、实际 stdio、MCP standby worker 预热、`PosixProcessGroup` + `_posix_guardian.py`、入站 `MAX_JSON_DEPTH = 128` 守卫均有自动化测试；[公开 Si 双服务交付演示](MCP.md#合成硅算例的交付验证) | Windows x64、`ubuntu-24.04` 与 `macos-15` 已完成本地与公开 CI 验证；MCP 固定 2.3.0；断开/取消不保证回滚已写输出 |
 | VASP 基础读取、收敛与比较 | 支持 6.4.0–6.4.3 和 6.5.0 的精确版本证据、七类 P0 输入、逐文件守卫、三轴收敛检查、脏数据溢出/`NaN`/空力块加固与可选 `p0_sha256` 归档指纹 | 合成三入口回归、阶段交接、公开催化归档压测与真实归档范围见下节 | 已知异版阻断能量比较。缺失或冲突证据保留其状态；相同指纹不代表物理等价 |
 | 电子结构读取与分析 | 电子上下文（含自旋轨道角动量与旋量投影页）、DOSCAR、EIGENVAL、PROCAR 只读读取。分析插件支持 DOS/PDOS、能带、采样路径带隙和 d 带中心 | 既有 6.5.0 GaAs 与公开薄层/杂化/SOC/`KPOINTS_OPT` 归档覆盖见下节 | 原生页拒读 SOC/非共线/HSE06 布局，带隙限实际采样路径。未覆盖设置各需对应算例验收 |
 | MLIP 离子帧读取与 `extxyz` 导出 | `vasp.read_ionic_frames` 与 `data_export.export_extxyz`（`mlip.vasp_extxyz` / `extxyz-1.0`），支持显式清洗门禁、应力换算与 `data_export.validate` 独立语义回读 | 多帧公开归档逐帧 XML 交叉核对及 macOS arm64 合成三入口、脏帧过滤、分页与篡改回读；见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) | 不扩大 `6.4.0`–`6.5.0` 比较矩阵；不构成 MLIP 训练适用性验收；真实公开 `extxyz` 科学回放待执行 |
 | 确定性科研工序与审批闸 | 受信本机 `src/dft_workbench/workflows/` 与 `dftw workflow`（`relax_to_static`、`electronic_bundle`），`runs/<task>/` 哈希链事件流、统一 Policy Seam 与治理承重审查（`LOAD_BEARING_AUDIT.md`、`tests/test_governance_audit.py`） | macOS arm64 合成全链路、失败留痕与 `--resume`、篡改检测、subprocess CLI 及治理审查测试；见 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) | 零新增 MCP 插件或写工具；Sumo 分支测试使用替身，不构成真实 Sumo 绘图或视觉验收 |
 | 受控派生输入生成与站端装配 | `derived_inputs` v1.0 离线配方（双闸 Policy Seam、语义验证器、`potcar_file_present=false`）+ `compute.toml` `potcar_libraries`、`dftw compute check-potcar`、`prepare-derived` 与 schema `4.0` | macOS arm64 合成双闸、300 原子分页、本地 POSIX shell 站端装配模拟与 schema `4.0` 闭环回归；见 [ADR 0029](adr/0029-controlled-derived-input-generation.md) | 真实远程 Slurm 集群与真实 PAW 势库联调待独立环境验证；Windows/Linux 新代码树复跑待执行 |
-| 结构、轨迹、Bader 与热力学 | `vasp.read_structure` / `structure_analysis`（几何距离、配位、松弛约束与可选同元素位点顺序）、`read_xdatcar` / `trajectory`、`read_bader` / `bader_sites`、`read_vibrations` / `thermodynamics` | 公开结构、XDATCAR、13 组 ACF+CONTCAR 与 pyiron ACF、phonopy/atomate2 振动及 CC BY 4.0 8 分子条件热力学回放 | 轨迹不推断扩散或拼接多段重启；Bader 不给净电荷转移；气相热力学缺运行质量默认拒算 |
-| 静态化学与催化分析 | `vasp.audit_static_terms` 与可选 `catalysis` 提供中性 PBE 单点证据、吸附能、表面反应与候选能垒检查 | 合成三入口正反例、公开 `atomate2` Au₁₆O 归档拒算与 5 组 CC BY 4.0 NOMAD 催化归档压测 | 尚无完整真实吸附反应或鞍点正向验收；不支持自旋极化、色散、带电与偶极修正 |
+| 结构、轨迹、Bader 与热力学 | `vasp.read_structure` / `structure_analysis`（几何距离、配位、松弛约束与可选同元素位点顺序）、`read_xdatcar` / `trajectory`（含 [ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md) 显式多段重启衔接 `trajectory-2` 与中间帧原子交换核验）、`read_bader` / `bader_sites`、`read_vibrations` / `thermodynamics`（含 Truhlar 低频熵底） | 公开结构、XDATCAR、13 组 ACF+CONTCAR 与 pyiron ACF、phonopy/atomate2 振动、CC BY 4.0 8 分子条件热力学回放及 ADR 0034 合成/三入口回归 | 明确裁剪时间步推断与扩散系数拟合（`elapsed_time_fs=null`），不自动发现重启目录；Bader 不给净电荷转移；气相热力学缺运行质量默认拒算；真实多段重启 MD 归档待回放 |
+| 静态化学与催化分析 | `vasp.audit_static_terms`（默认 `neutral-static-pbe-v1` + opt-in `catalysis-static-pbe-v2`）、默认只读 `vasp.read_neb` 与可选 `catalysis` 四命令（含 `barrier` 鞍点联动与 `free_energy` 按需调用 `thermodynamics`） | 合成三入口正反例、ADR 0032 合成回归、公开 `atomate2` Au₁₆O 归档拒算与 5 组 CC BY 4.0 NOMAD 催化归档压测 | 尚无真实集群 CI-NEB、磁性/色散/偶极催化配对正向验收；不支持带电表面、`LSOL`、跨组成 `LDA+U` 与 VTST Dimer |
 | Quantum ESPRESSO | 独立只读 `qe` 引擎检查 PWSCF 文本、`qe.inspect_calculation`、`qe.read_scf` 与 `qe.read_forces` | 50 份公开 AiiDA/`qe-tools` PWSCF 输出与 12 份同目录 XML 独立数值核对及三入口测试 | 限有界文本，不运行 PWSCF，不在工具中读取 XML、输入或赝势，不提供跨引擎比较 |
 | CSV/JSON、科学表与 manifest | 逐文件无覆盖发布、manifest 最后写入、V1/V2 校验、电子结构 V2 数据集与 `data_export.export_table` 十类固定科学表 | 合成并发、独立进程校验、语义篡改检查与十类表两格式回读；真实薄层导出见下节 | 中断时可能只留下数据；未提供 Parquet 或来源签名；`verified=true` 可与 `partial` 共存 |
 | Sumo 六操作与旧 XML 五图 | `sumo.capabilities`、六个固定 typed 操作与兼容 `sumo.plot` / `sumo.validate`，支持 `KPOINTS_OPT` | 工程测试覆盖输入映射、单位与回读；公开 5.4.4 / 6.3.x / SOC / HSE06 / o-B14 样本核对见下节 | 外部后端独立配置，接受范围按实际输入限定；堆叠自旋投影有上游 TODO |
 | Knowledge 检索、修订、卡示例 | FTS5、不可变修订、引用、撤回守卫、全量 `knowledge verify` 与游标 v4 双语匹配。公开源码含七张版本卡、五张补充卡及 12 张离线工作流卡示例 | 隔离测试覆盖修订身份、全量校验、检索、撤回及恢复；工作流卡 66 题双语评估可离线复验 | starter 提供六张初级卡；版本参考与解析适用性分别核对；离线工作流卡不等于真实外部盲测 |
 | PDF、OCR 和 MinerU | 原生 PDF 提取、可选离线 OCR 和 MinerU worker | 原生和扫描页、页码引用、缺模型和输入上限回归 | OCR 文本不能确立公式或参数事实 |
-| Slurm 作业、band 与派生结果集 | 本机桌面设置、无输入集站点预检、逐作业批准、SSH 提交、查询与取回。schema 3.0 含 EIGENVAL/PROCAR，schema 4.0 绑定站端势库装配与 `derived_inputs` | 合成传输（POSIX sh / Git Bash `sh.exe`）、预检、批量 `watch`、`check-potcar`/`prepare-derived` 与扫描报告生命周期回归 | 作业完成后仍需检查科学收敛；真实远端站点与科学数据各需现场验收 |
+| Slurm 作业、band 与派生结果集 | 本机桌面设置、无输入集站点预检、运行环境适配（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）、受控跨站改派（[ADR 0033](adr/0033-slurm-cross-site-reassignment.md)）、逐作业批准、SSH 提交、查询与取回。schema 3.0 含 EIGENVAL/PROCAR，schema 4.0 绑定站端势库装配与 `derived_inputs` | 合成传输（POSIX sh / Git Bash `sh.exe`）、预检、批量 `watch`、`check-potcar`/`prepare-derived`、`reassign`（含旧库只读兼容与本地 POSIX shell 闭环）与扫描报告生命周期回归 | 作业完成后仍需检查科学收敛；真实跨站改派联调与各站点科学数据验收仍待独立执行 |
 | 批量跟踪与跨目录收敛 | `compute watch` 跟踪至多 20 个作业，终态后可按需取回。`convergence.analyze` 支持 ENCUT、无偏移规则 Γ 网格和均匀晶格扫描 | 合成测试覆盖异版与不可比拒绝、批量失败隔离、重试和终态取回 | 只有采样点可比且证据充分时才给出相应差值、阈值判断或拟合 |
 | 扫描报告 | `compute analyze-scan --report NAME` 保存采样点、分析和输入身份。`list-scan-reports` 查找，`verify-scan-report` 可复验报告和本机输入 | 合成生命周期、篡改拒绝和无覆盖发布测试 | 科学结论取决于实际扫描数据和可比性证据 |
 | 三分区工作区与公开 Skills | `workspace init/paths/collect` 管理只读 inbox、派生 runs 和 deliverables。公开分发三套研究和绘图 Skill（含 `install-skills.ps1` 与 `install-skills.sh`） | 路径测试、Skill 清单和本地链接检查 | 其他权限组合及各 Agent 宿主发现需独立验证 |
 | 只读任务板 MCP 投影（`workflow_board`） | 默认禁用，仅暴露 `workflow_board.list` / `workflow_board.status`（[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)） | macOS arm64 完成单测、CLI/MCP stdio 同参核对、敏感备注/绝对路径零泄露及启动后新增工作区隔离回归（`tests/test_workflow_board_plugin.py`） | 仅只读投影，不替代 `dftw workflow verify --verify-exports` 或人工审阅；零写操作与审批跃迁 |
 | 跨平台本机交付 | 通用纯 Python `py3-none-any` wheel（37 项运行资源和 8 项 starter 资源），三平台锁定 `requirements-smoke.lock` | Windows x64、Linux x86_64 与 macOS arm64 完成本地与公开 CI 双构建及两路源码外洁净安装 | 可选科学后端单独配置；Windows 与 POSIX wheel 内容逐文件一致，ZIP 头元信息存在平台差异 |
+
+### `v0.5.1` 主线缺口收敛与站点闭环修复
+
+`v0.5.1` 在保持 **12 个内置插件、37 项 wheel 运行资源、8 项 starter 资源**与 MIT 协议不变的前提下，完成四大主线缺口收敛与真实 Slurm 站点运行环境适配（总公开工具 **57 → 59**、默认 **23 → 24**、ADR **30 → 34**）：
+
+- **ADR 0031 — Slurm 站点运行环境适配与闭环修复**：受信本机 `compute.toml` 新增 `mpi_launcher`、`env_setup_script`、`stack_limit` 与 `accounting_mode="scontrol_marker"`（原子 `dftw.exit` 标记与 `scontrol` 回退）；同步修复 `workflows/policy.py` 允许 `fetched -> fetched` 多运行关联自环，以及 `comparison_evidence.py`（`vasp-comparison-r1.9`）允许已绑定 `INCAR` 省略 `LHFCALC` 并配已绑定 XML `LHFCALC=false`。已在真实 Slurm 站点 A/B 完成只读预检与 `POTCAR` 别名核验，并在站点 B 跑通 schema `4.0` 远端双元素装配、`MinJobAge` 过期后 `dftw.exit` 恢复与离线扫描回放（弱势元数据下 `partially_comparable`/`CONDITIONALLY_USABLE`，不构成物理收敛验收）。
+- **ADR 0032 — 催化静态协议 v2、CI-NEB、鞍点联动与反应自由能 ΔG**：新增默认加载只读 `vasp.read_neb` 与 `catalysis.free_energy`（按需调用 `thermodynamics`），opt-in `catalysis-static-pbe-v2`（`ISPIN=2`/`spin_audit`、`IVDW` ∈ `{0,10,11,12}`、偶极修正、`ISMEAR` 与 `ALGO`/`IALGO` 匹配）、`catalysis.barrier` 联动 `neb_path` + `vibration_path` 与 Truhlar 低频熵底（`low_frequency_cutoff_cm_inverse`）；仍暂缓带电体系、`LSOL`、跨组成 `LDA+U` 与 VTST Dimer。
+- **ADR 0033 — Slurm 跨站改派（`dftw compute reassign`）**：零新增插件/MCP 工具/SSH 脚本，支持 schema `1.0`–`4.0` 与源站点 `compute.toml` 解耦、源状态 fail-closed 门禁（活跃/未知状态须显式 `--allow-active-source` 且绝不自动取消，`completed` 始终拒绝）、可选只读 `--check-site`/`--check-potcar` 预检、向后兼容 `ReassignmentLineage` 与 SQLite `reassignments` 表，以及 `compute_jobs.status` 脱敏只读谱系投影（严禁暴露私有 `reason`）。
+- **ADR 0034 — 显式多段 `XDATCAR` 重启衔接与中间帧原子交换核验**：仅在既有 `structure_analysis.trajectory` 上新增 4 个 opt-in 参数（`segment_paths`、`seam_overlap_tolerance_a`、`deduplicate_overlap`、`check_site_exchange`），输出 `trajectory-2` 接缝四分类与受控去重及六档原子交换判定（单步 128 位点/32,768 对、全轨迹 131,072 评估预算）；保持单段默认 `trajectory-1` 字节不变，明确裁剪时间步推断与扩散系数拟合（`elapsed_time_fs=null`）。
+- **验证边界**：真实跨站改派（站点 A ↔ 站点 B）联调、真实 CI-NEB/磁性色散催化配对样本、真实多段重启 MD 集群归档回放及可选外部后端（Sumo / OCR / 私有数据）仍待独立验证。
 
 ### `v0.5.0` 跨平台与核心演进
 

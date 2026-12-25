@@ -470,6 +470,69 @@ def test_slurm_preview_redacts_secrets_and_enforces_limits(config: Config, tmp_p
     assert not (Path(paths["runs_path"]) / "slurm-preview-over/recipe/derived_inputs").exists()
 
 
+def test_slurm_preview_with_runtime_adaptation_redacts_env_script(config: Config, tmp_path: Path) -> None:
+    from dft_workbench.compute_admin.config import ComputeConfig, ComputeProfile, save_compute_config
+    from dft_workbench.workflows.derived_inputs import _verify_case_semantics
+
+    paths, inbox = _init_layout(config, tmp_path)
+    _write_poscar(inbox, "gaas")
+    known_hosts = tmp_path / "known_hosts"
+    known_hosts.write_text("cluster.secret.example ssh-ed25519 AAAATEST\n", encoding="utf-8")
+    env_script = "/opt/intel/secret_oneapi/setvars.sh"
+    adapted = ComputeProfile.model_validate(
+        {
+            "host": "cluster.secret.example",
+            "user": "secretuser",
+            "known_hosts": str(known_hosts),
+            "remote_run_root": "/scratch/secret/runs",
+            "partition": "debug",
+            "vasp_executable": "/opt/vasp/6.5.0/bin/vasp_std",
+            "mpi_launcher": "mpirun",
+            "env_setup_script": env_script,
+            "stack_limit": 102400,
+            "accounting_mode": "scontrol_marker",
+        }
+    )
+    save_compute_config(config.home, ComputeConfig(profiles={"cluster1": adapted}), expected_revision=None)
+
+    spec = DerivedInputsSpec(
+        workspace_id=WORKSPACE_ID,
+        task_name="slurm-preview-adapted",
+        source_calculation_path="gaas",
+        potcar_aliases={"Ga": "Ga_d", "As": "As"},
+        compute_profile_id="cluster1",
+        compute_resources=DerivedComputeResources(
+            nodes=1,
+            mpi_ranks=8,
+            threads_per_rank=1,
+            memory_mib_per_node=16384,
+            walltime_min=60,
+        ),
+    )
+    prep = prepare_workflow(config, spec=spec)
+    approve_workflow(
+        config, workspace_id=WORKSPACE_ID, task_name="slurm-preview-adapted", expected_spec_sha256=prep["spec_sha256"]
+    )
+    run_workflow(config, workspace_id=WORKSPACE_ID, task_name="slurm-preview-adapted")
+    assert verify_workflow_task(config, WORKSPACE_ID, "slurm-preview-adapted")["derived_cases_verified"] == 1
+
+    case_dir = Path(paths["runs_path"]) / "slurm-preview-adapted/recipe/derived_inputs/case_01_single"
+    manifest_text = (case_dir / "input_manifest.json").read_text(encoding="utf-8")
+    assert env_script not in manifest_text
+    manifest = json.loads(manifest_text)
+    preview = manifest["slurm_preview"]
+    expected_script = render_script(adapted, PlanResources(**preview["resources"]), preview["preview_run_id"])
+    assert (case_dir / "run.sh").read_bytes() == expected_script
+
+    tampered = json.loads(manifest_text)
+    tampered["slurm_preview"]["env_setup_script"] = env_script
+    file_bytes = {
+        name: (case_dir / name).read_bytes() for name in ("POSCAR", "INCAR", "KPOINTS", "run.sh")
+    }
+    with pytest.raises(ValueError, match="env_setup_script"):
+        _verify_case_semantics(tampered, file_bytes)
+
+
 def test_input_guards_and_resume_after_step2_failure(config: Config, tmp_path: Path) -> None:
     paths, inbox = _init_layout(config, tmp_path)
     _write_poscar(inbox, "gaas")

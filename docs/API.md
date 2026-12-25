@@ -59,7 +59,7 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 
 ## 2. 当前模型工具索引
 
-十二个内置插件全部启用时，此表对应 57 个工具。默认配置启用 vasp/data_export，共 23 个工具并包含原生结构、离子帧、轨迹、Bader 表、振动、电子结构读取、阶段交接检查、电子与科学表导出及受门禁 `extxyz` 导出入口。分析插件与只读 `workflow_board` 投影由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
+十二个内置插件全部启用时，此表对应 59 个工具。默认配置启用 vasp/data_export，共 24 个工具并包含原生结构、离子帧、轨迹、Bader 表、振动、NEB 路径、电子结构读取、阶段交接检查、电子与科学表导出及受门禁 `extxyz` 导出入口。分析插件与只读 `workflow_board` 投影由本机配置启用。starter 提供 knowledge 的两个模型工具和 `core.echo`，共 3 个。客户端通过 `tools/list` 获取当前启用的工具。
 
 | 命令 | Schema 必填参数 | 返回与重要约定 |
 |---|---|---|
@@ -73,10 +73,12 @@ with Workbench.from_config(check_home / "config.toml", home=check_home) as w:
 | `vasp.read_vibrations` | workspace_id | 分页读取 OUTCAR 振动频率、实虚标志与刚性运动投影 |
 | `thermodynamics.harmonic` | workspace_id, temperature_k | 计算指定温度下振动的零点能、内能、熵、定容热容和 Helmholtz 校正 |
 | `thermodynamics.ideal_gas` | workspace_id, temperature_k, pressure_pa, geometry, symmetry_number, electronic_degeneracy, rigid_modes | 单个孤立分子的刚性转子谐振子理想气体 Gibbs 校正 |
-| `vasp.audit_static_terms` | workspace_id, calculation_paths, roles | 审计中性静态计算项的来源、收敛、共有势信息与周期晶胞 |
+| `vasp.audit_static_terms` | workspace_id, calculation_paths, roles | 审计中性静态计算项的来源、收敛、共有势信息与周期晶胞；支持 opt-in `catalysis-static-pbe-v2` |
+| `vasp.read_neb` | workspace_id | 只读解析 VASP 或 VTST CI-NEB `00`..`N+1` 路径图像、受力与磁矩突变 |
 | `catalysis.adsorption_energy` | workspace_id, adsorbed_path, clean_path, reference_path, reference_kind | 计算每个吸附物相对指定参考的静态能量差 |
 | `catalysis.reaction_energy` | workspace_id, calculation_paths, roles, coefficients | 按有符号系数核对配平并计算整式表面反应能 |
-| `catalysis.barrier` | workspace_id, initial_path, transition_path, final_path | 整理候选过渡几何相对两端的能量差 |
+| `catalysis.barrier` | workspace_id, initial_path, transition_path, final_path | 整理候选过渡几何相对两端的能量差，并支持可选 `neb_path`/`vibration_path` 鞍点联动 |
+| `catalysis.free_energy` | workspace_id, calculation_paths, roles, coefficients, temperature_k, thermal_models, vibration_paths | 按需调用 `thermodynamics` 将静态电子反应能与逐项谐振/理想气体热修正合成为反应自由能 ΔG |
 | `qe.inspect_calculation` | workspace_id | 检查指定 PWSCF 文本、运行结束、电子及 BFGS 证据 |
 | `qe.read_scf` | workspace_id | 按自洽轮或电子迭代读取能量、力与应力证据 |
 | `qe.read_forces` | workspace_id | 读取特定电子收敛轮的逐原子笛卡尔力 |
@@ -282,7 +284,8 @@ the tool can mark a parameter inactive when the bound settings establish its
 inactive value. Omitted `METAGGA` requires a parsed INCAR explicitly selecting
 PBE with no requested `METAGGA`, `XC`, `XC_C`, or XC scaling coefficients.
 When XML reports `XC_C` or any coefficient, the default branch requires `6.4.3`
-or `6.5.0`, nonhybrid settings in both sources and bound scalar 1 observations for each
+or `6.5.0`, a bound parsed `INCAR` with `LHFCALC = .FALSE.` or omitted `LHFCALC`
+paired with bound XML `LHFCALC = false`, and bound scalar 1 observations for each
 reported coefficient. A reported `XC_C` must be scalar 1 and requires all six
 coefficients (`ALDAX`, `ALDAC`, `AGGAX`, `AGGAC`, `AMGGAX`, `AMGGAC`).
 The comparison preserves unsupported scaling and source disagreements even
@@ -350,9 +353,11 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 
 - `thermodynamics.harmonic` 要求 `temperature_k` 在 0–10000 K。默认全部保留。
   可明确传三个平移模式 `translation_modes` 和一个非零虚频 `reaction_coordinate`。
+  可选可空 `low_frequency_cutoff_cm_inverse`（1–500 cm⁻¹）仅对正实频振动熵施加 Truhlar 低频熵底，不影响 ZPE、内能与热容，亦不放行零频/虚频。
 - `thermodynamics.ideal_gas` 要求 1–10000 K、`pressure_pa` 在 10⁻³⁰–10¹² Pa，以及
   1–10000 的整数 `symmetry_number` 和 `electronic_degeneracy`。线性分子用 `geometry=linear`
   并指定五个 `rigid_modes`，非线性分子用 `nonlinear` 和六个序号。只适用于坐标完整且未跨边界拆开的孤立分子。
+  同样接受可选可空 `low_frequency_cutoff_cm_inverse`（1–500 cm⁻¹）。
 
 重复、越界或数量不对的排除序号返回 `ARGUMENT_INVALID`。源表损坏、页不一致返回
 `CALCULATION_INVALID`。条件不足时 `unknown` 给出 `blocking_reasons`，校正为空。
@@ -365,8 +370,17 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 一一对应。`periodic` 用于同一周期晶胞，`isolated` 用于独立 Γ 点参考。调用者先根据物理体系选择角色。
 `energy_quantity` 默认 `energy_sigma_to_zero_eV`，也可统一选择 `energy_without_entropy_eV`
 或 `free_energy_TOTEN_eV`。缺少所选量时不换定义。该命令不会判定反应是否守恒。
+`protocol` 默认 `neutral-static-pbe-v1`（严格非自旋、无色散、无偶极）；显式传 `catalysis-static-pbe-v2`
+可按 [ADR 0032](adr/0032-catalysis-ts-spin-free-energy.md) 放行共线 `ISPIN=2`、`IVDW` ∈ `{0,10,11,12}`、
+`LDIPOL`/`IDIPOL`/`DIPOL`、`ISMEAR` ∈ `{0,1,2}`（孤立项限 `0`）、`ALGO`/`IALGO` 匹配，并附带可调
+`magnetization_jump_threshold_mub`（默认 `0.5`）的 `spin_audit` 磁矩/自旋翻转检查。
 
-启用 `catalysis` 后，三条命令接受相同的 `workspace_id`、`energy_quantity` 并复用审计。
+`vasp.read_neb`（默认加载）只读检查 `00`..`{N+1:02d}` 目录下的 VASP 或 VTST CI-NEB 计算
+（根 `INCAR` 必需 `IMAGES` 1–32、可选根 `KPOINTS`，各子目录白名单限 `POSCAR`/`CONTCAR`/`OUTCAR`/`OSZICAR`；
+严禁接触 `POTCAR`/`WAVECAR`/`CHG`/`CHGCAR`/`LOCPOT`）。接受 `workspace_id`、`calculation_path`（默认 `.`）、
+`energy_quantity` 与 `magnetization_jump_threshold_mub`。自身 `transition_state_verified` 恒为 `false`。
+
+启用 `catalysis` 后，四个命令复用静态审计并支持 `protocol` 与 `magnetization_jump_threshold_mub`。
 
 - `adsorption_energy` 依次接收 `adsorbed_path`、`clean_path`、`reference_path`。前两项是周期表面，
   第三项是单个孤立参考。`reference_kind` 明确选 `atom`、`molecule` 或 `half_diatomic`。
@@ -374,7 +388,14 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 - `reaction_energy` 接受相同的路径与角色数组，加等长 `coefficients`。负值消耗反应物，正值生成产物。
   每个系数为绝对值 1–256 的整数，至少一个周期反应物和一个周期产物。有分数时先放大整条方程。
 - `barrier` 的 `initial_path`、`transition_path`、`final_path` 是三份单独的周期静态计算。
-  不搜索最大值文件夹，不自动解析 NEB，不证明过渡态。
+  可选联动 `vibration_path`（含 `reaction_coordinate`、`assume_default_masses`、`min_imaginary_wavenumber_cm_inverse`）
+  与 `neb_path`（含 `neb_climbing_image`）执行几何绑定、收敛性及唯一显著虚频核查，输出 `saddle_verification_level`、
+  `spin_state_consistent` 和 `transition_state_verified`。
+- `free_energy` 使用等长扁平平行数组（`calculation_paths`、`roles`、`coefficients`、`thermal_models`、
+  `vibration_paths`，可选 `excluded_modes_specs`、`reaction_coordinates`、`pressures_pa`、`geometries`、
+  `symmetry_numbers`、`electronic_degeneracies`）及 `temperature_k`、可选 `low_frequency_cutoff_cm_inverse`
+  与 `assume_default_masses`。非 `"none"` 项按需调用 `thermodynamics` 插件（未启用则返回 `PLUGIN_DEPENDENCY_MISSING`）。
+  `solvation_correction_eV` 恒为 `null`。
 
 参数矛盾、个数不符、重复目录用 `ARGUMENT_INVALID`。路径和读源错误按原有错误码拒绝整组。
 来源变化或上游审计不一致用 `CALCULATION_INVALID`，输入组或响应超限用 `FILE_TOO_LARGE`。
@@ -432,8 +453,12 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 - `vasp.read_xdatcar` 另接受 `stride`，默认 1，可选 1–16384。每行属于一帧，最多包含
   128 个位点。大体系需按 `frame_index`、`site_offset` 重组，页末可能只含一帧的一部分。
 - `structure_analysis.trajectory` 逐帧分析选区，不接受跨帧抽样。可传 `periodic_axes`
-  及 `pair`，后者是两个不同且均在选区内的位点号。每行对应完整的一帧。结果为 `partial`，
-  不推断物理时间、扩散系数或收敛。
+  及 `pair`，后者是两个不同且均在选区内的位点号。单段模式每行对应完整一帧（`trajectory-1`）。
+  可选传入 2–16 个互异相对目录 `segment_paths`（与非 `.` `calculation_path` 互斥）以显式衔接多段重启
+  `XDATCAR`（`trajectory-2`，核对全原子物种顺序与共享预算）；多段模式支持 `seam_overlap_tolerance_a`
+  （0–1 Å，默认 `0.0001` Å）与 `deduplicate_overlap`（默认 `false`，仅剔除已验证 `overlap_duplicate` 边界帧）。
+  单段与多段均支持 `check_site_exchange=true`（默认 `false`），按相邻保存帧与起止端点执行同元素最小平方位移指派以核验原子交换。
+  结果为 `partial`，不推断物理时间、扩散系数或收敛。详见 [ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md)。
 
 越界、重选或无效区间为 `ARGUMENT_INVALID`，缺 pymatgen 为 `PLUGIN_DEPENDENCY_MISSING`。
 源格式、续页或搜索范围不符时返回 `CALCULATION_INVALID`，详见

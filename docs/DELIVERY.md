@@ -5,11 +5,11 @@
 | 项 | 内容 |
 |---|---|
 | 本机交付目标 | Windows x64、Linux 与 macOS（CPython 3.13）；MCP 验证固定为 `mcp==2.3.0` |
-| 产品/Runtime 版本 | `0.5.0`。标准纯 Python 通用 wheel 为 `dft_workbench-0.5.0-py3-none-any.whl` |
+| 产品/Runtime 版本 | `0.5.1`。标准纯 Python 通用 wheel 为 `dft_workbench-0.5.1-py3-none-any.whl` |
 | 交付流程 | 固定 wheelhouse 与两份干净源码快照 → 两份 sdist / 三份 wheel → hash 与库存审计 → 两路源码外安装 smoke |
 | 当前状态 | 产品实现与验收边界以 [P0_STATUS](P0_STATUS.md) 为准；历史制品身份只适用于其冻结输入 |
 
-本页定义可复现构建与洁净交付流程。对应版本的制品证据见 [P0_STATUS](P0_STATUS.md)。核心、MCP 和 starter 的安装验证使用锁定依赖。Sumo、OCR 和真实算例各有独立环境与验证记录。
+本页定义可复现构建与洁净交付流程。上一公开正式版本为 [v0.5.0](https://github.com/dlam12138/DFT-Workbench/releases/tag/v0.5.0)；对应版本的制品证据与 SHA-256 见外置 release manifest 与 GitHub Release `SHA256SUMS.txt`（[P0_STATUS](P0_STATUS.md)）。核心、MCP 和 starter 的安装验证使用锁定依赖。Sumo、OCR 和真实算例各有独立环境与验证记录。
 
 > [!NOTE]
 > 本机宿主、源码运行与构建支持原生 Windows、Linux 与 macOS（CPython 3.13）；远端 Slurm 由本机 OpenSSH 连接 POSIX/Bash 站点，见[作业工作流](COMPUTE_JOBS.md)与 [ADR 0026](adr/0026-cross-platform-local-host.md)。
@@ -97,7 +97,7 @@ $dftwInstallRoot = Join-Path $env:TEMP "dftw-install"
 $dftwStarterHome = Join-Path $env:TEMP "dftw-starter"
 $dftwPython = Join-Path $dftwInstallRoot "Scripts/python.exe"
 $dftwWheelhouse = "path/to/wheelhouse"
-$dftwWheel = "path/to/dft_workbench-0.5.0-py3-none-any.whl"
+$dftwWheel = "path/to/dft_workbench-0.5.1-py3-none-any.whl"
 $dftwSmokeLock = "path/to/requirements-smoke.lock"
 py -3.13 -m venv $dftwInstallRoot
 & $dftwPython -I -m pip install --no-index --find-links $dftwWheelhouse --require-hashes -r $dftwSmokeLock

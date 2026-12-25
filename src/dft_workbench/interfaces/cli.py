@@ -36,6 +36,9 @@ from .cli_compute import (
     _cmd_compute_list_scan_reports as _cmd_compute_list_scan_reports,
 )
 from .cli_compute import (
+    _cmd_compute_reassign as _cmd_compute_reassign,
+)
+from .cli_compute import (
     _cmd_compute_settings as _cmd_compute_settings,
 )
 from .cli_compute import (

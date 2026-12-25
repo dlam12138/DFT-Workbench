@@ -11,7 +11,7 @@ from typing import Any
 from .elements import _ELEMENT_SYMBOLS
 from .parser.outcar import is_safe_version_token
 
-POLICY_VERSION = "vasp-comparison-r1.8"
+POLICY_VERSION = "vasp-comparison-r1.9"
 SCAN_PURPOSES = ("encut_convergence", "lattice_scan", "kmesh_convergence")
 PURPOSES = ("settings_audit", *SCAN_PURPOSES, "energy_ranking")
 ENERGY_QUANTITIES = (
@@ -338,13 +338,15 @@ def _verified_default_pbe_xc_projection(record: Mapping[str, Any], version: str 
     gga, gga_available = _request_value(record, "GGA")
     hybrid, hybrid_available = _request_value(record, "LHFCALC")
     hybrid_xml = _source_parameter(record, "LHFCALC", "xml_reported")
+    hybrid_request_nonhybrid = (
+        (hybrid_available and type(hybrid) is bool and hybrid is False)
+        or _request_proves_absent(record, "LHFCALC")
+    )
     if (
         not gga_available
         or not isinstance(gga, str)
         or gga.casefold() != "pe"
-        or not hybrid_available
-        or type(hybrid) is not bool
-        or hybrid is not False
+        or not hybrid_request_nonhybrid
         or hybrid_xml is None
         or not _parameter_source_is_bound(hybrid_xml)
         or hybrid_xml.get("present") is not True

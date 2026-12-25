@@ -95,6 +95,7 @@ class ComputeJobsService:
         job = None
         approval_state = "required"
         approved_at: str | None = None
+        reassigned_to: list[dict[str, Any]] = []
         ledger_path = self.context.config.home / LEDGER_FILENAME
         if ledger_path.is_file():
             ledger = ComputeLedger(self.context.config.home, read_only=True)
@@ -109,6 +110,26 @@ class ComputeJobsService:
                     ErrorCode.COMPUTE_PLAN_CHANGED,
                     "The local job record does not match the compute plan.",
                 )
+            reassignment = ledger.get_reassignment(run_id)
+            if reassignment is not None and (
+                plan.reassigned_from is None
+                or reassignment.source_run_id != plan.reassigned_from.source_run_id
+                or reassignment.target_profile_id != plan.profile_id
+            ):
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_PLAN_CHANGED,
+                    "The local reassignment record does not match the compute plan.",
+                )
+            reassigned_to = [
+                {
+                    "run_id": rec.new_run_id,
+                    "profile_id": rec.target_profile_id,
+                    "source_state": rec.source_state,
+                    "allow_active_source": rec.allow_active_source,
+                    "reassigned_at": rec.created_at,
+                }
+                for rec in ledger.list_reassignments_from(run_id)
+            ]
 
         config = load_compute_config(self.context.config.home)
         profile = config.profiles.get(plan.profile_id)
@@ -146,6 +167,10 @@ class ComputeJobsService:
             "observed_at": job.observed_at if job is not None else None,
             "last_error_code": job.last_error_code if job is not None else None,
             "result": job.result if job is not None else None,
+            "reassigned_from": (
+                plan.reassigned_from.model_dump(mode="json") if plan.reassigned_from is not None else None
+            ),
+            "reassigned_to": reassigned_to,
             "local_only": True,
         }
 

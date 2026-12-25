@@ -10,6 +10,7 @@ from ...core.registry import CommandRegistry
 from .bader import read_bader
 from .electronic import read_doscar, read_eigenval, read_electronic_context, read_procar
 from .ionic_frames import read_ionic_frames
+from .neb import read_neb
 from .services import ServiceResult, VaspService
 from .stage_handoff import check_stage_handoff
 from .static_terms import audit_static_terms
@@ -33,6 +34,7 @@ CAPABILITIES = [
     "read_doscar",
     "read_eigenval",
     "read_procar",
+    "read_neb",
     "check_stage_handoff",
 ]
 
@@ -136,6 +138,7 @@ def register(registry: CommandRegistry, context: PluginContext) -> None:
         description="Compare VASP calculations under an explicit scientific purpose and report evidence limits.",
     )
     registry.command("vasp.audit_static_terms", audit_static_terms, description="Audit neutral static energy terms before chemistry checks.")
+    registry.command("vasp.read_neb", read_neb, description="Read bounded VASP or VTST CI-NEB path images and forces.")
     registry.command("vasp.read_vibrations", read_vibrations, description="Read OUTCAR vibration modes.")
     registry.command("vasp.read_xdatcar", read_xdatcar, description="Read saved XDATCAR configurations.")
     registry.command("vasp.read_ionic_frames", read_ionic_frames, description="Read bounded OUTCAR ionic frames with energies, forces, stress, convergence, and dirty flags.")

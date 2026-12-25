@@ -16,6 +16,7 @@ from .geometry import Cell, ImageBudget, Vector, geometry_error, vector
 
 _READER = "vasp.read_xdatcar"
 _MAX_SELECTED = 131_072
+_MAX_LINKED_RAW_POSITIONS = 512_000
 _SHA = re.compile("[0-9a-f]{64}")
 
 
@@ -29,6 +30,17 @@ class Snapshot:
     configuration: int
     cell: Cell
     positions: list[Vector]
+
+
+@dataclass(frozen=True)
+class LoadedSegment:
+    segment_index: int
+    calculation_path: str
+    header: dict[str, Any]
+    source: dict[str, Any]
+    indices: list[int]
+    elements: list[str]
+    frames: list[Snapshot]
 
 
 def _page(context: PluginContext, params: dict, offset: int, identity: str | None) -> tuple[dict, list]:
@@ -104,12 +116,12 @@ def _validate(header: dict, params: dict) -> tuple[list[int], dict]:
 
 
 class Trajectory:
-    def __init__(self, context: PluginContext, params: dict) -> None:
+    def __init__(self, context: PluginContext, params: dict, *, budget: ImageBudget | None = None) -> None:
         self.context, self.params = context, params
         self.header, self.first = _page(context, params, 0, None)
         self.indices, self.source = _validate(self.header, params)
         self.elements: list[str] = []
-        self.budget = ImageBudget()
+        self.budget = budget if budget is not None else ImageBudget()
         pair = params.get("pair")
         if pair is not None and (pair[0] == pair[1] or any(i not in self.indices for i in pair)):
             raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Pair must name two different selected site indices.")
@@ -184,3 +196,113 @@ class Trajectory:
             yield Snapshot(index, number, cell, points)
         if next(blocks, None) is not None:
             raise _bad()
+
+
+def read_full_species(context: PluginContext, workspace_id: str, calculation_path: str) -> list[str]:
+    """Read the complete ordered element list across all atoms in frame 1 via public pages."""
+    req = {"workspace_id": workspace_id, "calculation_path": calculation_path, "start_frame": 1, "end_frame": 1}
+    header, rows = _page(context, req, 0, None)
+    _indices, _source = _validate(header, req)
+    labels: list[str] = []
+    offset = 0
+    block = 0
+    while True:
+        for row in rows:
+            if not isinstance(row, dict):
+                raise _bad()
+            expected_offset = 128 * block
+            if (
+                row.get("frame_index") != 1
+                or type(row.get("site_offset")) is not int
+                or row["site_offset"] != expected_offset
+                or not isinstance(row.get("elements"), list)
+                or any(not isinstance(s, str) or not re.fullmatch("[A-Z][a-z]?", s) for s in row["elements"])
+            ):
+                raise _bad()
+            labels.extend(row["elements"])
+            block += 1
+            offset += 1
+        if offset == header["total_rows"]:
+            break
+        next_header, rows = _page(context, req, offset, header["dataset_id"])
+        if next_header != header:
+            raise _bad()
+    if len(labels) != header["atom_count"]:
+        raise _bad()
+    return labels
+
+
+def load_segments(
+    context: PluginContext, params: dict[str, Any]
+) -> tuple[list[LoadedSegment], list[int], list[str], ImageBudget]:
+    """Load 2 to 16 explicit XDATCAR restart segments under shared budgets and full-species verification."""
+    raw_paths = params["segment_paths"]
+    if not isinstance(raw_paths, list) or not 2 <= len(raw_paths) <= 16:
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Provide 2 to 16 distinct segment_paths.")
+    normalized: list[str] = []
+    for raw in raw_paths:
+        if not isinstance(raw, str):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Each segment path must be a relative directory string.")
+        normalized.append(safe_relative_path(raw, allow_root=True).as_posix())
+    if len(set(normalized)) != len(normalized):
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "segment_paths must contain distinct calculation directories.")
+
+    budget = ImageBudget()
+    total_raw_positions = 0
+    total_selected_positions = 0
+    segments: list[LoadedSegment] = []
+    expected_atom_count: int | None = None
+    expected_full_species: list[str] | None = None
+    selected_indices: list[int] | None = None
+    selected_elements: list[str] | None = None
+    has_subset = "site_indices" in params
+
+    for seg_idx, seg_path in enumerate(normalized, start=1):
+        seg_params: dict[str, Any] = {
+            "workspace_id": params["workspace_id"],
+            "calculation_path": seg_path,
+            "start_frame": 1,
+            "periodic_axes": params["periodic_axes"],
+        }
+        if has_subset:
+            seg_params["site_indices"] = params["site_indices"]
+        if "pair" in params:
+            seg_params["pair"] = params["pair"]
+        track = Trajectory(context, seg_params, budget=budget)
+        total_raw_positions += track.header["frame_count"] * track.header["atom_count"]
+        if total_raw_positions > _MAX_LINKED_RAW_POSITIONS:
+            raise geometry_error("record_limit", "Linked XDATCAR segments exceed the total position limit.")
+        total_selected_positions += track.header["selected_frame_count"] * len(track.indices)
+        if total_selected_positions > _MAX_SELECTED:
+            raise geometry_error(
+                "trajectory_limit", "Select fewer segments, frames, or sites for linked geometry analysis."
+            )
+        seg_frames = list(track.frames())
+        full_species = (
+            read_full_species(context, params["workspace_id"], seg_path)
+            if has_subset
+            else list(track.elements)
+        )
+        if expected_atom_count is None:
+            expected_atom_count = track.header["atom_count"]
+            expected_full_species = full_species
+            selected_indices = list(track.indices)
+            selected_elements = list(track.elements)
+        elif track.header["atom_count"] != expected_atom_count or full_species != expected_full_species:
+            raise geometry_error(
+                "segment_species_mismatch",
+                "All linked XDATCAR segments must have identical atom counts and element order.",
+            )
+        segments.append(
+            LoadedSegment(
+                segment_index=seg_idx,
+                calculation_path=seg_path,
+                header=track.header,
+                source=track.source,
+                indices=list(track.indices),
+                elements=list(track.elements),
+                frames=seg_frames,
+            )
+        )
+    assert selected_indices is not None and selected_elements is not None
+    return segments, selected_indices, selected_elements, budget

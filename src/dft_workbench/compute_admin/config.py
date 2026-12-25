@@ -41,6 +41,8 @@ MAX_THREADS_PER_RANK = 256
 MAX_MEMORY_MIB_PER_NODE = 4_194_304
 MAX_WALLTIME_MIN = 525_600
 MAX_RESULT_MIB = 8192
+MIN_STACK_LIMIT_KIB = 8192
+MAX_STACK_LIMIT_KIB = 67_108_864
 
 
 class StrictModel(BaseModel):
@@ -100,6 +102,10 @@ class ComputeProfile(StrictModel):
         default=64_000, ge=1, le=MAX_MEMORY_MIB_PER_NODE, strict=True
     )
     max_walltime_min: int = Field(default=1440, ge=1, le=MAX_WALLTIME_MIN, strict=True)
+    mpi_launcher: Literal["srun", "mpirun"] = "srun"
+    env_setup_script: str | None = None
+    stack_limit: Literal["unlimited"] | int | None = None
+    accounting_mode: Literal["sacct", "scontrol_marker"] = "sacct"
     input_sets: dict[str, str] = Field(default_factory=dict)
     potcar_libraries: dict[str, str] = Field(default_factory=dict)
 
@@ -124,6 +130,20 @@ class ComputeProfile(StrictModel):
     @classmethod
     def _remote_path(cls, value: str) -> str:
         return _validate_remote_path(value)
+
+    @field_validator("env_setup_script")
+    @classmethod
+    def _env_setup_script(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_remote_path(value)
+
+    @field_validator("stack_limit", mode="before")
+    @classmethod
+    def _stack_limit(cls, value: Any) -> Literal["unlimited"] | int | None:
+        if value is None or value == "unlimited":
+            return value
+        if type(value) is int and MIN_STACK_LIMIT_KIB <= value <= MAX_STACK_LIMIT_KIB:
+            return value
+        raise ValueError("stack limit must be 'unlimited' or an integer KiB within bounds")
 
     @field_validator("known_hosts", "identity_file")
     @classmethod
@@ -349,30 +369,46 @@ def potcar_library_or_error(profile: ComputeProfile, library_id: str) -> str:
     return path
 
 
+def _add_runtime_snapshot_fields(snapshot: dict[str, Any], profile: ComputeProfile) -> dict[str, Any]:
+    # Preserve byte-identical digests for legacy profiles using default runtime settings.
+    if profile.mpi_launcher != "srun":
+        snapshot["mpi_launcher"] = profile.mpi_launcher
+    if profile.env_setup_script is not None:
+        snapshot["env_setup_script"] = profile.env_setup_script
+    if profile.stack_limit is not None:
+        snapshot["stack_limit"] = profile.stack_limit
+    if profile.accounting_mode != "sacct":
+        snapshot["accounting_mode"] = profile.accounting_mode
+    return snapshot
+
+
 def derived_profile_snapshot(
     profile: ComputeProfile, potcar_library_id: str, potcar_library_path: str
 ) -> dict[str, Any]:
     """The exact profile/POTCAR-library fields a schema-4.0 plan and approval bind to."""
-    return {
-        "account": profile.account,
-        "host": profile.host,
-        "identity_file": None if profile.identity_file is None else str(profile.identity_file),
-        "known_hosts": str(profile.known_hosts),
-        "max_memory_mib_per_node": profile.max_memory_mib_per_node,
-        "max_mpi_ranks": profile.max_mpi_ranks,
-        "max_nodes": profile.max_nodes,
-        "max_result_mib": profile.max_result_mib,
-        "max_threads_per_rank": profile.max_threads_per_rank,
-        "max_walltime_min": profile.max_walltime_min,
-        "partition": profile.partition,
-        "port": profile.port,
-        "potcar_library_id": potcar_library_id,
-        "potcar_library_path": potcar_library_path,
-        "remote_run_root": profile.remote_run_root,
-        "timeout_seconds": profile.timeout_seconds,
-        "user": profile.user,
-        "vasp_executable": profile.vasp_executable,
-    }
+    return _add_runtime_snapshot_fields(
+        {
+            "account": profile.account,
+            "host": profile.host,
+            "identity_file": None if profile.identity_file is None else str(profile.identity_file),
+            "known_hosts": str(profile.known_hosts),
+            "max_memory_mib_per_node": profile.max_memory_mib_per_node,
+            "max_mpi_ranks": profile.max_mpi_ranks,
+            "max_nodes": profile.max_nodes,
+            "max_result_mib": profile.max_result_mib,
+            "max_threads_per_rank": profile.max_threads_per_rank,
+            "max_walltime_min": profile.max_walltime_min,
+            "partition": profile.partition,
+            "port": profile.port,
+            "potcar_library_id": potcar_library_id,
+            "potcar_library_path": potcar_library_path,
+            "remote_run_root": profile.remote_run_root,
+            "timeout_seconds": profile.timeout_seconds,
+            "user": profile.user,
+            "vasp_executable": profile.vasp_executable,
+        },
+        profile,
+    )
 
 
 def derived_config_digest(profile: ComputeProfile, potcar_library_id: str) -> str:
@@ -384,26 +420,29 @@ def derived_config_digest(profile: ComputeProfile, potcar_library_id: str) -> st
 
 def profile_snapshot(profile: ComputeProfile, input_set_id: str, input_set_path: str) -> dict[str, Any]:
     """The exact profile/input fields an approval and plan are bound to."""
-    return {
-        "account": profile.account,
-        "host": profile.host,
-        "identity_file": None if profile.identity_file is None else str(profile.identity_file),
-        "input_set_id": input_set_id,
-        "input_set_path": input_set_path,
-        "known_hosts": str(profile.known_hosts),
-        "max_memory_mib_per_node": profile.max_memory_mib_per_node,
-        "max_mpi_ranks": profile.max_mpi_ranks,
-        "max_nodes": profile.max_nodes,
-        "max_result_mib": profile.max_result_mib,
-        "max_threads_per_rank": profile.max_threads_per_rank,
-        "max_walltime_min": profile.max_walltime_min,
-        "partition": profile.partition,
-        "port": profile.port,
-        "remote_run_root": profile.remote_run_root,
-        "timeout_seconds": profile.timeout_seconds,
-        "user": profile.user,
-        "vasp_executable": profile.vasp_executable,
-    }
+    return _add_runtime_snapshot_fields(
+        {
+            "account": profile.account,
+            "host": profile.host,
+            "identity_file": None if profile.identity_file is None else str(profile.identity_file),
+            "input_set_id": input_set_id,
+            "input_set_path": input_set_path,
+            "known_hosts": str(profile.known_hosts),
+            "max_memory_mib_per_node": profile.max_memory_mib_per_node,
+            "max_mpi_ranks": profile.max_mpi_ranks,
+            "max_nodes": profile.max_nodes,
+            "max_result_mib": profile.max_result_mib,
+            "max_threads_per_rank": profile.max_threads_per_rank,
+            "max_walltime_min": profile.max_walltime_min,
+            "partition": profile.partition,
+            "port": profile.port,
+            "remote_run_root": profile.remote_run_root,
+            "timeout_seconds": profile.timeout_seconds,
+            "user": profile.user,
+            "vasp_executable": profile.vasp_executable,
+        },
+        profile,
+    )
 
 
 def config_digest(profile: ComputeProfile, input_set_id: str) -> str:
@@ -462,6 +501,11 @@ schema_version = "1.0"
 # max_threads_per_rank = 8
 # max_memory_mib_per_node = 64000
 # max_walltime_min = 1440
+# Optional site runtime adaptation (ADR 0031):
+# mpi_launcher = "srun"            # "srun" (default) or "mpirun"
+# env_setup_script = "/opt/intel/oneapi/setvars.sh"
+# stack_limit = 102400             # "unlimited" or integer KiB (8192..67108864)
+# accounting_mode = "sacct"        # "sacct" (default) or "scontrol_marker"
 #
 # [profiles.example.input_sets]
 # static = "/scratch/researcher/inputs/static"

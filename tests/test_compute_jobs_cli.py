@@ -61,6 +61,7 @@ def test_cli_parses_every_compute_verb() -> None:
     cases = {
         "init": cli._cmd_compute_init,
         "settings": cli._cmd_compute_settings,
+        "reassign": cli._cmd_compute_reassign,
         "approve": cli._cmd_compute_approve,
         "submit": cli._cmd_compute_submit,
         "sync": cli._cmd_compute_sync,
@@ -68,11 +69,19 @@ def test_cli_parses_every_compute_verb() -> None:
         "fetch": cli._cmd_compute_fetch,
     }
     for verb, handler in cases.items():
-        argv = ["compute", verb] if verb in {"init", "settings"} else ["compute", verb, RUN_ID]
+        if verb in {"init", "settings"}:
+            argv = ["compute", verb]
+        elif verb == "reassign":
+            argv = ["compute", verb, RUN_ID, "--to-profile", "site_b"]
+        else:
+            argv = ["compute", verb, RUN_ID]
         args = parser.parse_args(argv)
         assert args.func is handler
         if verb == "watch":
             assert args.run_ids == [RUN_ID]
+        elif verb == "reassign":
+            assert args.source_run_id == RUN_ID
+            assert args.target_profile_id == "site_b"
         elif verb not in {"init", "settings"}:
             assert args.run_id == RUN_ID
 

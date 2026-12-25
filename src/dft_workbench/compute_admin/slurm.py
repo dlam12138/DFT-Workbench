@@ -102,6 +102,7 @@ _MAX_PROFILE_TIMEOUT = 7200
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+_ENV_PATH_RE = re.compile(r"^/[A-Za-z0-9._+@%=:,-]+(?:/[A-Za-z0-9._+@%=:,-]+)*$")
 _POTCAR_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 _JOB_ID_RE = re.compile(r"^[0-9]{1,20}$")
 _CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -182,6 +183,9 @@ class _Settings:
     identity_file: str | None
     remote_run_root: str
     timeout_seconds: int
+    mpi_launcher: str = "srun"
+    env_setup_script: str | None = None
+    accounting_mode: str = "sacct"
 
 
 @dataclass(frozen=True)
@@ -216,10 +220,35 @@ class SlurmSSH:
             raise WorkbenchError("CONFIG_INVALID", "The input and run directories must be separate.")
         if not isinstance(partition, str) or not _NAME_RE.fullmatch(partition):
             raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
-        check_names = _CHECK_FIELDS if input_path else _CHECK_SITE_FIELDS
+        check_list = ["run_root"]
+        if input_path:
+            check_list.extend(["input_dir", *_CHECK_INPUTS])
+        check_list.append("vasp_executable")
+        if self._settings.env_setup_script is not None:
+            check_list.append("env_setup_script")
+        check_list.extend(["bash", "sha256sum", "sbatch"])
+        check_list.append("mpirun" if self._settings.mpi_launcher == "mpirun" else "srun")
+        check_list.extend(["partition_up", "queue_query"])
+        check_list.append("scontrol" if self._settings.accounting_mode == "scontrol_marker" else "accounting_query")
+        check_names = tuple(check_list)
         keys = {"status", *check_names}
+        args = [root, input_path, vasp, partition, self._settings.user]
+        if (
+            self._settings.mpi_launcher != "srun"
+            or self._settings.env_setup_script is not None
+            or self._settings.accounting_mode != "sacct"
+        ):
+            args.extend(
+                [
+                    self._settings.mpi_launcher,
+                    self._settings.env_setup_script or "",
+                    self._settings.accounting_mode,
+                ]
+            )
         stdout = self._call(
-            _CHECK_REMOTE, [root, input_path, vasp, partition, self._settings.user], stdout_limit=_MAX_OPERATION_BYTES
+            _CHECK_REMOTE,
+            args,
+            stdout_limit=_MAX_OPERATION_BYTES,
         )
         fields = _parse_fields(stdout, "CHECK", keys)
         _require_exact_keys(fields, keys)
@@ -382,9 +411,12 @@ class SlurmSSH:
     def status(self, run_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
         run = _require_run_id(run_id)
         job_id, cluster = _require_receipt(receipt)
+        args = [self._settings.remote_run_root, run, "STATUS", job_id, cluster]
+        if self._settings.accounting_mode != "sacct":
+            args.append(self._settings.accounting_mode)
         stdout = self._call(
             _STATUS_REMOTE,
-            [self._settings.remote_run_root, run, "STATUS", job_id, cluster],
+            args,
             stdout_limit=_MAX_OPERATION_BYTES,
         )
         base_fields = {"status", "source", "state", "exit_code"}
@@ -401,7 +433,12 @@ class SlurmSSH:
         has_pending_fields = not _PENDING_FIELDS.isdisjoint(fields)
         _require_exact_keys(fields, base_fields | _PENDING_FIELDS if has_pending_fields else base_fields)
         source = fields["source"]
-        if source not in {"queue", "accounting", "none", "ambiguous"}:
+        allowed_sources = (
+            {"queue", "scontrol", "marker", "none", "ambiguous"}
+            if self._settings.accounting_mode == "scontrol_marker"
+            else {"queue", "accounting", "none", "ambiguous"}
+        )
+        if source not in allowed_sources:
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
         if has_pending_fields and (source != "queue" or fields["state"] != "PENDING"):
             raise WorkbenchError(COMPUTE_RESULT_INVALID, _RESULT_INVALID_MESSAGE)
@@ -550,6 +587,18 @@ def _validate_profile(profile: object) -> _Settings:
         raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= _MAX_PROFILE_TIMEOUT:
         raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
+    mpi_launcher = getattr(profile, "mpi_launcher", "srun")
+    env_setup_script = getattr(profile, "env_setup_script", None)
+    accounting_mode = getattr(profile, "accounting_mode", "sacct")
+    if not isinstance(mpi_launcher, str) or mpi_launcher not in {"srun", "mpirun"}:
+        raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
+    if not isinstance(accounting_mode, str) or accounting_mode not in {"sacct", "scontrol_marker"}:
+        raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
+    clean_env_setup = (
+        None if env_setup_script is None else _validate_remote_path(env_setup_script, profile_error=True)
+    )
+    if clean_env_setup is not None and _ENV_PATH_RE.fullmatch(clean_env_setup) is None:
+        raise WorkbenchError("CONFIG_INVALID", _PROFILE_MESSAGE)
     root = _validate_remote_path(remote_run_root, profile_error=True)
     known_hosts_path = _require_ssh_file(known_hosts)
     identity_path = None if identity_file is None else _require_ssh_file(identity_file)
@@ -561,6 +610,9 @@ def _validate_profile(profile: object) -> _Settings:
         identity_file=identity_path,
         remote_run_root=root,
         timeout_seconds=timeout_seconds,
+        mpi_launcher=mpi_launcher,
+        env_setup_script=clean_env_setup,
+        accounting_mode=accounting_mode,
     )
 
 

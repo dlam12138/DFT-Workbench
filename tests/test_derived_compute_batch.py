@@ -47,6 +47,7 @@ from dft_workbench.workflows import (
     prepare_workflow,
     review_workflow,
     run_workflow,
+    verify_workflow_task,
 )
 from dft_workbench.workspace_layout import init_user_workspace
 
@@ -476,7 +477,7 @@ def test_closed_loop_derived_inputs_to_batch_slurm_and_scan_report(tmp_path: Pat
     verified_report = verify_scan_report(config, "gaas-derived-encut", verify_inputs=True)
     assert verified_report["input_archives"] == "verified"
 
-    # Link verified schema-4.0 run into a downstream workflow task.
+    # Link all 3 verified schema-4.0 runs into a single downstream workflow task (draft -> fetched -> fetched).
     downstream = RelaxToStaticSpec(
         workspace_id=WORKSPACE_ID,
         task_name="downstream-link",
@@ -484,14 +485,22 @@ def test_closed_loop_derived_inputs_to_batch_slurm_and_scan_report(tmp_path: Pat
         static_path="gaas2",
     )
     prepare_workflow(config, spec=downstream)
-    linked = link_compute_run(
-        config,
-        workspace_id=WORKSPACE_ID,
-        task_name="downstream-link",
-        run_id=first_rid,
-        compute_service=service,
-    )
-    assert linked["linked_compute_runs"][0]["schema_version"] == "4.0"
+    linked: dict[str, Any] = {}
+    for rid in run_ids:
+        linked = link_compute_run(
+            config,
+            workspace_id=WORKSPACE_ID,
+            task_name="downstream-link",
+            run_id=rid,
+            compute_service=service,
+        )
+    assert len(linked["linked_compute_runs"]) == 3
+    assert [item["run_id"] for item in linked["linked_compute_runs"]] == run_ids
+    assert all(item["schema_version"] == "4.0" for item in linked["linked_compute_runs"])
+    verified_downstream = verify_workflow_task(config, WORKSPACE_ID, "downstream-link")
+    assert verified_downstream["verified"] is True
+    assert verified_downstream["state"] == "fetched"
+    assert verified_downstream["events_verified"] == 4
     assert (plans_root(config.security.output_root) / first_rid / "plan.json").is_file()
 
 

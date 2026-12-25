@@ -228,6 +228,29 @@ description = "Periodic lattice vectors. Use ab for a slab with nonperiodic c or
 enum = ["abc", "ab", "ac", "bc", "a", "b", "c", "none"]
 default = "abc"
 
+[tools."structure_analysis.trajectory".parameters.segment_paths]
+type = "array"
+description = "Optional ordered list of 2 to 16 distinct calculation directories to link as explicit XDATCAR restart segments. Cannot be combined with a non-root calculation_path."
+min_items = 2
+max_items = 16
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."structure_analysis.trajectory".parameters.seam_overlap_tolerance_a]
+type = "number"
+description = "Maximum per-site Cartesian shift in angstrom to classify a restart seam as overlap_duplicate (multi-segment mode only; defaults to 0.0001)."
+minimum = 0
+maximum = 1
+
+[tools."structure_analysis.trajectory".parameters.deduplicate_overlap]
+type = "boolean"
+description = "When linking segment_paths, drop the leading boundary frame of the next segment only if the seam is verified overlap_duplicate."
+default = false
+
+[tools."structure_analysis.trajectory".parameters.check_site_exchange]
+type = "boolean"
+description = "Verify intermediate saved-frame transitions and endpoints with exact like-element minimum-squared-distance assignment to distinguish smooth exchanges from step relabeling."
+default = false
+
 [tools."structure_analysis.trajectory".parameters.offset]
 type = "integer"
 description = "Zero-based row offset. Use next_offset and the previous dataset_id for continuation."

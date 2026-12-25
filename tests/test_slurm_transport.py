@@ -1857,3 +1857,365 @@ def test_local_malicious_paths_are_rejected_before_execution(local_env: LocalEnv
         transport.submit(RUN_ID, local_env.root + "/" + RUN_ID, b"#!/bin/sh\n")
     assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._ARGUMENT_MESSAGE)
     assert not local_env.counter.exists() or local_env.counter.read_bytes() == b""
+
+
+# ---------------------------------------------------------------------------
+# ADR 0031: Slurm site runtime adaptation (protocol + local POSIX shell)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RuntimeProfile(Profile):
+    mpi_launcher: str = "srun"
+    env_setup_script: str | None = None
+    accounting_mode: str = "sacct"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"mpi_launcher": "mpiexec"},
+        {"mpi_launcher": ["mpirun"]},
+        {"env_setup_script": "relative/setvars.sh"},
+        {"env_setup_script": "/opt/bad path/setvars.sh"},
+        {"accounting_mode": "outcar"},
+        {"accounting_mode": {}},
+    ],
+)
+def test_validate_profile_rejects_bad_runtime_adaptation(tmp_path: Path, overrides: dict[str, object]) -> None:
+    base = make_profile(tmp_path)
+    profile = RuntimeProfile(
+        host=base.host,
+        user=base.user,
+        port=base.port,
+        known_hosts=base.known_hosts,
+        identity_file=base.identity_file,
+        remote_run_root=base.remote_run_root,
+        timeout_seconds=base.timeout_seconds,
+        **overrides,  # type: ignore[arg-type]
+    )
+    with pytest.raises(WorkbenchError) as excinfo:
+        slurm.SlurmSSH(profile)
+    assert_static_error(excinfo, "CONFIG_INVALID", slurm._PROFILE_MESSAGE)
+
+
+@pytest.mark.parametrize("source", ["scontrol", "marker"])
+def test_default_sacct_mode_rejects_scontrol_and_marker_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    serve(monkeypatch, status_response(source, "COMPLETED", "0:0"))
+    with pytest.raises(WorkbenchError) as excinfo:
+        slurm.SlurmSSH(make_profile(tmp_path)).status(RUN_ID, {"job_id": "7001", "cluster": None})
+    assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
+
+
+@pytest.mark.parametrize(
+    ("source", "slurm_state", "exit_code", "expected_state"),
+    [
+        ("scontrol", "COMPLETED", "0:0", "completed"),
+        ("scontrol", "FAILED", "1:0", "failed"),
+        ("scontrol", "TIMEOUT", "0:15", "failed"),
+        ("scontrol", "OUT_OF_MEMORY", "0:9", "failed"),
+        ("marker", "COMPLETED", "0:0", "completed"),
+        ("marker", "FAILED", "139:0", "failed"),
+    ],
+)
+def test_scontrol_marker_mode_accepts_and_maps_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    slurm_state: str,
+    exit_code: str,
+    expected_state: str,
+) -> None:
+    base = make_profile(tmp_path)
+    profile = RuntimeProfile(
+        host=base.host,
+        user=base.user,
+        port=base.port,
+        known_hosts=base.known_hosts,
+        identity_file=base.identity_file,
+        remote_run_root=base.remote_run_root,
+        timeout_seconds=base.timeout_seconds,
+        accounting_mode="scontrol_marker",
+    )
+    serve(monkeypatch, status_response(source, slurm_state, exit_code))
+    observed = slurm.SlurmSSH(profile).status(RUN_ID, {"job_id": "7001", "cluster": None})
+    assert observed == {"state": expected_state, "slurm_state": slurm_state, "exit_code": exit_code}
+
+
+def _runtime_local_profile(
+    local_env: LocalEnv,
+    *,
+    mpi_launcher: str = "srun",
+    env_setup_script: str | None = None,
+    accounting_mode: str = "sacct",
+) -> RuntimeProfile:
+    base = local_env.profile
+    return RuntimeProfile(
+        host=base.host,
+        user=base.user,
+        port=base.port,
+        known_hosts=base.known_hosts,
+        identity_file=base.identity_file,
+        remote_run_root=base.remote_run_root,
+        timeout_seconds=base.timeout_seconds,
+        mpi_launcher=mpi_launcher,
+        env_setup_script=env_setup_script,
+        accounting_mode=accounting_mode,
+    )
+
+
+def _write_scontrol(bin_path: Path, body: str) -> None:
+    write_tool(bin_path, "scontrol", body)
+
+
+@pytest.mark.subprocess
+@pytest_local
+def test_local_site_check_mpirun_env_setup_and_scontrol_marker(local_env: LocalEnv) -> None:
+    env = local_env
+    write_tool(env.bin_path, "sinfo", "printf 'compute|up\\n'\n")
+    write_tool(env.bin_path, "scontrol", "exit 0\n")
+    for name in ("vasp_std",):
+        write_tool(env.bin_path, name, 'echo launched >> "$DFTW_COUNTER"\n')
+
+    env_dir = env.base.parent / "oneapi"
+    env_dir.mkdir()
+    mpirun_dir = env_dir / "mpi-bin"
+    mpirun_dir.mkdir()
+    write_tool(mpirun_dir, "mpirun", 'echo launched >> "$DFTW_COUNTER"\n')
+    env_script = env_dir / "setvars.sh"
+    # Reference an unset variable to prove set +u is active, and emit noise to ensure check stdout stays clean.
+    env_script.write_bytes(
+        (
+            "echo ':: initializing oneAPI environment ...'\n"
+            '_probe="${DFTW_DEFINITELY_UNSET_VAR}"\n'
+            f'export PATH="{posix_path(mpirun_dir)}:$PATH"\n'
+        ).encode()
+    )
+    env_script_posix = posix_path(env_script)
+    profile = _runtime_local_profile(
+        env,
+        mpi_launcher="mpirun",
+        env_setup_script=env_script_posix,
+        accounting_mode="scontrol_marker",
+    )
+    checks = LocalSSH(profile).check(None, posix_path(env.bin_path / "vasp_std"), "compute")
+    assert checks == {
+        "run_root": "ok",
+        "vasp_executable": "ok",
+        "env_setup_script": "ok",
+        "bash": "ok",
+        "sha256sum": "ok",
+        "sbatch": "ok",
+        "mpirun": "ok",
+        "partition_up": "ok",
+        "queue_query": "ok",
+        "scontrol": "ok",
+    }
+    assert env.counter.read_bytes() == b""
+
+    # Symlinked env_setup_script must fail both checks without running.
+    link_script = env_dir / "setvars-link.sh"
+    link_script.symlink_to(env_script)
+    bad_profile = _runtime_local_profile(
+        env,
+        mpi_launcher="mpirun",
+        env_setup_script=posix_path(link_script),
+        accounting_mode="scontrol_marker",
+    )
+    bad_checks = LocalSSH(bad_profile).check(None, posix_path(env.bin_path / "vasp_std"), "compute")
+    assert bad_checks["env_setup_script"] == "failed"
+    assert bad_checks["mpirun"] == "failed"
+
+    # Missing mpirun and scontrol must report failed independently.
+    missing_script = env_dir / "empty-env.sh"
+    missing_script.write_bytes(b"export DFTW_EMPTY_ENV=1\n")
+    (env.bin_path / "scontrol").unlink()
+    miss_profile = _runtime_local_profile(
+        env,
+        mpi_launcher="mpirun",
+        env_setup_script=posix_path(missing_script),
+        accounting_mode="scontrol_marker",
+    )
+    miss_checks = LocalSSH(miss_profile).check(None, posix_path(env.bin_path / "vasp_std"), "compute")
+    assert miss_checks["env_setup_script"] == "ok"
+    assert miss_checks["mpirun"] == "failed"
+    assert miss_checks["scontrol"] == "failed"
+
+
+@pytest.mark.subprocess
+@pytest_local
+def test_local_status_scontrol_marker_matrix(local_env: LocalEnv) -> None:
+    env = local_env
+    run_local_submit(env)
+    run_dir = env.root_path / RUN_ID
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    profile = _runtime_local_profile(env, accounting_mode="scontrol_marker")
+    transport = LocalSSH(profile)
+    receipt = {"job_id": "7001", "cluster": None}
+
+    def write_marker(exit_code: str, *, run_id: str = RUN_ID, job_id: str = "7001") -> None:
+        (run_dir / "dftw.exit").write_bytes(
+            f"DFTW-SLURM-EXIT-1\nrun_id={run_id}\njob_id={job_id}\nexit_code={exit_code}\n".encode("ascii")
+        )
+
+    # 1. Terminal states via scontrol --local
+    for st, ec, expected in (
+        ("COMPLETED", "0:0", "completed"),
+        ("TIMEOUT", "0:15", "failed"),
+        ("OUT_OF_MEMORY", "0:9", "failed"),
+        ("FAILED", "2:0", "failed"),
+    ):
+        _write_scontrol(
+            env.bin_path,
+            'test "$1" = "--local" && test "$2" = "show" && test "$3" = "job" && test "$4" = "-o" && test "$5" = "7001" || exit 9\n'
+            f"printf 'JobId=7001 JobName=dftw-{RUN_ID} UserId={me}(1000) JobState={st} ExitCode={ec}\\n'\n",
+        )
+        assert transport.status(RUN_ID, receipt) == {"state": expected, "slurm_state": st, "exit_code": ec}
+
+    # 2. Named cluster uses singular --cluster=<name>
+    _write_scontrol(
+        env.bin_path,
+        'test "$1" = "--cluster=lab" && test "$5" = "7001" || exit 9\n'
+        f"printf 'JobId=7001 JobName=dftw-{RUN_ID} UserId={me}(1000) JobState=COMPLETED ExitCode=0:0\\n'\n",
+    )
+    (run_dir / "submit.receipt").write_bytes(
+        f"DFTW-SLURM-RECEIPT-1\nrun_id={RUN_ID}\njob_id=7001\ncluster=lab\n".encode("ascii")
+    )
+    assert transport.status(RUN_ID, {"job_id": "7001", "cluster": "lab"}) == {
+        "state": "completed",
+        "slurm_state": "COMPLETED",
+        "exit_code": "0:0",
+    }
+    (run_dir / "submit.receipt").write_bytes(
+        f"DFTW-SLURM-RECEIPT-1\nrun_id={RUN_ID}\njob_id=7001\ncluster=\n".encode("ascii")
+    )
+
+    # 3. Non-terminal state via scontrol maps to running/queue
+    _write_scontrol(
+        env.bin_path,
+        f"printf 'JobId=7001 JobName=dftw-{RUN_ID} UserId={me}(1000) JobState=COMPLETING ExitCode=0:0\\n'\n",
+    )
+    assert transport.status(RUN_ID, receipt) == {"state": "running", "slurm_state": "COMPLETING", "exit_code": None}
+
+    # 4. Foreign UserId or JobName -> unknown (ambiguous)
+    _write_scontrol(
+        env.bin_path,
+        f"printf 'JobId=7001 JobName=dftw-{RUN_ID} UserId=other(2000) JobState=COMPLETED ExitCode=0:0\\n'\n",
+    )
+    assert transport.status(RUN_ID, receipt) == {"state": "unknown", "slurm_state": None, "exit_code": None}
+
+    # 5. scontrol COMPLETED 0:0 contradicted by marker 1:0 -> unknown (ambiguous)
+    _write_scontrol(
+        env.bin_path,
+        f"printf 'JobId=7001 JobName=dftw-{RUN_ID} UserId={me}(1000) JobState=COMPLETED ExitCode=0:0\\n'\n",
+    )
+    write_marker("1:0")
+    assert transport.status(RUN_ID, receipt) == {"state": "unknown", "slurm_state": None, "exit_code": None}
+
+    # 6. scontrol purged after MinJobAge -> fallback to valid marker
+    _write_scontrol(env.bin_path, "exit 1\n")
+    write_marker("0:0")
+    assert transport.status(RUN_ID, receipt) == {"state": "completed", "slurm_state": "COMPLETED", "exit_code": "0:0"}
+    write_marker("139:0")
+    assert transport.status(RUN_ID, receipt) == {"state": "failed", "slurm_state": "FAILED", "exit_code": "139:0"}
+
+    # 7. Purged and missing marker -> unknown
+    (run_dir / "dftw.exit").unlink()
+    assert transport.status(RUN_ID, receipt) == {"state": "unknown", "slurm_state": None, "exit_code": None}
+
+    # 8. Malformed, truncated, wrong-identity, and symlinked markers -> COMPUTE_RESULT_INVALID
+    bad_markers = [
+        f"DFTW-SLURM-EXIT-1\nrun_id={OTHER_RUN_ID}\njob_id=7001\nexit_code=0:0\n".encode("ascii"),
+        f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=9999\nexit_code=0:0\n".encode("ascii"),
+        f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=7001\nexit_code=0:0".encode("ascii"),
+        f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=7001\nexit_code=:0\n".encode("ascii"),
+        f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=7001\nexit_code=0:\n".encode("ascii"),
+        f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=7001\nexit_code=0:0:0\n".encode("ascii"),
+        b"not a marker\n",
+    ]
+    for raw in bad_markers:
+        (run_dir / "dftw.exit").write_bytes(raw)
+        with pytest.raises(WorkbenchError) as excinfo:
+            transport.status(RUN_ID, receipt)
+        assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
+
+    target = run_dir / "real.exit"
+    target.write_bytes(f"DFTW-SLURM-EXIT-1\nrun_id={RUN_ID}\njob_id=7001\nexit_code=0:0\n".encode("ascii"))
+    (run_dir / "dftw.exit").unlink()
+    (run_dir / "dftw.exit").symlink_to(target)
+    with pytest.raises(WorkbenchError) as excinfo:
+        transport.status(RUN_ID, receipt)
+    assert_static_error(excinfo, slurm.COMPUTE_RESULT_INVALID, slurm._RESULT_INVALID_MESSAGE)
+
+
+@pytest.mark.subprocess
+@pytest_local
+def test_local_rendered_script_writes_valid_marker_for_status(local_env: LocalEnv) -> None:
+    from dft_workbench.compute_admin.config import ComputeProfile
+    from dft_workbench.compute_admin.plans import PlanResources, render_script
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required to execute rendered Slurm script.")
+    env = local_env
+    run_local_submit(env)
+    run_dir = env.root_path / RUN_ID
+    env_dir = env.base.parent / "oneapi-exec"
+    env_dir.mkdir()
+    mpirun_dir = env_dir / "mpi"
+    mpirun_dir.mkdir()
+    fake_vasp = env_dir / "vasp_std"
+    fake_vasp.write_bytes(b'#!/bin/bash\nexit "${DFTW_FAKE_VASP_RC:-0}"\n')
+    fake_vasp.chmod(0o755)
+    write_tool(
+        mpirun_dir,
+        "mpirun",
+        'test "$1" = "-np" && test "$2" = "2" || exit 9\nshift 2\nexec "$@"\n',
+    )
+    env_script = env_dir / "setvars.sh"
+    env_script.write_bytes(
+        (
+            '_ignored="${DFTW_UNSET_IN_SETVARS}"\n'
+            f'export PATH="{posix_path(mpirun_dir)}:$PATH"\n'
+            "cd /tmp\n"
+        ).encode()
+    )
+    compute_profile = ComputeProfile.model_validate(
+        {
+            "host": "login.example.test",
+            "user": "alice",
+            "known_hosts": str(env.profile.known_hosts),
+            "remote_run_root": posix_path(env_dir),
+            "partition": "compute",
+            "vasp_executable": posix_path(fake_vasp),
+            "mpi_launcher": "mpirun",
+            "env_setup_script": posix_path(env_script),
+            "stack_limit": 8192,
+            "accounting_mode": "scontrol_marker",
+        }
+    )
+    resources = PlanResources(nodes=1, mpi_ranks=2, threads_per_rank=1, memory_mib_per_node=1024, walltime_min=10)
+    script_bytes = render_script(compute_profile, resources, RUN_ID)
+    script_path = run_dir / "job.sh"
+    script_path.write_bytes(script_bytes)
+    _write_scontrol(env.bin_path, "exit 1\n")
+    transport = LocalSSH(_runtime_local_profile(env, mpi_launcher="mpirun", env_setup_script=posix_path(env_script), accounting_mode="scontrol_marker"))
+
+    for rc, expected_state, expected_exit in ((0, "completed", "0:0"), (2, "failed", "2:0")):
+        completed = subprocess.run(
+            [bash, str(script_path)],
+            cwd=run_dir,
+            env={**os.environ, "SLURM_JOB_ID": "7001", "DFTW_FAKE_VASP_RC": str(rc)},
+            capture_output=True,
+            timeout=30,
+        )
+        assert completed.returncode == rc, completed.stderr
+        assert (run_dir / "dftw.exit").is_file()
+        assert not (run_dir / ".dftw.exit.tmp").exists()
+        assert transport.status(RUN_ID, {"job_id": "7001", "cluster": None}) == {
+            "state": expected_state,
+            "slurm_state": expected_state.upper(),
+            "exit_code": expected_exit,
+        }

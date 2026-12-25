@@ -182,7 +182,7 @@ OUTCAR 依迭代行、能量汇总标题及重新开始的能量标签顺序识�
 另含 `ionic_step_index`、`ionic_step_count` 和 `ionic_step_sequence_complete`。
 来源对齐检查同时保留各侧标签数和离子步数，物理步的末步序号及完整序列用于判定能量是否可对齐。
 
-当前比较策略为 `vasp-comparison-r1.8`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
+当前比较策略为 `vasp-comparison-r1.9`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
 网格保留从 `KPOINTS` 核验的偏移。偏移无法核验时，`kpts_shift` 为 null，固定采样签名为未知。
 
 ### 能量定义
@@ -408,6 +408,10 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
 - 保存帧可能跳过中间运动。不能据序号推断步长、时长或扩散系数，`elapsed_time_fs` 为空。
   见 [ADR 0020](adr/0020-xdatcar.md) 与[资源限制](SECURITY.md#只读结构分析)。
 
+**显式多段重启衔接（`trajectory-2`，[ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md)）**：传入 `segment_paths`（2–16 个互异目录）时输出 `layout_version="trajectory-2"`、`source_files[]`、`source_dataset_ids[]`，逐行附加 `segment_index` 与 `segment_frame_index`（均从 1 起），`configuration_interval` 与 `elapsed_time_fs` 固定为 `null`。`segment_continuity` 汇总 `segment_count`、`seam_overlap_tolerance_A`、`deduplicate_overlap`、`segments[]` 及 `seams[]`；每处接缝含 `continuity_status`（`overlap_duplicate|continued_step|cell_change_at_seam|ambiguous_seam`）、`deduplicated`、`duplicate_source_sha256`、`configuration_relation`（`monotonic_continued|repeated_boundary_number|restarted_from_1|reset_or_nonmonotonic`）、`cell_changed`、`lattice_max_diff_A`、`volume_delta_A3`、`max_shift_A`、`rms_shift_A`、`ambiguous_sites` 与 `seam_step_frame_index`。
+
+**中间帧原子交换核验（`check_site_exchange=true`）**：单段与多段模式均附加 `site_exchange_check`（`method="intermediate_frame_minimum_squared_distance_v1"`、`scope="all_sites"|"selected_sites"`、`steps_checked`、`reassignment_step_count`、`ambiguous_step_count`、`reassignment_events[]`、`events_truncated`、`ambiguous_step_frames[]`、`ambiguous_elements[]`、`tracked_endpoint_cycles`、`endpoint_check`、`variable_cell`）以及逐行 `exchange_step`（首帧为 `null`）。`verdict` 取六值：`not_applicable`（< 2 帧）、`ambiguous_intermediate_step`、`step_reassignment_detected`、`physical_exchange_supported`、`endpoint_ambiguous_steps_consistent` 或 `no_exchange_detected`。`reassignment_events[]` 与 `ambiguous_step_frames[]` 各最多保留 64 项，标记 `at_segment_seam`。明确不提供任何物理时间推断或扩散系数拟合。
+
 ## 离子帧读取
 
 `ionic-frames-1` 按离子步流式解析单个 `OUTCAR`（见 [ADR 0027](adr/0027-vasp-mlip-extxyz-export.md)），
@@ -482,8 +486,12 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
   `ideal_gas` 逐项列能量、pV = kᵦT、各熵及总熵。焓校正为 U + (5+r)kᵦT/2，r 为转动秩。
   `gibbs_correction_eV` 为焓校正减去 T 乘总熵，电子熵为 kᵦ ln g。
 
-电子能、完整 Gibbs 能和溶剂校正缺失时均为 null。没有频率缩放、自动截低频、
-晶体声子态密度积分或跨计算的自由能组合。见 [ADR 0019](adr/0019-vibration-thermochemistry.md)。
+电子能、完整 Gibbs 能和溶剂校正缺失时均为 null。没有频率缩放、晶体声子态密度积分或隐式溶剂化。
+可选可空参数 `low_frequency_cutoff_cm_inverse`（1–500 cm⁻¹，见 [ADR 0032](adr/0032-catalysis-ts-spin-free-energy.md)）
+启用 Truhlar 低频熵底：仅在振动熵求和中使用 `max(εᵢ, ε_cut)` 替代低于阈值的正实频量子，保持 `zpe_eV`、
+`thermal_vibrational_energy_eV`、`vibrational_internal_energy_eV`、`vibrational_heat_capacity_eV_per_K`
+与 `vibrations` 原有七键不变，并在响应顶层报告 `low_frequency_cutoff_cm_inverse`、`low_frequency_treatment`、
+`clamped_low_frequency_modes` 与 `unclamped_vibrational_entropy_eV_per_K`。零频与虚频仍严格阻断。见 [ADR 0019](adr/0019-vibration-thermochemistry.md)。
 
 ## 静态能量与催化分析
 
@@ -498,7 +506,7 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
 | 检查 | 当前条件 |
 |---|---|
 | 版本及静态 | 单次 OUTCAR 运行，XML 和 OUTCAR 精确版本相同。复用 R1 的默认 PBE 证据，当前要求 6.4.3 或 6.5.0 分支。NSW=0、IBRION=−1、单离子步、OUTCAR 与 XML 均电子收敛、离子为 not_applicable、作业完成。已识别的 OUTCAR 警告和错误须先核查。 |
-| 参数 | 复用 R1 的参数与来源一致性检查，另核对 INCAR 和 XML 回显、请求截断能和 XML 执行 ENMAX。要求显式 GGA=PE、LHFCALC=false、ALGO=Normal，执行 IALGO=38、ISPIN=1、NUPDOWN=−1、ISMEAR=0、SIGMA>0 和自洽电荷。U、杂化、SOC、非共线、活动色散或偶极等分支不放行。 |
+| 参数 | 复用 R1 的参数与来源一致性检查，另核对 INCAR 和 XML 回显、请求截断能和 XML 执行 ENMAX。要求显式 GGA=PE、ALGO=Normal，且已绑定解析的 INCAR 显式设 LHFCALC=false 或省略 LHFCALC 并配已绑定 XML 执行报告 LHFCALC=false，执行 IALGO=38、ISPIN=1、NUPDOWN=−1、ISMEAR=0、SIGMA>0 和自洽电荷。U、杂化、SOC、非共线、活动色散或偶极等分支不放行。 |
 | 能量 | OUTCAR 与 XML 必须有末步一致的同定义能量，绝对容差 10⁻⁵ eV。存在 OSZICAR 时，F 或 E0 也须相符。无熵能量不从 OSZICAR 推断。 |
 | 几何与采样 | POSCAR、XML 单步结构和存在的 CONTCAR 逐位点核对。晶格分量绝对容差 10⁻⁴ Å，按周期取模的分数坐标容差 10⁻⁴。同晶格、同组成的两个状态在去掉共同平移后若可按元素逐一重合，则视为重复。各周期项晶格和无平移 Γ 网格相同。孤立项只接受 1×1×1。网格声明与 XML 报告一致。 |
 | 势与电子 | OUTCAR 的有序元素块、TITEL、ENMAX、ions per type、ZVAL 须与原子序列和 XML 势标题相容。每个元素只有一个连续组，按共有元素核对 PAW_PBE 标题、势 ENMAX 与价电子数。XML NELECT 与总中性价电子数差不超过 10⁻⁶，OUTCAR 最终电子数与 NELECT 差不超过 10⁻⁴。势身份仍是弱证据。 |
@@ -513,11 +521,34 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
 审计中的原始能量观察供核查，不能据此推排名。角色由调用者声明，网格检查无法证明真空充分、
 分子基态、表面覆盖度或采样收敛。势的 ENMAX 与 XML 中表示执行截断能的 ENMAX 含义不同。
 
+### 催化静态协议 v2 与自旋审计（ADR 0032）
+
+显式传入 `protocol="catalysis-static-pbe-v2"` 时，`neutral-static-pbe-v1` 保持不变，新协议在保留版本门禁、
+单步收敛、电中性、势标题/价电子核对及严禁读取 `POTCAR`/`WAVECAR`/`CHG`/`CHGCAR`/`LOCPOT` 的前提下，受控扩展：
+
+- **自旋与磁矩审计（`spin_audit`）**：支持共线 `ISPIN=2`（`NUPDOWN=-1` 或非负整数且与 OUTCAR 总磁矩差 ≤0.1 μB）、
+  合法长度 `MAGMOM` 与从 `OUTCAR` 读出的共线原子投影磁矩（纳入同一组 TOCTOU 复核）。在 `spin_audit` 中报告
+  `spin.fractional_isolated_moment`、`spin.total_moment_jump`、`spin.slab_moment_change`、
+  `spin.transition_metal_moment_jump`、`spin.transition_metal_spin_flip` 及 `spin.site_moments_unavailable`/
+  `spin.site_moments_corrupted` 诊断（默认阈值 `magnetization_jump_threshold_mub=0.5`）。
+- **色散、偶极、展宽与算法**：支持 `IVDW` ∈ `{0, 10, 11, 12}`（全组一致，兼容 `<incar>` + `OUTCAR` 报告而省略 XML `<parameters>` 的行为）；
+  `LDIPOL`/`IDIPOL`/`DIPOL`（周期项仅允许单轴 `1/2/3` 且全组一致，孤立项允许 `1/2/3/4`，`LDIPOL=F` 忽略 XML 默认占位 `[-100,-100,-100]`）；
+  `ISMEAR` ∈ `{0, 1, 2}`（孤立项限 `0`，周期项间 `ISMEAR`/`SIGMA` 一致）；`ALGO` ∈ `{Normal, Fast, All, Damped}` 对应 `IALGO` ∈ `{38, 68, 58, 53}`。
+- 仍拒绝带电体系、`LSOL`、`LUSE_VDW`、`EFIELD != 0`、`LDAU`、杂化、SOC/非共线与 `I_CONSTRAINED_M != 0`。
+
+### NEB 路径读取（`vasp.read_neb`，`neb-1`）
+
+`vasp.read_neb` 读取根 `INCAR`（必需整数 `IMAGES` 1–32）、可选根 `KPOINTS` 及 `00`..`{N+1:02d}` 下白名单文件
+`POSCAR`/`CONTCAR`/`OUTCAR`/`OSZICAR`（强制拒绝符号链接、硬链接、256 MiB 组合超限及读前后 TOCTOU 变更，零接触
+`POTCAR`/`WAVECAR`/`CHG`/`CHGCAR`/`LOCPOT`）。输出累积 MIC 反应坐标、各图像收敛/版本/能量/OSZICAR 交叉核对、
+VTST 与原生 `CHAIN + TOTAL` 受力（按 `vtst_neb > chain_total > total_force` 选取 `effective_max_force_eV_per_A`）及
+`ISPIN=2` 相邻图像总磁矩突变 `spin_jumps`。`vasp.read_neb` 自身 `transition_state_verified` 恒为 `false`。
+
 ### 化学计量与能量定义
 
-`catalysis-static-v1` 保留完整 `audit`。化学冲突在 `chemistry_conflicts`。组合有冲突为
+`catalysis-static-v1`（及 v2 下的 `catalysis-static-v2`）保留完整 `audit`。化学冲突在 `chemistry_conflicts`。组合有冲突为
 `INVALID_FOR_STATED_PURPOSE`，证据缺失为 `NOT_YET_TRUSTED`，两者均不给派生差值。
-通过时最高为 `partial / CONDITIONALLY_USABLE`。结果只包含所选电子能量差，无 ZPE 或热修正。
+通过时最高为 `partial / CONDITIONALLY_USABLE`。
 
 - 吸附和反应以精确有理数文本 `coefficient` 表示每项系数。元素余量也为有理数文本。
   `balance` 分别列元素、周期晶胞和电子余量。前两者必须严格为零，电子余量绝对值不超过 10⁻⁶。
@@ -527,7 +558,15 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
   负号表示相对指定参考能量降低。分子种类、磁态和完整性仍需人工核对。
 - 候选能垒的三个周期项要求同序物种且候选不低于两端。`forward_barrier_eV` 为候选减初态，
   `reverse_barrier_eV` 为候选减末态，`reaction_energy_eV` 为末态减初态。
-  `transition_state_verified` 固定为 false，不能代替鞍点、虚频、路径连通性和 NEB 检查。
+  未同时提供并核验收敛 CI-NEB 与唯一显著虚频时 `transition_state_verified` 为 `false`。
+  同时联动 `neb_path` 与 `vibration_path`（几何一致、全部中间图像收敛、唯一显著虚频且无小虚频噪声或诊断告警）时，
+  `saddle_verification_level` 为 `neb_and_unique_imaginary_verified`、`transition_state_verified=true`，同时保留弱势身份与 IRC 复核警告。
+  `catalysis.barrier` 另报告 `spin_state_consistent`（非自旋体系为 `null`）。
+- `catalysis.free_energy`（`catalysis-free-energy-v1`）返回 `thermal_terms`（含逐项 `zpe_eV`、`enthalpy_correction_eV`、
+  `entropy_eV_per_K`、`TS_eV`、`free_energy_correction_eV`、`total_free_energy_eV` 与 `explicitly_omitted`）、
+  `electronic_reaction_energy_eV`、`delta_zpe_eV`、`delta_enthalpy_correction_eV`、`delta_entropy_eV_per_K`、
+  `delta_TS_eV`、`thermal_free_energy_correction_eV`、`reaction_enthalpy_eV` 与 `reaction_free_energy_eV`。
+  `solvation_correction_eV` 恒为 `null`。任意项静态或热修正未决时全部反应增量保持 `null`。
 
 ## 科学数据表
 
@@ -856,11 +895,29 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 
 ## VASP 作业与 Slurm 观测
 
-本机 `dftw --json compute check PROFILE [INPUT_SET]` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。省略 `INPUT_SET` 时，`input_set_id` 为 `null`，`checks` 包含九个站点字段。提供 `INPUT_SET` 时，结果包含输入集合别名，并增加 `input_dir`、`INCAR`、`POSCAR`、`KPOINTS` 和 `POTCAR` 五项。站点及输入目录检查的状态取 `ok` 或 `failed`。输入目录检查失败时，四个输入文件项均为 `skipped`，其余情况取 `ok` 或 `failed`。所有返回项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
+本机 `dftw --json compute check PROFILE [INPUT_SET]` 返回 `profile_id`、`input_set_id`、`ok` 和 `checks`。省略 `INPUT_SET` 时，`input_set_id` 为 `null`，`checks` 包含基础站点字段（默认九项；配置 `env_setup_script` 时增加 `env_setup_script`；`mpi_launcher="mpirun"` 时将 `srun` 替换为 `mpirun`；`accounting_mode="scontrol_marker"` 时将 `accounting_query` 替换为 `scontrol`）。提供 `INPUT_SET` 时，结果包含输入集合别名，并增加 `input_dir`、`INCAR`、`POSCAR`、`KPOINTS` 和 `POTCAR` 五项。站点及输入目录检查的状态取 `ok` 或 `failed`。输入目录检查失败时，四个输入文件项均为 `skipped`，其余情况取 `ok` 或 `failed`。所有返回项均为 `ok` 时整体 `ok=true`。[检查项定义](COMPUTE_JOBS.md)
+
+`compute.toml` 支持四个向后兼容的可选运行环境字段（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）：`mpi_launcher`（`"srun"` 默认 / `"mpirun"`）、`env_setup_script`（规范远端绝对路径或 `null`）、`stack_limit`（`"unlimited"` 或 `8192..67108864` 整数 KiB 或 `null`）与 `accounting_mode`（`"sacct"` 默认 / `"scontrol_marker"`）。`profile_snapshot` 与 `derived_profile_snapshot` 仅在这四项偏离默认值时写入快照字典，使既有默认站点的 `config_digest` 与 `derived_config_digest` 保持逐字节不变。`scontrol_marker` 模式下，作业脚本以原子替换写入 4 行 `dftw.exit` 标记（`DFTW-SLURM-EXIT-1`、`run_id=`、`job_id=`、`exit_code=<rc>:0`），严格校验后方可作为 `source=marker` 终态依据。
 
 `run_id` 是 32 位小写十六进制本地作业标识，贯穿计划、批准、提交、观测和结果清单。计划绑定站点与输入别名、配置摘要、脚本 SHA-256、资源和固定的 `result_files`。基础计划和结果清单使用 schema `1.0`，文件范围为七个基础文件。DOS 计划和结果清单使用 schema `2.0`，在基础文件后追加 `DOSCAR`。`band` 计划和结果清单使用 schema `3.0`，追加 `EIGENVAL` 与 `PROCAR`，共九个固定文件。派生输入批量计划与结果清单使用 schema `4.0`（[ADR 0029](adr/0029-controlled-derived-input-generation.md) 增量 2）：显式记录 `result_set`（`basic|dos|band`），在 `ComputePlan` 中绑定 `derived_input`（`DerivedPlanBinding`：`workspace_id`、`task_name`、`case_id`、`spec_sha256`、`workflow_manifest_sha256`、`input_manifest_relative_path`、`input_manifest_sha256`、`potcar_library_id`、`ordered_potcar_sequence`、`incar_sha256`、`poscar_sha256`、`kpoints_sha256`），并使用 `derived_config_digest` 绑定 `potcar_libraries` 路径；回执与 schema `4.0` `ResultManifest` 可附带仅含元数据的 `potcar_metadata`（`potcar_sha256` 与逐段 `alias`/`sha256`/`enmax`/`titel`/`vrhfin`）。EIGENVAL/PROCAR 沿用每文件 512 MiB 限制，并同时受站点取回总量上限约束。旧版基础计划、批准和结果清单可继续使用。MPI 进程数为总数，线程按每个进程计，内存单位为每节点 MiB，时间单位为分钟。
 
 提交回执包含 Slurm 作业号和可选集群标识。刷新状态时使用已保存的回执，以调度器观测、退出码与观测时间表示作业进度。回执缺失或观测不确定时保留待核实状态。
+
+### 跨站改派谱系（ADR 0033）
+
+`dftw compute reassign` 为新作业生成独立 `plan.json`（保留原计划字节不变），仅在改派生成的计划中写入可选字段 `reassigned_from`（`ReassignmentLineage`；非改派 schema `1.0`–`4.0` 计划省略该键，字节与 `plan_sha256` 保持 100% 不变）：
+
+| 字段 | 含义 |
+|---|---|
+| `source_run_id`、`source_profile_id`、`source_input_set_id`、`source_plan_sha256` | 冻结源计划的身份与计划摘要；`source_run_id` 必须不同于新 `run_id` |
+| `source_state`、`source_slurm_state`、`source_exit_code` | 改派时刻本机账本记录的源作业状态（不含 `completed`） |
+| `allow_active_source` | 若源作业处于 `submitting`/`submitted`/`queued`/`running`/`unknown` 并显式传入 `--allow-active-source`，记为 `true` |
+| `site_checked`、`potcar_checked` | 是否在生成计划前通过目标站点只读 `--check-site` 或 schema `4.0` `--check-potcar` |
+| `reassigned_at` | 带 UTC 偏移的 ISO 8601 时间戳 |
+
+- **本机私有账本表 `reassignments`**（位于 `compute_jobs.sqlite3`，与 `jobs`/`approvals` 同库）：主键 `new_run_id`，含 `source_run_id`、`source_profile_id`、`target_profile_id`、`source_state`、`allow_active_source`、可选受限 `reason`（≤ 200 个可打印字符，不写入 `plan.json`）及 `created_at`。索引 `idx_reassignments_source (source_run_id, created_at, new_run_id)`。`read_only=True` 读取先探测 `sqlite_master`，对不含该表的旧账本直接返回 `None`/`[]` 且零写入、零迁移。
+- **受信 CLI 返回（`dftw --json compute reassign`）**：返回 `ok`、`source_run_id`、`run_id`、`profile_id`、`input_set_id`、`schema_version`、`result_set`、`result_files`、`resources`、`job_name`、`plan_path`、`script_path`、`plan_sha256`、`script_sha256`、`config_digest`、`approval_required=true`、`reassigned_from`、`reason`、`warnings`，以及可选 `derived_input`、`site_check`、`potcar_check`。
+- **模型只读投影（`compute_jobs.status`）**：返回 `reassigned_from`（原样脱敏结构或 `null`）与 `reassigned_to`（列表，每项仅含 `run_id`、`profile_id`、`source_state`、`allow_active_source`、`reassigned_at`）；**严禁包含 `reason` 或任何主机/用户名/路径**，并在存在 `reassignments` 行时校验其与 `plan.reassigned_from` 一致（不一致返回 `COMPUTE_PLAN_CHANGED`）。
 
 本机 `dftw --json compute sync RUN_ID` 在本次查询匹配唯一一条 `PENDING` 队列记录时附带 `queue`。该对象随本次响应返回，账本保存作业状态、退出码和观测时间。
 

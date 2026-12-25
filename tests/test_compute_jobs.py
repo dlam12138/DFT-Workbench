@@ -1927,3 +1927,207 @@ def test_results_can_be_registered_as_a_read_only_workspace(tmp_path: Path) -> N
     assert len(records) == 1
     assert set(records[0]["files_present"]) == set(RESULT_FILES)
     assert records[0]["p0_complete"] is True
+
+
+# ---------------------------------------------------------------------------
+# ADR 0031: Slurm site runtime adaptation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"mpi_launcher": "mpirun"},
+        {"env_setup_script": "/opt/intel/oneapi/setvars.sh"},
+        {"stack_limit": "unlimited"},
+        {"stack_limit": 8192},
+        {"stack_limit": 102400},
+        {"stack_limit": 67_108_864},
+        {"accounting_mode": "scontrol_marker"},
+    ],
+)
+def test_runtime_adaptation_fields_validate(tmp_path: Path, override: dict[str, Any]) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    profile = {**_profile(home), **override}
+    _write_compute_config(home, profile)
+    loaded = load_compute_config(home).profiles["site"]
+    for key, value in override.items():
+        assert getattr(loaded, key) == value
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda p: p.update({"mpi_launcher": "mpiexec"}), id="bad-mpi-launcher"),
+        pytest.param(lambda p: p.update({"env_setup_script": "relative/setvars.sh"}), id="relative-env-script"),
+        pytest.param(lambda p: p.update({"env_setup_script": "/opt/bad path/setvars.sh"}), id="space-env-script"),
+        pytest.param(lambda p: p.update({"env_setup_script": "/opt/../setvars.sh"}), id="dotdot-env-script"),
+        pytest.param(lambda p: p.update({"stack_limit": True}), id="bool-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": "102400"}), id="string-num-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": "max"}), id="bad-string-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": 8191}), id="too-small-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": 0}), id="zero-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": 67_108_865}), id="too-large-stack-limit"),
+        pytest.param(lambda p: p.update({"stack_limit": 102400.5}), id="float-stack-limit"),
+        pytest.param(lambda p: p.update({"accounting_mode": "outcar"}), id="bad-accounting-mode"),
+    ],
+)
+def test_runtime_adaptation_rejects_invalid_values(tmp_path: Path, mutate: Any) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    profile = _profile(home)
+    mutate(profile)
+    _write_compute_config(home, profile)
+    with pytest.raises(WorkbenchError) as exc:
+        load_compute_config(home)
+    assert exc.value.code == ErrorCode.CONFIG_INVALID
+
+
+def test_runtime_adaptation_digest_invariance_and_public_redaction(tmp_path: Path) -> None:
+    from dft_workbench.compute_admin.config import ComputeProfile, derived_config_digest
+
+    home = tmp_path / "home"
+    base_data = {**_profile(home), "potcar_libraries": {"paw": "/opt/potpaw"}}
+    base = ComputeProfile.model_validate(base_data)
+    explicit_defaults = ComputeProfile.model_validate(
+        {
+            **base_data,
+            "mpi_launcher": "srun",
+            "env_setup_script": None,
+            "stack_limit": None,
+            "accounting_mode": "sacct",
+        }
+    )
+    assert config_digest(base, "static") == config_digest(explicit_defaults, "static")
+    assert derived_config_digest(base, "paw") == derived_config_digest(explicit_defaults, "paw")
+
+    # Verify byte-identical default digest against legacy snapshot keys only.
+    import hashlib
+
+    legacy_snapshot = {
+        "account": base.account,
+        "host": base.host,
+        "identity_file": None if base.identity_file is None else str(base.identity_file),
+        "input_set_id": "static",
+        "input_set_path": base.input_sets["static"],
+        "known_hosts": str(base.known_hosts),
+        "max_memory_mib_per_node": base.max_memory_mib_per_node,
+        "max_mpi_ranks": base.max_mpi_ranks,
+        "max_nodes": base.max_nodes,
+        "max_result_mib": base.max_result_mib,
+        "max_threads_per_rank": base.max_threads_per_rank,
+        "max_walltime_min": base.max_walltime_min,
+        "partition": base.partition,
+        "port": base.port,
+        "remote_run_root": base.remote_run_root,
+        "timeout_seconds": base.timeout_seconds,
+        "user": base.user,
+        "vasp_executable": base.vasp_executable,
+    }
+    expected_legacy = hashlib.sha256(
+        json.dumps(legacy_snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    assert config_digest(base, "static") == expected_legacy
+
+    for change in (
+        {"mpi_launcher": "mpirun"},
+        {"env_setup_script": "/opt/intel/oneapi/setvars.sh"},
+        {"stack_limit": 102400},
+        {"accounting_mode": "scontrol_marker"},
+    ):
+        updated = ComputeProfile.model_validate({**base_data, **change})
+        assert config_digest(updated, "static") != config_digest(base, "static")
+        assert derived_config_digest(updated, "paw") != derived_config_digest(base, "paw")
+
+    adapted = ComputeProfile.model_validate(
+        {
+            **base_data,
+            "mpi_launcher": "mpirun",
+            "env_setup_script": "/opt/intel/oneapi/setvars.sh",
+            "stack_limit": "unlimited",
+            "accounting_mode": "scontrol_marker",
+        }
+    )
+    projected = public_profile("site", adapted)
+    assert "env_setup_script" not in projected
+    assert "/opt/intel/oneapi/setvars.sh" not in json.dumps(projected)
+
+
+def test_render_script_default_byte_exact_and_runtime_adapted(tmp_path: Path) -> None:
+    from dft_workbench.compute_admin.config import ComputeProfile
+
+    home = tmp_path / "home"
+    base = ComputeProfile.model_validate(_profile(home))
+    resources = _resources()
+    default_script = plans_module.render_script(base, resources, RUN_ID).decode("utf-8")
+    expected_default = "\n".join(
+        [
+            "#!/bin/bash",
+            "# Generated by DFT Workbench. Fixed template; regenerate instead of editing.",
+            f"#SBATCH --job-name=dftw-{RUN_ID}",
+            f"#SBATCH --nodes={resources.nodes}",
+            f"#SBATCH --ntasks={resources.mpi_ranks}",
+            f"#SBATCH --cpus-per-task={resources.threads_per_rank}",
+            f"#SBATCH --mem={resources.memory_mib_per_node}M",
+            f"#SBATCH --time={resources.walltime_min}",
+            "#SBATCH --no-requeue",
+            f"#SBATCH --partition={base.partition}",
+            *( [f"#SBATCH --account={base.account}"] if base.account is not None else [] ),
+            "#SBATCH --output=slurm-%j.out",
+            "#SBATCH --error=slurm-%j.err",
+            "set -euo pipefail",
+            f"export OMP_NUM_THREADS={resources.threads_per_rank}",
+            (
+                f'srun --ntasks={resources.mpi_ranks} --cpus-per-task={resources.threads_per_rank} '
+                f'--exact "{base.vasp_executable}"'
+            ),
+            "",
+        ]
+    )
+    assert default_script == expected_default
+
+    adapted_int = ComputeProfile.model_validate(
+        {
+            **_profile(home),
+            "mpi_launcher": "mpirun",
+            "env_setup_script": "/opt/intel/oneapi/setvars.sh",
+            "stack_limit": 102400,
+            "accounting_mode": "scontrol_marker",
+        }
+    )
+    script_int = plans_module.render_script(adapted_int, resources, RUN_ID).decode("utf-8")
+    assert "dftw_run_dir=$PWD" in script_int
+    assert "set +u" in script_int
+    assert "unset SETVARS_COMPLETED" in script_int
+    assert 'source "/opt/intel/oneapi/setvars.sh"' in script_int
+    assert "set -u" in script_int
+    assert 'cd "$dftw_run_dir"' in script_int
+    assert "ulimit -S -s 102400" in script_int
+    assert f'mpirun -np {resources.mpi_ranks} "{adapted_int.vasp_executable}"' in script_int
+    assert f"DFTW-SLURM-EXIT-1\\nrun_id={RUN_ID}\\njob_id=%s\\nexit_code=%d:0\\n" in script_int
+    assert "mv .dftw.exit.tmp dftw.exit" in script_int
+    assert 'exit "$dftw_rc"' in script_int
+
+    adapted_unlim = ComputeProfile.model_validate({**_profile(home), "stack_limit": "unlimited"})
+    script_unlim = plans_module.render_script(adapted_unlim, resources, RUN_ID).decode("utf-8")
+    assert "ulimit -S -s unlimited" in script_unlim
+
+
+def test_scontrol_marker_lifecycle_offline(tmp_path: Path) -> None:
+    config, home, _output_root = _make_environment(tmp_path)
+    profile = {
+        **_profile(home),
+        "mpi_launcher": "mpirun",
+        "env_setup_script": "/opt/intel/oneapi/setvars.sh",
+        "stack_limit": 102400,
+        "accounting_mode": "scontrol_marker",
+    }
+    _write_compute_config(home, profile)
+    fake = FakeAdapter(files=_complete_files())
+    artifact, service = _terminal_run(config, fake)
+    summary = service.fetch(artifact.run_id)
+    assert summary["status"] == "complete"
+    assert summary["state"] == "completed"
+    assert "mpirun -np" in artifact.script_bytes.decode("utf-8")
+    assert "dftw.exit" in artifact.script_bytes.decode("utf-8")

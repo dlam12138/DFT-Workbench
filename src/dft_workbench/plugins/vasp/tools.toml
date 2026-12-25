@@ -482,6 +482,52 @@ description = "Use one reported energy definition for every term, in eV per cell
 enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
 default = "energy_sigma_to_zero_eV"
 
+[tools."vasp.audit_static_terms".parameters.protocol]
+type = "string"
+description = "Static term audit protocol. neutral-static-pbe-v1 preserves strict nonmagnetic PBE rules; catalysis-static-pbe-v2 enables opt-in collinear ISPIN=2, IVDW 0/10/11/12, dipole correction, ISMEAR 0/1/2, ALGO matching and spin_audit."
+enum = ["neutral-static-pbe-v1", "catalysis-static-pbe-v2"]
+default = "neutral-static-pbe-v1"
+
+[tools."vasp.audit_static_terms".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Absolute magnetization jump threshold (muB) for catalysis-static-pbe-v2 spin_audit alerts."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
+
+[tools."vasp.read_neb"]
+title = "Read VASP or VTST CI-NEB path"
+description = "Read bounded NEB image directories 00..N+1 (INCAR, optional KPOINTS, POSCAR/CONTCAR/OUTCAR/OSZICAR only; never touches POTCAR/WAVECAR/CHGCAR/CHG/LOCPOT)."
+read_only = true
+required = ["workspace_id"]
+
+[tools."vasp.read_neb".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."vasp.read_neb".parameters.calculation_path]
+type = "string"
+description = "NEB root directory relative to the workspace root. Use '.' for the root."
+min_length = 1
+max_length = 512
+default = "."
+
+[tools."vasp.read_neb".parameters.energy_quantity]
+type = "string"
+description = "Energy definition extracted from each image OUTCAR."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."vasp.read_neb".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Threshold in muB for flagging total magnetization jumps between adjacent NEB images when ISPIN=2."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
+
 [tools."vasp.read_vibrations"]
 title = "Read OUTCAR vibration modes"
 description = "Read a bounded dynamical-matrix frequency table with imaginary labels, unit checks and optional mass-weighted rigid-motion projections."

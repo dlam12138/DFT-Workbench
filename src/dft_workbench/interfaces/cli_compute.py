@@ -54,6 +54,30 @@ def register_compute_parser(groups: argparse._SubParsersAction[argparse.Argument
     compute_prepare_derived.add_argument("--result-set", choices=("basic", "dos", "band"), default="basic")
     compute_prepare_derived.add_argument("--case-id", dest="case_ids", action="append", help="Select specific derived case IDs (repeatable)")
     compute_prepare_derived.set_defaults(func=_cmd_compute_prepare_derived)
+    compute_reassign = compute_commands.add_parser(
+        "reassign", help="Create a new unapproved plan bound to another site (or updated parameters) from a source run"
+    )
+    compute_reassign.add_argument("source_run_id", metavar="SOURCE_RUN_ID")
+    compute_reassign.add_argument("--to-profile", required=True, dest="target_profile_id")
+    compute_reassign.add_argument("--input-set", dest="input_set_id")
+    compute_reassign.add_argument("--potcar-library", dest="potcar_library_id")
+    compute_reassign.add_argument("--nodes", type=int)
+    compute_reassign.add_argument("--mpi-ranks", type=int)
+    compute_reassign.add_argument("--threads-per-rank", type=int)
+    compute_reassign.add_argument("--memory-mib-per-node", type=int)
+    compute_reassign.add_argument("--walltime-min", type=int)
+    compute_reassign.add_argument("--result-set", choices=("basic", "dos", "band"))
+    compute_reassign.add_argument("--reason")
+    compute_reassign.add_argument("--check-site", action="store_true", help="Run read-only site check on target profile")
+    compute_reassign.add_argument(
+        "--check-potcar", action="store_true", help="Run read-only POTCAR alias check for schema-4.0 plans"
+    )
+    compute_reassign.add_argument(
+        "--allow-active-source",
+        action="store_true",
+        help="Allow reassigning an active or unverified source run (never auto-cancels the old job)",
+    )
+    compute_reassign.set_defaults(func=_cmd_compute_reassign)
     compute_approve = compute_commands.add_parser("approve", help="Review and approve one prepared run")
     compute_approve.add_argument("run_id")
     compute_approve.set_defaults(func=_cmd_compute_approve)
@@ -180,12 +204,77 @@ def _cmd_compute_prepare_derived(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compute_reassign(args: argparse.Namespace) -> int:
+    from ..compute_admin.service import ComputeService
+    from . import cli
+
+    raw_resources = {
+        "nodes": args.nodes,
+        "mpi_ranks": args.mpi_ranks,
+        "threads_per_rank": args.threads_per_rank,
+        "memory_mib_per_node": args.memory_mib_per_node,
+        "walltime_min": args.walltime_min,
+    }
+    resources_override = {key: value for key, value in raw_resources.items() if value is not None} or None
+    result = ComputeService(cli._config(args)).reassign(
+        args.source_run_id,
+        target_profile_id=args.target_profile_id,
+        input_set_id=args.input_set_id,
+        potcar_library_id=args.potcar_library_id,
+        resources=resources_override,
+        result_set=args.result_set,
+        reason=args.reason,
+        allow_active_source=args.allow_active_source,
+        check_site=args.check_site,
+        check_potcar=args.check_potcar,
+    )
+    if args.as_json:
+        print(cli._json_dump(result))
+    else:
+        print(f"Reassigned {result['source_run_id']} -> {result['run_id']}")
+        print(
+            f"  target: profile={result['profile_id']} input={result['input_set_id']} "
+            f"schema={result['schema_version']} result_set={result['result_set']}"
+        )
+        print(f"  plan_path: {result['plan_path']} (sha256={result['plan_sha256']})")
+        print(f"  script_path: {result['script_path']} (sha256={result['script_sha256']})")
+        print(f"  config_digest: {result['config_digest']}")
+        potcar_check = result.get("potcar_check")
+        if isinstance(potcar_check, dict):
+            print("  potcar_check:")
+            for alias, info in potcar_check.get("aliases", {}).items():
+                titel = info.get("titel") or ""
+                sha = str(info.get("sha256") or "")
+                print(f"    {alias}: {titel} ({sha[:12]})")
+        print(f"  next_step: dftw compute approve {result['run_id']}")
+        for warning in result["warnings"]:
+            print(f"Warning: {warning}", file=sys.stderr)
+    return 0
+
+
 def _print_approval_preview(preview: dict[str, Any]) -> None:
     resources = preview["resources"]
     print("Compute approval preview", file=sys.stderr)
     print(f"  run_id: {preview['run_id']}", file=sys.stderr)
     print(f"  profile_id: {preview['profile_id']}", file=sys.stderr)
     print(f"  input_set_id: {preview['input_set_id']}", file=sys.stderr)
+    reassigned = preview.get("reassigned_from")
+    if isinstance(reassigned, dict):
+        print(
+            f"  reassigned_from: {reassigned['source_run_id']} "
+            f"(profile={reassigned['source_profile_id']} "
+            f"input={reassigned['source_input_set_id']} "
+            f"state={reassigned['source_state']})",
+            file=sys.stderr,
+        )
+        reason = preview.get("reassignment_reason")
+        if reason is not None:
+            print(f"  reassignment_reason: {reason}", file=sys.stderr)
+        if reassigned.get("allow_active_source"):
+            print(
+                "  WARNING: source run may still be active or unverified and was NOT auto-cancelled.",
+                file=sys.stderr,
+            )
     derived = preview.get("derived_input")
     if isinstance(derived, dict):
         print(f"  derived_case: {derived['workspace_id']}/{derived['task_name']}/{derived['case_id']}", file=sys.stderr)

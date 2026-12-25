@@ -37,7 +37,7 @@ from .config import (
     potcar_library_or_error,
     profile_or_error,
 )
-from .ledger import ApprovalRecord, ComputeLedger, JobRecord, utc_now
+from .ledger import ApprovalRecord, ComputeLedger, JobRecord, ReassignmentRecord, utc_now
 from .paths import (
     is_link_like,
     plan_relative_path,
@@ -54,8 +54,11 @@ from .plans import (
     DerivedPlanBinding,
     PlanArtifact,
     PlanResources,
+    ReassignmentLineage,
+    cleanup_uncommitted_plan,
     load_plan,
     prepare_derived_plan,
+    prepare_plan,
     render_script,
     result_files_for_schema,
     result_set_for_schema,
@@ -70,6 +73,9 @@ _CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _EXIT_CODE_RE = re.compile(r"^[0-9]{1,3}:[0-9]{1,3}$")
 _SCHEDULER_STATES = {"queued", "running", "completed", "failed", "unknown"}
 _TERMINAL_STATES = {"completed", "failed"}
+_ACTIVE_REASSIGN_STATES = {"submitting", "submitted", "queued", "running", "unknown"}
+_REASON_MAX_CHARS = 200
+_RESOURCE_KEYS = frozenset({"nodes", "mpi_ranks", "threads_per_rank", "memory_mib_per_node", "walltime_min"})
 _QUEUE_REMINDER_THRESHOLDS = ((24 * 60 * 60, "review_queue"), (2 * 60 * 60, "check_queue"))
 _MAX_WATCH_RUNS = 20
 _WatchStage = Literal["query", "fetch"]
@@ -346,6 +352,22 @@ def scan_archive_projection(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_reason(reason: str | None) -> str | None:
+    if reason is None:
+        return None
+    if not isinstance(reason, str):
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The reassignment reason must be a string.")
+    cleaned = reason.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > _REASON_MAX_CHARS or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise WorkbenchError(
+            ErrorCode.ARGUMENT_INVALID,
+            f"The reassignment reason must be at most {_REASON_MAX_CHARS} printable characters.",
+        )
+    return cleaned
+
+
 class ComputeService:
     def __init__(
         self,
@@ -550,6 +572,312 @@ class ComputeService:
             "plans": plans_out,
         }
 
+    def reassign(
+        self,
+        source_run_id: str,
+        *,
+        target_profile_id: str,
+        input_set_id: str | None = None,
+        potcar_library_id: str | None = None,
+        resources: dict[str, int] | None = None,
+        result_set: Literal["basic", "dos", "band"] | None = None,
+        reason: str | None = None,
+        allow_active_source: bool = False,
+        check_site: bool = False,
+        check_potcar: bool = False,
+        new_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a new unapproved plan bound to a target site from an immutable source plan."""
+        if (
+            type(allow_active_source) is not bool
+            or type(check_site) is not bool
+            or type(check_potcar) is not bool
+        ):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Reassignment boolean flags are invalid.")
+        clean_reason = _validate_reason(reason)
+        if result_set is not None and (not isinstance(result_set, str) or result_set not in {"basic", "dos", "band"}):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The requested result set is invalid.")
+        if new_run_id is not None and (
+            not isinstance(new_run_id, str)
+            or re.fullmatch(RUN_ID_PATTERN, new_run_id) is None
+            or new_run_id == source_run_id
+        ):
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "The new run id is invalid.")
+
+        # Load the frozen source plan directly so deleted/edited source profiles never block reassignment.
+        source_artifact = load_plan(self.config.security.output_root, source_run_id)
+        source_plan = source_artifact.plan
+
+        ro_ledger = ComputeLedger(self.config.home, read_only=True)
+        source_job = ro_ledger.get_job(source_run_id)
+        source_approval = ro_ledger.get_approval(source_run_id)
+        if source_job is not None and source_job.profile_id != source_plan.profile_id:
+            raise WorkbenchError(
+                ErrorCode.COMPUTE_PLAN_CHANGED,
+                "The local job record does not match the compute plan.",
+            )
+
+        source_receipt: dict[str, Any] | None = None
+        if source_job is not None:
+            source_state = source_job.state
+            source_slurm_state = source_job.slurm_state
+            source_exit_code = source_job.exit_code
+            source_receipt = source_job.receipt
+        elif source_approval is not None:
+            source_state = "unknown" if source_approval[1] else "approved"
+            source_slurm_state = None
+            source_exit_code = None
+        else:
+            source_state = "planned"
+            source_slurm_state = None
+            source_exit_code = None
+
+        if source_state == "completed":
+            raise WorkbenchError(
+                ErrorCode.ARGUMENT_INVALID,
+                "Completed runs cannot be reassigned.",
+                details={"source_run_id": source_run_id, "source_state": "completed"},
+            )
+        if source_state in _ACTIVE_REASSIGN_STATES and not allow_active_source:
+            raise WorkbenchError(
+                ErrorCode.ARGUMENT_INVALID,
+                "Source run may still be active or unverified; verify terminal state or pass --allow-active-source.",
+                details={
+                    "source_run_id": source_run_id,
+                    "source_state": source_state,
+                    "requires_flag": "--allow-active-source",
+                },
+            )
+
+        compute_config = self._compute_config()
+        target_profile = profile_or_error(compute_config, target_profile_id)
+        is_derived = source_plan.schema_version == "4.0"
+
+        target_lib_path: str | None = None
+        target_input_path: str | None = None
+        if is_derived:
+            assert source_plan.derived_input is not None
+            if input_set_id is not None:
+                raise WorkbenchError(
+                    ErrorCode.ARGUMENT_INVALID,
+                    "Use --potcar-library instead of --input-set when reassigning a schema-4.0 plan.",
+                )
+            resolved_potcar_lib = (
+                potcar_library_id
+                if potcar_library_id is not None
+                else source_plan.derived_input.potcar_library_id
+            )
+            target_lib_path = potcar_library_or_error(target_profile, resolved_potcar_lib)
+            target_input_id = resolved_potcar_lib
+            target_digest = derived_config_digest(target_profile, resolved_potcar_lib)
+        else:
+            if potcar_library_id is not None or check_potcar:
+                raise WorkbenchError(
+                    ErrorCode.ARGUMENT_INVALID,
+                    "--potcar-library and --check-potcar apply only to schema-4.0 derived plans.",
+                )
+            resolved_input_set = input_set_id if input_set_id is not None else source_plan.input_set_id
+            target_input_path = input_set_or_error(target_profile, resolved_input_set)
+            target_input_id = resolved_input_set
+            target_digest = config_digest(target_profile, resolved_input_set)
+
+        merged_resources = source_plan.resources.model_dump(mode="json")
+        if resources is not None:
+            if not isinstance(resources, dict) or set(resources) - _RESOURCE_KEYS:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "Unknown resource override field.")
+            for key, value in resources.items():
+                if value is not None:
+                    merged_resources[key] = value
+        try:
+            target_resources = PlanResources(**merged_resources)
+        except ValidationError:
+            raise WorkbenchError(
+                ErrorCode.ARGUMENT_INVALID,
+                "The requested compute resources are invalid or exceed the configured limits.",
+            ) from None
+        validate_resources(target_profile, target_resources)
+
+        source_result_set = result_set_for_schema(source_plan.schema_version, source_plan.result_set)
+        target_result_set = result_set if result_set is not None else source_result_set
+
+        if (
+            target_profile_id == source_plan.profile_id
+            and source_state in {"planned", "approved"}
+            and target_input_id == source_plan.input_set_id
+            and target_resources == source_plan.resources
+            and target_result_set == source_result_set
+            and target_digest == source_plan.config_digest
+        ):
+            raise WorkbenchError(
+                ErrorCode.ARGUMENT_INVALID,
+                "Reassignment target and parameters match the unsubmitted source plan; nothing changed.",
+            )
+
+        if is_derived:
+            self._read_verified_derived_inputs(source_artifact)
+
+        warnings: list[str] = []
+        site_check_result: dict[str, Any] | None = None
+        potcar_check_result: dict[str, Any] | None = None
+
+        if check_site:
+            site_check_result = self.check(target_profile_id, None if is_derived else target_input_id)
+            if not site_check_result["ok"]:
+                failed_checks = sorted(
+                    name for name, outcome in site_check_result["checks"].items() if outcome != "ok"
+                )
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_RESULT_INVALID,
+                    "Target site preflight check failed; no reassignment plan was created.",
+                    details={"profile_id": target_profile_id, "failed_checks": failed_checks},
+                )
+
+        if check_potcar and is_derived:
+            assert source_plan.derived_input is not None
+            unique_aliases = list(dict.fromkeys(source_plan.derived_input.ordered_potcar_sequence))
+            potcar_check_result = self.check_potcar(target_profile_id, target_input_id, unique_aliases)
+            if not potcar_check_result["ok"]:
+                failed_aliases = sorted(
+                    alias
+                    for alias, info in potcar_check_result["aliases"].items()
+                    if info.get("status") != "ok"
+                )
+                raise WorkbenchError(
+                    ErrorCode.COMPUTE_RESULT_INVALID,
+                    "Target POTCAR library check failed; no reassignment plan was created.",
+                    details={
+                        "profile_id": target_profile_id,
+                        "potcar_library_id": target_input_id,
+                        "library_ok": potcar_check_result["library_ok"],
+                        "failed_aliases": failed_aliases,
+                    },
+                )
+            source_meta = (
+                source_receipt.get("potcar_metadata")
+                if isinstance(source_receipt, dict)
+                else None
+            )
+            if isinstance(source_meta, dict) and isinstance(source_meta.get("segments"), list):
+                source_by_alias: dict[str, dict[str, Any]] = {}
+                for seg in source_meta["segments"]:
+                    if isinstance(seg, dict) and isinstance(seg.get("alias"), str):
+                        source_by_alias.setdefault(seg["alias"], seg)
+                for alias in unique_aliases:
+                    src_seg = source_by_alias.get(alias)
+                    tgt_info = potcar_check_result["aliases"].get(alias)
+                    if src_seg is None or not isinstance(tgt_info, dict):
+                        continue
+                    diffs: list[str] = []
+                    if src_seg.get("titel") != tgt_info.get("titel"):
+                        diffs.append("titel")
+                    if src_seg.get("sha256") != tgt_info.get("sha256"):
+                        diffs.append("sha256")
+                    if diffs:
+                        warnings.append(
+                            f"POTCAR alias {alias} differs from source receipt ({', '.join(diffs)}); "
+                            "verify cross-site pseudopotential equivalence before approving."
+                        )
+
+        reassigned_at = utc_now()
+        lineage = ReassignmentLineage(
+            source_run_id=source_run_id,
+            source_profile_id=source_plan.profile_id,
+            source_input_set_id=source_plan.input_set_id,
+            source_plan_sha256=source_artifact.plan_sha256,
+            source_state=source_state,
+            source_slurm_state=source_slurm_state,
+            source_exit_code=source_exit_code,
+            allow_active_source=allow_active_source and source_state in _ACTIVE_REASSIGN_STATES,
+            potcar_checked=potcar_check_result is not None,
+            site_checked=site_check_result is not None,
+            reassigned_at=reassigned_at,
+        )
+
+        if is_derived:
+            assert source_plan.derived_input is not None and target_lib_path is not None
+            new_binding = source_plan.derived_input.model_copy(update={"potcar_library_id": target_input_id})
+            new_artifact = prepare_derived_plan(
+                output_root=self.config.security.output_root,
+                profile_id=target_profile_id,
+                profile=target_profile,
+                potcar_library_id=target_input_id,
+                potcar_library_path=target_lib_path,
+                resources=target_resources,
+                derived_input=new_binding,
+                result_set=target_result_set,
+                run_id=new_run_id,
+                reassigned_from=lineage,
+            )
+        else:
+            assert target_input_path is not None
+            new_artifact = prepare_plan(
+                output_root=self.config.security.output_root,
+                profile_id=target_profile_id,
+                profile=target_profile,
+                input_set_id=target_input_id,
+                input_set_path=target_input_path,
+                resources=target_resources,
+                result_set=target_result_set,
+                run_id=new_run_id,
+                reassigned_from=lineage,
+            )
+
+        record = ReassignmentRecord(
+            new_run_id=new_artifact.run_id,
+            source_run_id=source_run_id,
+            source_profile_id=source_plan.profile_id,
+            target_profile_id=target_profile_id,
+            source_state=source_state,
+            allow_active_source=lineage.allow_active_source,
+            reason=clean_reason,
+            created_at=reassigned_at,
+        )
+        try:
+            self.ledger.record_reassignment(record)
+        except Exception:
+            cleanup_uncommitted_plan(new_artifact)
+            raise
+
+        if lineage.allow_active_source:
+            warnings.append(
+                f"Source run {source_run_id} was in state '{source_state}' and was NOT automatically cancelled; "
+                "verify or cancel it manually on the original site to avoid duplicate runs."
+            )
+        elif source_state == "approved":
+            warnings.append(
+                f"Source run {source_run_id} still has an unconsumed local approval on '{source_plan.profile_id}'; "
+                "avoid submitting the superseded run."
+            )
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "source_run_id": source_run_id,
+            "run_id": new_artifact.run_id,
+            "profile_id": new_artifact.plan.profile_id,
+            "input_set_id": new_artifact.plan.input_set_id,
+            "schema_version": new_artifact.plan.schema_version,
+            "result_set": target_result_set,
+            "result_files": list(new_artifact.plan.result_files),
+            "resources": new_artifact.plan.resources.model_dump(mode="json"),
+            "job_name": new_artifact.plan.job_name,
+            "plan_path": plan_relative_path(new_artifact.run_id, "plan.json"),
+            "script_path": plan_relative_path(new_artifact.run_id, "run.sh"),
+            "plan_sha256": new_artifact.plan_sha256,
+            "script_sha256": new_artifact.script_sha256,
+            "config_digest": new_artifact.plan.config_digest,
+            "approval_required": True,
+            "reassigned_from": lineage.model_dump(mode="json"),
+            "reason": clean_reason,
+            "warnings": warnings,
+        }
+        if new_artifact.plan.derived_input is not None:
+            result["derived_input"] = new_artifact.plan.derived_input.model_dump(mode="json")
+        if site_check_result is not None:
+            result["site_check"] = site_check_result
+        if potcar_check_result is not None:
+            result["potcar_check"] = potcar_check_result
+        return result
+
     def _plan_context(self, run_id: str) -> tuple[PlanArtifact, ComputeProfile, str]:
         artifact = load_plan(self.config.security.output_root, run_id)
         compute_config = self._compute_config()
@@ -639,6 +967,11 @@ class ComputeService:
         }
         if artifact.plan.derived_input is not None:
             preview["derived_input"] = artifact.plan.derived_input.model_dump(mode="json")
+        if artifact.plan.reassigned_from is not None:
+            preview["reassigned_from"] = artifact.plan.reassigned_from.model_dump(mode="json")
+            reassignment = ComputeLedger(self.config.home, read_only=True).get_reassignment(run_id)
+            if reassignment is not None and reassignment.reason is not None:
+                preview["reassignment_reason"] = reassignment.reason
         return preview
 
     def approve(

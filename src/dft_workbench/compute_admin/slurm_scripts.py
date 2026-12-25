@@ -29,12 +29,24 @@ _PENDING_REASONS = frozenset(
 _CHECK_REMOTE = r"""set -eu
 LC_ALL=C
 export LC_ALL
-unset SLURM_CLUSTERS SINFO_ALL SINFO_FEDERATION SQUEUE_FEDERATION SQUEUE_SIBLING SACCT_FEDERATION
+unset SLURM_CLUSTERS SINFO_ALL SINFO_FEDERATION SQUEUE_FEDERATION SQUEUE_SIBLING SACCT_FEDERATION SCONTROL_ALL
 root=$1
 input=$2
 vasp=$3
 partition=$4
 login_user=$5
+mpi_launcher=${6:-srun}
+env_setup=${7:-}
+accounting_mode=${8:-sacct}
+
+case "$mpi_launcher" in
+    srun|mpirun) ;;
+    *) exit 2 ;;
+esac
+case "$accounting_mode" in
+    sacct|scontrol_marker) ;;
+    *) exit 2 ;;
+esac
 
 physical_directory() {
     actual=$(cd "$1" && pwd -P) && [ "$actual" = "$1" ]
@@ -55,6 +67,15 @@ executable_file() {
 partition_up() {
     rows=$(sinfo --local --noheader --partition="$partition" --format='%R|%a') &&
         printf '%s\n' "$rows" | grep -Fxq -- "$partition|up"
+}
+
+check_mpirun() {
+    if [ -n "$env_setup" ]; then
+        readable_input "$env_setup" &&
+            /bin/bash -c 'set +u; unset SETVARS_COMPLETED; . "$1" >/dev/null 2>&1 && command -v mpirun >/dev/null 2>&1' dftw-env "$env_setup"
+    else
+        command -v mpirun
+    fi
 }
 
 check() {
@@ -80,13 +101,24 @@ if [ -n "$input" ]; then
     fi
 fi
 check vasp_executable executable_file "$vasp"
+if [ -n "$env_setup" ]; then
+    check env_setup_script readable_input "$env_setup"
+fi
 check bash executable_file /bin/bash
 check sha256sum command -v sha256sum
 check sbatch command -v sbatch
-check srun command -v srun
+if [ "$mpi_launcher" = "mpirun" ]; then
+    check mpirun check_mpirun
+else
+    check srun command -v srun
+fi
 check partition_up partition_up
 check queue_query squeue --local --noheader --user="$login_user" --format='%i'
-check accounting_query sacct --local --noheader --allocations --user="$login_user" --starttime=now --format=JobIDRaw
+if [ "$accounting_mode" = "scontrol_marker" ]; then
+    check scontrol command -v scontrol
+else
+    check accounting_query sacct --local --noheader --allocations --user="$login_user" --starttime=now --format=JobIDRaw
+fi
 """
 
 
@@ -333,8 +365,13 @@ validate_run
 require_root
 job_id=$1
 cluster=$2
+accounting_mode=${3:-sacct}
 validate_job_id "$job_id"
 validate_cluster "$cluster"
+case "$accounting_mode" in
+    sacct|scontrol_marker) ;;
+    *) fail accounting_mode_invalid ;;
+esac
 
 if [ ! -d "$rundir" ]; then
     printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=none\nstate=\nexit_code=\n'
@@ -415,6 +452,120 @@ if [ "$queue_main" -eq 1 ] && [ "$queue_foreign" -eq 0 ]; then
     fi
 elif [ "$queue_main" -ne 0 ] || [ "$queue_foreign" -ne 0 ]; then
     printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=ambiguous\nstate=\nexit_code=\n'
+    exit 0
+fi
+
+read_exit_marker() {
+    marker_file="$rundir/dftw.exit"
+    if [ -L "$marker_file" ]; then fail marker_invalid; fi
+    if [ ! -e "$marker_file" ]; then return 1; fi
+    if [ ! -f "$marker_file" ]; then fail marker_invalid; fi
+    marker_size=$(wc -c < "$marker_file" 2>/dev/null | tr -d ' ')
+    case "$marker_size" in
+        ''|*[!0-9]*) fail marker_invalid ;;
+    esac
+    if [ "$marker_size" -gt 4096 ]; then fail marker_invalid; fi
+    marker_lines=0
+    m_run=''
+    m_job=''
+    m_exit=''
+    while IFS= read -r line; do
+        marker_lines=$((marker_lines + 1))
+        case "$marker_lines" in
+            1) if [ "$line" != "DFTW-SLURM-EXIT-1" ]; then fail marker_invalid; fi ;;
+            2) case "$line" in run_id=*) m_run=${line#run_id=} ;; *) fail marker_invalid ;; esac ;;
+            3) case "$line" in job_id=*) m_job=${line#job_id=} ;; *) fail marker_invalid ;; esac ;;
+            4) case "$line" in exit_code=*) m_exit=${line#exit_code=} ;; *) fail marker_invalid ;; esac ;;
+            *) fail marker_invalid ;;
+        esac
+    done < "$marker_file"
+    if [ "$marker_lines" -ne 4 ]; then fail marker_invalid; fi
+    if [ "$m_run" != "$run" ]; then fail marker_invalid; fi
+    if [ "$m_job" != "$job_id" ]; then fail marker_invalid; fi
+    case "$m_exit" in
+        ''|:*|*:|*:*:*) fail marker_invalid ;;
+        *[!0-9:]*) fail marker_invalid ;;
+        *:*) ;;
+        *) fail marker_invalid ;;
+    esac
+    return 0
+}
+
+if [ "$accounting_mode" = "scontrol_marker" ]; then
+    sc_scope=--local
+    [ -z "$cluster" ] || sc_scope="--cluster=$cluster"
+    unset SCONTROL_ALL
+    if sc_output=$(scontrol "$sc_scope" show job -o "$job_id" 2>/dev/null) && [ -n "$sc_output" ]; then
+        sc_parsed=$(printf '%s\n' "$sc_output" | awk '
+            NF == 0 { next }
+            {
+                lines++
+                if (lines == 1) {
+                    for (i = 1; i <= NF; i++) {
+                        tok = $i
+                        if (!have_id && tok ~ /^JobId=/) { id = substr(tok, 7); have_id = 1 }
+                        else if (!have_user && tok ~ /^UserId=/) {
+                            u = substr(tok, 8)
+                            sub(/\(.*/, "", u)
+                            user = u
+                            have_user = 1
+                        }
+                        else if (!have_name && tok ~ /^JobName=/) { jname = substr(tok, 9); have_name = 1 }
+                        else if (!have_state && tok ~ /^JobState=/) { st = substr(tok, 10); have_state = 1 }
+                        else if (!have_exit && tok ~ /^ExitCode=/) { ec = substr(tok, 10); have_exit = 1 }
+                    }
+                }
+            }
+            END {
+                if (index(id user jname st ec, "|") > 0) { lines = 2 }
+                printf "%d|%s|%s|%s|%s|%s\n", lines, id, user, jname, st, ec
+            }
+        ' 2>/dev/null) || fail state_invalid
+        IFS='|' read -r sc_lines sc_id sc_user sc_name sc_state sc_exit <<EOF
+$sc_parsed
+EOF
+        if [ "$sc_lines" != "1" ] || [ "$sc_id" != "$job_id" ] || [ "$sc_user" != "$me" ] || [ "$sc_name" != "$name" ]; then
+            printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=ambiguous\nstate=\nexit_code=\n'
+            exit 0
+        fi
+        case "$sc_state" in
+            ''|*[!A-Za-z0-9_]*) fail state_invalid ;;
+        esac
+        sc_terminal=0
+        case "$sc_state" in
+            COMPLETED|FAILED|CANCELLED|TIMEOUT|NODE_FAIL|BOOT_FAIL|DEADLINE|OUT_OF_MEMORY|REVOKED)
+                sc_terminal=1 ;;
+        esac
+        if [ "$sc_terminal" -eq 0 ]; then
+            printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=queue\nstate=%s\nexit_code=\n' "$sc_state"
+            exit 0
+        fi
+        case "$sc_exit" in
+            ''|:*|*:|*:*:*) fail exit_invalid ;;
+            *[!0-9:]*) fail exit_invalid ;;
+            *:*) ;;
+            *) fail exit_invalid ;;
+        esac
+        if [ -e "$rundir/dftw.exit" ] || [ -L "$rundir/dftw.exit" ]; then
+            read_exit_marker || fail marker_invalid
+            if [ "$sc_state" = "COMPLETED" ] && [ "$sc_exit" = "0:0" ] && [ "$m_exit" != "0:0" ]; then
+                printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=ambiguous\nstate=\nexit_code=\n'
+                exit 0
+            fi
+        fi
+        printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=scontrol\nstate=%s\nexit_code=%s\n' "$sc_state" "$sc_exit"
+        exit 0
+    fi
+    if read_exit_marker; then
+        if [ "$m_exit" = "0:0" ]; then
+            m_state=COMPLETED
+        else
+            m_state=FAILED
+        fi
+        printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=marker\nstate=%s\nexit_code=%s\n' "$m_state" "$m_exit"
+        exit 0
+    fi
+    printf 'DFTW-SLURM-STATUS-1\nstatus=ok\nsource=none\nstate=\nexit_code=\n'
     exit 0
 fi
 

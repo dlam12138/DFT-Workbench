@@ -19,6 +19,7 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, frozenset[WorkflowState]] = {
     WorkflowState.approved: frozenset({WorkflowState.running, WorkflowState.fetched, WorkflowState.rejected}),
     WorkflowState.fetched: frozenset(
         {
+            WorkflowState.fetched,
             WorkflowState.pending_approval,
             WorkflowState.approved,
             WorkflowState.running,

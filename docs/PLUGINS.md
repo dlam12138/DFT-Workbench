@@ -137,15 +137,18 @@ dftw plugins enable vasp
 
 ### 5.5 内置 `catalysis`
 
-可选只读插件依赖 `vasp`。通过 `PluginContext.call` 取得完整的 `vasp.audit_static_terms`，
-基于声明的参考态和反应系数核对组合。无配置写入和工作区写入权限。
+可选只读插件，硬依赖为 `vasp`。通过 `PluginContext.call` 取得 `vasp.audit_static_terms`（含 opt-in `catalysis-static-pbe-v2`）、
+`vasp.read_structure`、`vasp.read_vibrations` 与 `vasp.read_neb`，核对反应配平、CI-NEB 路径与唯一虚频鞍点联动；
+`catalysis.free_energy` 对非 `"none"` 项按需调用 `thermodynamics.harmonic` 或 `thermodynamics.ideal_gas`（不增加硬依赖）。
+无配置写入和工作区写入权限。
 [静态能量与催化分析](API.md#静态能量与催化分析)
 
 ### 5.6 内置 `thermodynamics`
 
 可选只读插件只依赖 `vasp`。通过 `PluginContext.call` 取得连续的 `vasp.read_vibrations` 页，
 核对质量来源、类型计数及总质量，保留显式默认质量假设，
-检查索引、质量与投影证据。不接受手工频率或任意源文件名，不选择低频剔除阈值。
+检查索引、质量与投影证据。可选 `low_frequency_cutoff_cm_inverse` 仅对正实频振动熵施加 Truhlar 熵底；
+不接受手工频率或任意源文件名，不放行零频或虚频。
 [振动与热力学](API.md#振动与热力学)
 
 ### 5.7 内置 `qe`
@@ -197,7 +200,7 @@ VASP 另外公开四个只读原生电子结构命令：`read_electronic_context
 
 VASP 的 `vasp.scan_workspace` 默认只查元数据。显式[归档指纹](adr/0024-archive-fingerprints.md)在插件内完成，复用工作区守卫，不建立永久索引，不能用作能量比较依据。
 
-VASP owner 的公开工具为 `vasp.plugin_info`、`vasp.scan_workspace`、`vasp.inspect_calculation`、`vasp.check_convergence`、`vasp.extract_series`、`vasp.compare_calculations`、`vasp.audit_static_terms`、`vasp.read_vibrations`、`vasp.check_stage_handoff`、`vasp.read_structure`、`vasp.read_xdatcar`、`vasp.read_bader`、`vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval` 和 `vasp.read_procar`。每项输入仍由唯一 `tools.toml` schema 声明；本机 workspace 管理命令不在此模型工具列表中。
+VASP owner 的公开工具为 `vasp.plugin_info`、`vasp.scan_workspace`、`vasp.inspect_calculation`、`vasp.check_convergence`、`vasp.extract_series`、`vasp.compare_calculations`、`vasp.audit_static_terms`、`vasp.read_neb`、`vasp.read_vibrations`、`vasp.check_stage_handoff`、`vasp.read_structure`、`vasp.read_xdatcar`、`vasp.read_ionic_frames`、`vasp.read_bader`、`vasp.read_electronic_context`、`vasp.read_doscar`、`vasp.read_eigenval` 和 `vasp.read_procar`。每项输入仍由唯一 `tools.toml` schema 声明；本机 workspace 管理命令不在此模型工具列表中。
 
 每个插件必须说明：
 

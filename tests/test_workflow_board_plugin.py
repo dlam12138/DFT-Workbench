@@ -144,7 +144,7 @@ def _mcp_session(home: Path, config_path: Path):
 
 def test_workflow_board_default_disabled_and_starter_unchanged(config: Config) -> None:
     default_tools = {tool["name"] for tool in Runtime(config).list_tools()}
-    assert len(default_tools) == 23
+    assert len(default_tools) == 24
     assert "workflow_board_list" not in default_tools
     assert "workflow_board_status" not in default_tools
 

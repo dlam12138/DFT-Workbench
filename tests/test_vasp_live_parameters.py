@@ -17,8 +17,11 @@ def write_calc(
     *,
     version: str = "6.5.0",
     precision: str = "Accurate",
+    encut: int = 400,
     ispin: int = 1,
     lhfcalc: bool = False,
+    include_lhfcalc: bool = True,
+    include_outcar_step_header: bool = False,
     extra_tags: tuple[str, ...] = (),
 ) -> Path:
     calc = root / name
@@ -34,10 +37,10 @@ Direct
 0 0 0
 0.25 0.25 0.25
 """
-    incar = f"""ENCUT = 400
+    lhfcalc_line = f"LHFCALC = {'.TRUE.' if lhfcalc else '.FALSE.'}\n" if include_lhfcalc else ""
+    incar = f"""ENCUT = {encut}
 GGA = PE
-LHFCALC = {'.TRUE.' if lhfcalc else '.FALSE.'}
-LDAU = .FALSE.
+{lhfcalc_line}LDAU = .FALSE.
 NELECT = 8
 ISPIN = {ispin}
 LSORBIT = .FALSE.
@@ -61,7 +64,19 @@ ISIF = 2
 """
     if extra_tags:
         incar += "\n".join(extra_tags) + "\n"
-    outcar = f""" vasp.{version}
+    if include_outcar_step_header:
+        outcar = f""" vasp.{version}
+ NIONS = 2
+ Iteration 1(1)
+ aborting loop because EDIFF is reached
+ FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)
+ free  energy   TOTEN  =      -10.00000000 eV
+ energy  without entropy=    -10.00000000  energy(sigma->0) =    -10.00000000
+ Elapsed time (sec): 1.0
+ General timing and accounting informations for this job:
+"""
+    else:
+        outcar = f""" vasp.{version}
  NIONS = 2
  aborting loop because EDIFF is reached
  Elapsed time (sec): 1.0
@@ -85,12 +100,15 @@ def compare(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     xml_parameters: dict[str, dict[str, Any]],
+    *,
+    purpose: str = "settings_audit",
+    xml_ionic_steps: list[dict[str, Any]] | None = None,
 ) -> Any:
     def parse_xml(path: Path) -> dict[str, Any]:
         return {
             "status": "ok",
             "parameters": xml_parameters.get(path.parent.name, {}),
-            "ionic_steps": [],
+            "ionic_steps": list(xml_ionic_steps or ()),
             "structures": [],
         }
 
@@ -100,7 +118,7 @@ def compare(
         "vasp.compare_calculations",
         workspace_id="project",
         calculation_paths=["calc-a", "calc-b"],
-        purpose="settings_audit",
+        purpose=purpose,
     )
 
 
@@ -428,3 +446,94 @@ def test_runtime_preserves_explicit_xc_c_source_conflict(
     assert "source_disagreement.XC_C" in codes(result.data["conflicts"])
     assert "unsupported_parameter.XC_C" in codes(result.data["unknowns"])
     assert "applicability.METAGGA" in codes(result.data["unknowns"])
+
+
+@pytest.mark.parametrize("version", ["6.4.3", "6.5.0"])
+def test_runtime_accepts_default_pbe_xc_projection_when_lhfcalc_omitted_in_incar(
+    config: Config, tmp_path: Path, monkeypatch, version: str,
+) -> None:
+    root = tmp_path / "calculations"
+    write_calc(root, "calc-a", version=version, encut=300, include_lhfcalc=False, include_outcar_step_header=True)
+    write_calc(root, "calc-b", version=version, encut=400, include_lhfcalc=False, include_outcar_step_header=True)
+    xml = {name: default_pbe_xc_xml() for name in ("calc-a", "calc-b")}
+
+    result = compare(
+        config,
+        root,
+        monkeypatch,
+        xml,
+        purpose="encut_convergence",
+        xml_ionic_steps=[
+            {
+                "ionic_step": 1,
+                "free_energy_TOTEN_eV": -10.0,
+                "energy_without_entropy_eV": -10.0,
+                "energy_sigma_to_zero_eV": -10.0,
+            }
+        ],
+    )
+
+    assert result.data["policy_version"] == "vasp-comparison-r1.9"
+    assert result.data["conflicts"] == []
+    checks = {(item["code"], item["status"]) for item in result.data["checks"]}
+    unknowns = codes(result.data["unknowns"])
+    for key in ("METAGGA", "XC_C", "ALDAX", "ALDAC", "AGGAX", "AGGAC", "AMGGAX", "AMGGAC"):
+        assert (f"applicability.{key}", "not_applicable") in checks
+        assert f"unsupported_parameter.{key}" not in unknowns
+    assert "applicability.METAGGA" not in unknowns
+    assert result.data["comparability"] == "partially_comparable"
+    assert result.data["evidence_grade"] == "CONDITIONALLY_USABLE"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "xml_missing_lhfcalc",
+        "xml_hybrid_true",
+        "missing_incar",
+        "incar_hybrid_conflict",
+        "incar_invalid_lhfcalc",
+        "pre_xc_version",
+    ],
+)
+def test_runtime_rejects_omitted_lhfcalc_xc_projection_without_bound_evidence(
+    config: Config, tmp_path: Path, monkeypatch, case: str,
+) -> None:
+    root = tmp_path / "calculations"
+    version = "6.4.2" if case == "pre_xc_version" else "6.4.3"
+    include_lhfcalc = case == "incar_hybrid_conflict"
+    lhfcalc = case == "incar_hybrid_conflict"
+    extra_tags = ("LHFCALC = garbage",) if case == "incar_invalid_lhfcalc" else ()
+    first = write_calc(
+        root,
+        "calc-a",
+        version=version,
+        include_lhfcalc=include_lhfcalc,
+        lhfcalc=lhfcalc,
+        extra_tags=extra_tags,
+    )
+    write_calc(
+        root,
+        "calc-b",
+        version=version,
+        include_lhfcalc=include_lhfcalc,
+        lhfcalc=lhfcalc,
+        extra_tags=extra_tags,
+    )
+    if case == "missing_incar":
+        (first / "INCAR").unlink()
+    xml = {name: default_pbe_xc_xml() for name in ("calc-a", "calc-b")}
+    if case == "xml_missing_lhfcalc":
+        del xml["calc-a"]["LHFCALC"]
+        del xml["calc-b"]["LHFCALC"]
+    elif case == "xml_hybrid_true":
+        xml["calc-a"]["LHFCALC"] = True
+        xml["calc-b"]["LHFCALC"] = True
+
+    result = compare(config, root, monkeypatch, xml)
+
+    unknowns = codes(result.data["unknowns"])
+    assert "applicability.METAGGA" in unknowns
+    assert "unsupported_parameter.XC_C" in unknowns
+    if case in {"incar_hybrid_conflict", "incar_invalid_lhfcalc"}:
+        assert "source_disagreement.LHFCALC" in codes(result.data["conflicts"])

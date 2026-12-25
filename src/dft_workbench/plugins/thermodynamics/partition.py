@@ -7,8 +7,10 @@ import math
 # Defining SI constants. The atomic mass constant is the 2022 CODATA value.
 _BOLTZMANN_J_K = 1.380649e-23
 _PLANCK_J_S = 6.62607015e-34
+_SPEED_OF_LIGHT_M_S = 299792458.0
 _MASS_KG = 1.66053906892e-27
 KB_EV_K = _BOLTZMANN_J_K / 1.602176634e-19
+CM_INV_TO_EV = _PLANCK_J_S * _SPEED_OF_LIGHT_M_S * 100.0 / 1.602176634e-19
 
 
 def _oscillator(quantum_eV: float, thermal_eV: float) -> tuple[float, float, float]:
@@ -30,14 +32,34 @@ def _oscillator(quantum_eV: float, thermal_eV: float) -> tuple[float, float, flo
     )
 
 
-def harmonic_terms(quanta_eV: list[float], temperature: float) -> dict[str, float]:
+def harmonic_entropy(quanta_eV: list[float], temperature: float) -> float:
     if not quanta_eV or not all(math.isfinite(value) and value > 0 for value in quanta_eV):
         raise ValueError("Harmonic quanta must be positive.")
     thermal = KB_EV_K * temperature
+    if not thermal:
+        return 0.0
+    return math.fsum(_oscillator(value, thermal)[1] for value in quanta_eV)
+
+
+def harmonic_terms(
+    quanta_eV: list[float],
+    temperature: float,
+    *,
+    entropy_floor_eV: float | None = None,
+) -> dict[str, float]:
+    if not quanta_eV or not all(math.isfinite(value) and value > 0 for value in quanta_eV):
+        raise ValueError("Harmonic quanta must be positive.")
+    if entropy_floor_eV is not None and (not math.isfinite(entropy_floor_eV) or entropy_floor_eV <= 0):
+        raise ValueError("Entropy floor must be positive and finite.")
+    thermal = KB_EV_K * temperature
     zpe = 0.5 * math.fsum(quanta_eV)
-    energy, entropy, heat = map(math.fsum, zip(
+    energy, raw_entropy, heat = map(math.fsum, zip(
         *(_oscillator(value, thermal) for value in quanta_eV), strict=True
     ))
+    if entropy_floor_eV is not None and thermal:
+        entropy = math.fsum(_oscillator(max(value, entropy_floor_eV), thermal)[1] for value in quanta_eV)
+    else:
+        entropy = raw_entropy
     return {
         "zpe_eV": zpe,
         "thermal_vibrational_energy_eV": energy,

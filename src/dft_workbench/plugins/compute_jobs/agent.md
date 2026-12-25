@@ -18,9 +18,10 @@ This plugin is **disabled by default**; enable it explicitly with
   1.0, 2.0, and 3.0 respectively. The script is a fixed template with typed
   `#SBATCH` values, one `srun`, and no free-form command, environment, or argv.
   The call is fully offline.
-- `compute_jobs.status` — reads the local plan and ledger only. It never opens a
-  network connection; run `dftw compute sync RUN_ID` in a trusted local shell to
-  query the scheduler.
+- `compute_jobs.status` — reads the local plan and ledger only, including
+  sanitized reassignment lineage (`reassigned_from` / `reassigned_to`, never
+  private `reason` text or site paths). It never opens a network connection; run
+  `dftw compute sync RUN_ID` in a trusted local shell to query the scheduler.
 
 ## Trusted local steps
 
@@ -32,6 +33,7 @@ dftw compute approve RUN_ID
 dftw compute submit RUN_ID   # only after approval
 dftw compute sync RUN_ID
 dftw compute fetch RUN_ID    # only after a confirmed terminal state
+dftw compute reassign SOURCE_RUN_ID --to-profile TARGET_PROFILE  # creates a new unapproved plan; never auto-cancels or auto-submits
 ```
 
 Approval binds the script hash, plan hash, site configuration digest, and

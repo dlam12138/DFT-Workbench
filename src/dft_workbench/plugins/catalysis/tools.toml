@@ -49,6 +49,19 @@ description = "Use one reported energy definition for every term, in eV per cell
 enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
 default = "energy_sigma_to_zero_eV"
 
+[tools."catalysis.adsorption_energy".parameters.protocol]
+type = "string"
+description = "Static term audit protocol forwarded to vasp.audit_static_terms."
+enum = ["neutral-static-pbe-v1", "catalysis-static-pbe-v2"]
+default = "neutral-static-pbe-v1"
+
+[tools."catalysis.adsorption_energy".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Absolute magnetization jump threshold (muB) for catalysis-static-pbe-v2 spin_audit alerts."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
+
 [tools."catalysis.reaction_energy"]
 title = "Balanced surface reaction energy"
 description = "Sum signed integer coefficients times audited cell energies. Both sides must include matching periodic cells. The energy is for the equation as entered."
@@ -81,6 +94,19 @@ type = "string"
 description = "Use one reported energy definition for every term, in eV per cell."
 enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
 default = "energy_sigma_to_zero_eV"
+
+[tools."catalysis.reaction_energy".parameters.protocol]
+type = "string"
+description = "Static term audit protocol forwarded to vasp.audit_static_terms."
+enum = ["neutral-static-pbe-v1", "catalysis-static-pbe-v2"]
+default = "neutral-static-pbe-v1"
+
+[tools."catalysis.reaction_energy".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Absolute magnetization jump threshold (muB) for catalysis-static-pbe-v2 spin_audit alerts."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
 
 [tools."catalysis.reaction_energy".parameters.coefficients]
 type = "array"
@@ -125,3 +151,179 @@ type = "string"
 description = "Use one reported energy definition for every term, in eV per cell."
 enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
 default = "energy_sigma_to_zero_eV"
+
+[tools."catalysis.barrier".parameters.protocol]
+type = "string"
+description = "Static term audit protocol forwarded to vasp.audit_static_terms."
+enum = ["neutral-static-pbe-v1", "catalysis-static-pbe-v2"]
+default = "neutral-static-pbe-v1"
+
+[tools."catalysis.barrier".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Absolute magnetization jump threshold (muB) for catalysis-static-pbe-v2 spin_audit alerts."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
+
+[tools."catalysis.barrier".parameters.vibration_path]
+type = "string"
+description = "Optional relative path to a frequency calculation at the candidate transition geometry."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.barrier".parameters.reaction_coordinate]
+type = "integer"
+description = "Optional one-based index of the expected unique imaginary reaction coordinate mode (requires vibration_path)."
+minimum = 1
+maximum = 3072
+
+[tools."catalysis.barrier".parameters.assume_default_masses]
+type = "boolean"
+description = "If the OUTCAR run mass summary is absent, assume unmodified potential defaults for vibration projections."
+default = false
+
+[tools."catalysis.barrier".parameters.min_imaginary_wavenumber_cm_inverse]
+type = "number"
+description = "Wavenumber threshold (cm^-1) distinguishing a significant imaginary reaction coordinate from small numerical noise."
+minimum = 1.0
+maximum = 500.0
+default = 50.0
+
+[tools."catalysis.barrier".parameters.neb_path]
+type = "string"
+description = "Optional relative path to a VASP or VTST CI-NEB root directory (00..N+1)."
+min_length = 1
+max_length = 512
+
+[tools."catalysis.barrier".parameters.neb_climbing_image]
+type = "integer"
+description = "Optional one-based intermediate NEB image index matched to transition_path (requires neb_path)."
+minimum = 1
+maximum = 32
+
+[tools."catalysis.free_energy"]
+title = "Balanced reaction free energy"
+description = "Combine audited static electronic energies with per-term harmonic or ideal-gas thermal corrections (requires thermodynamics plugin for non-none terms)."
+read_only = true
+required = ["workspace_id", "calculation_paths", "roles", "coefficients", "temperature_k", "thermal_models", "vibration_paths"]
+
+[tools."catalysis.free_energy".parameters.workspace_id]
+type = "string"
+description = "Registered workspace ID."
+pattern = "^[a-z0-9][a-z0-9_-]{0,63}$"
+min_length = 1
+max_length = 64
+
+[tools."catalysis.free_energy".parameters.calculation_paths]
+type = "array"
+description = "Two to eight distinct static calculation directories relative to the workspace root."
+min_items = 2
+max_items = 8
+items = { type = "string", min_length = 1, max_length = 512 }
+
+[tools."catalysis.free_energy".parameters.roles]
+type = "array"
+description = "One role per path (periodic or isolated)."
+min_items = 2
+max_items = 8
+items = { type = "string", enum = ["periodic", "isolated"] }
+
+[tools."catalysis.free_energy".parameters.coefficients]
+type = "array"
+description = "One nonzero signed integer per path (negative reactants, positive products)."
+min_items = 2
+max_items = 8
+items = { type = "integer", minimum = -256, maximum = 256 }
+
+[tools."catalysis.free_energy".parameters.temperature_k]
+type = "number"
+description = "Absolute temperature in kelvin."
+minimum = 0
+maximum = 10000
+
+[tools."catalysis.free_energy".parameters.thermal_models]
+type = "array"
+description = "One thermal correction model per term: harmonic, ideal_gas or none."
+min_items = 2
+max_items = 8
+items = { type = "string", enum = ["harmonic", "ideal_gas", "none"] }
+
+[tools."catalysis.free_energy".parameters.vibration_paths]
+type = "array"
+description = "Relative path to each term's OUTCAR vibration calculation, or null when thermal_models[i] is none."
+min_items = 2
+max_items = 8
+items = { type = "string", nullable = true, min_length = 1, max_length = 512 }
+
+[tools."catalysis.free_energy".parameters.excluded_modes_specs]
+type = "array"
+description = "Optional comma-separated one-based excluded rigid/translation mode indices per term (empty string for none)."
+min_items = 2
+max_items = 8
+items = { type = "string", pattern = "^(|[1-9][0-9]{0,3}(,[1-9][0-9]{0,3}){0,5})$", min_length = 0, max_length = 32 }
+
+[tools."catalysis.free_energy".parameters.reaction_coordinates]
+type = "array"
+description = "Optional one-based imaginary reaction coordinate mode index per harmonic TS term, or null."
+min_items = 2
+max_items = 8
+items = { type = "integer", nullable = true, minimum = 1, maximum = 3072 }
+
+[tools."catalysis.free_energy".parameters.pressures_pa]
+type = "array"
+description = "Partial pressure in pascals per ideal_gas term, or null."
+min_items = 2
+max_items = 8
+items = { type = "number", nullable = true, minimum = 1e-30, maximum = 1e12 }
+
+[tools."catalysis.free_energy".parameters.geometries]
+type = "array"
+description = "Molecular geometry (linear or nonlinear) per ideal_gas term, or null."
+min_items = 2
+max_items = 8
+items = { type = "string", nullable = true, enum = ["linear", "nonlinear"] }
+
+[tools."catalysis.free_energy".parameters.symmetry_numbers]
+type = "array"
+description = "Rotational symmetry number per ideal_gas term, or null."
+min_items = 2
+max_items = 8
+items = { type = "integer", nullable = true, minimum = 1, maximum = 10000 }
+
+[tools."catalysis.free_energy".parameters.electronic_degeneracies]
+type = "array"
+description = "Ground-state electronic degeneracy per ideal_gas term, or null."
+min_items = 2
+max_items = 8
+items = { type = "integer", nullable = true, minimum = 1, maximum = 10000 }
+
+[tools."catalysis.free_energy".parameters.energy_quantity]
+type = "string"
+description = "Use one reported energy definition for every term, in eV per cell."
+enum = ["energy_sigma_to_zero_eV", "energy_without_entropy_eV", "free_energy_TOTEN_eV"]
+default = "energy_sigma_to_zero_eV"
+
+[tools."catalysis.free_energy".parameters.protocol]
+type = "string"
+description = "Static term audit protocol forwarded to vasp.audit_static_terms."
+enum = ["neutral-static-pbe-v1", "catalysis-static-pbe-v2"]
+default = "neutral-static-pbe-v1"
+
+[tools."catalysis.free_energy".parameters.magnetization_jump_threshold_mub]
+type = "number"
+description = "Absolute magnetization jump threshold (muB) for catalysis-static-pbe-v2 spin_audit alerts."
+minimum = 0.01
+maximum = 100.0
+default = 0.5
+
+[tools."catalysis.free_energy".parameters.assume_default_masses]
+type = "boolean"
+description = "If OUTCAR run mass summaries are absent, assume unmodified potential defaults for vibration projections."
+default = false
+
+[tools."catalysis.free_energy".parameters.low_frequency_cutoff_cm_inverse]
+type = "number"
+nullable = true
+description = "Optional Truhlar low-frequency entropy floor in cm^-1 (1-500) applied to all thermal terms."
+minimum = 1.0
+maximum = 500.0

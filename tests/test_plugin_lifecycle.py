@@ -28,7 +28,8 @@ def test_builtin_plugins_load(runtime: Runtime) -> None:
         "vasp_check_stage_handoff",
     } <= {tool["name"] for tool in runtime.list_tools()}
     tool_names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(tool_names) == 23
+    assert len(tool_names) == 24
+    assert "vasp_read_neb" in tool_names
     assert "data_export_export_electronic" in tool_names
     assert "data_export_export_table" in tool_names
     assert "data_export_export_extxyz" in tool_names
@@ -40,7 +41,7 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     config.set_enabled_plugins(["vasp", "data_export", "electronic_structure"])
     runtime = Runtime(config)
     names = {tool["name"] for tool in runtime.list_tools()}
-    assert len(names) == 27
+    assert len(names) == 28
     assert {
         "electronic_structure_dos",
         "electronic_structure_bands",
@@ -63,6 +64,8 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     assert "catalysis_adsorption_energy" in all_names
     assert "catalysis_reaction_energy" in all_names
     assert "catalysis_barrier" in all_names
+    assert "catalysis_free_energy" in all_names
+    assert "vasp_read_neb" in all_names
     assert "vasp_read_vibrations" in all_names
     assert "thermodynamics_harmonic" in all_names
     assert "thermodynamics_ideal_gas" in all_names
@@ -77,7 +80,7 @@ def test_analysis_plugins_are_optional_and_all_builtin_tools_register(config: Co
     assert "data_export_export_extxyz" in all_names
     assert "workflow_board_list" in all_names
     assert "workflow_board_status" in all_names
-    assert len(all_names) == 57
+    assert len(all_names) == 59
 
     config.set_enabled_plugins(["knowledge"])
     starter = Runtime(config)

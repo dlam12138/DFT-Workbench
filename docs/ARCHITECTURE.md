@@ -67,20 +67,20 @@ flowchart LR
 | `interfaces/mcp_server.py` | 官方 MCP SDK stdio 适配层 |
 | `interfaces/python_api.py` | `Workbench` Python API |
 | `plugins/qe` | 独立 PWSCF 文本引擎。校验单文件，按 SCF 轮绑定电子步、力、应力及 BFGS 复算证据。见 [ADR 0022](adr/0022-qe-pwscf.md) |
-| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，有界 DOSCAR/EIGENVAL/PROCAR/电子上下文，`ionic_frames.py`（[ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) 增量 1 只读离子帧读取），`elements.py` 与 `electronic_xml.py` 分离元素符号表和流式 XML 解析 |
+| `plugins/vasp` | VASP Engine Plugin：P0 读取、收敛证据、序列、比较，有界 DOSCAR/EIGENVAL/PROCAR/电子上下文、`neb.py`（[ADR 0032](adr/0032-catalysis-ts-spin-free-energy.md) 只读 CI-NEB 路径读取），`ionic_frames.py`（[ADR 0027](adr/0027-vasp-mlip-extxyz-export.md) 增量 1 只读离子帧读取），`elements.py` 与 `electronic_xml.py` 分离元素符号表和流式 XML 解析 |
 | `plugins/vasp/*_evidence.py` | 版本与参数来源、能量定义与末步对齐、收敛与交接证据各自维护 |
 | `plugins/vasp/stage_handoff.py` | 通过 VASP 公共文件守卫核对松弛到静态计算的交接证据 |
 | `plugins/electronic_structure` | 可选分析插件：通过 VASP 公共页计算 DOS/PDOS、bands、采样路径带边和 d-band center |
-| `plugins/thermodynamics` | 校验 VASP 振动模式页，计算谐振与分子理想气体校正。见 [ADR 0019](adr/0019-vibration-thermochemistry.md) |
-| `plugins/catalysis` | `services.py` 通过 VASP 静态项审计核对表面反应配平、每个吸附物的参考系数与候选能垒，`plugin.py` 注册入口，见 [ADR 0018](adr/0018-static-chemistry.md) |
-| `plugins/structure_analysis` | `services.py` 提供距离/近邻/松弛服务，连同 `bader.py`、`trajectory.py`、`geometry.py`、`site_order.py` 与薄 `plugin.py` 组成公开结构/轨迹/Bader 分析，见 [ADR 0017](adr/0017-structure-analysis.md)、[0020](adr/0020-xdatcar.md)、[0021](adr/0021-bader-tables.md) |
+| `plugins/thermodynamics` | 校验 VASP 振动模式页，计算谐振与分子理想气体校正（含可选 Truhlar 低频熵底）。见 [ADR 0019](adr/0019-vibration-thermochemistry.md)、[0032](adr/0032-catalysis-ts-spin-free-energy.md) |
+| `plugins/catalysis` | `services.py` 通过 VASP 公共命令核对表面反应配平、吸附参考、CI-NEB/唯一虚频鞍点联动及按需调用 `thermodynamics` 的反应自由能 `free_energy`，`plugin.py` 注册入口，见 [ADR 0018](adr/0018-static-chemistry.md)、[0032](adr/0032-catalysis-ts-spin-free-energy.md) |
+| `plugins/structure_analysis` | `services.py` 提供距离/近邻/松弛服务，连同 `bader.py`、`trajectory.py`（含显式多段重启衔接）、`exchange.py`、`geometry.py`、`site_order.py` 与薄 `plugin.py` 组成公开结构/轨迹/Bader 分析，见 [ADR 0017](adr/0017-structure-analysis.md)、[0020](adr/0020-xdatcar.md)、[0021](adr/0021-bader-tables.md)、[0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md) |
 | `plugins/convergence` | 可选分析插件：`assessment.py` 执行多点收敛判定与局部五点二次拟合，`services.py` 核验比较证据并编排 `convergence.analyze`，`plugin.py` 注册命令 |
 | `plugins/data_export` | `services.py` 编排，`dataset_format.py` 处理 CSV/JSON，`manifest.py` 核验已发布清单，`output_paths.py` 和 `publication.py` 管理目标与发布 |
 | `plugins/sumo` | 隔离 worker 由 `operations_worker.py` 调度固定操作，`worker_*.py` 分管各类操作、输入校验、绘图与产物回读 |
 | `plugins/knowledge` | 目录、不可变修订和 FTS5 检索，`benchmark.py` 编排评测，`benchmark_state.py` 固定评测输入和运行前后状态，`verification.py` 在临时副本和只读原件上核验活动代次 |
 | `plugins/compute_jobs` | 可选作业插件：服务器别名、离线 Slurm 脚本和本地作业状态 |
 | `plugins/workflow_board` | 默认禁用的只读任务板投影插件：在冻结工作区快照下暴露脱敏 `list`/`status` 与暂停门禁，零写权限（[ADR 0030](adr/0030-readonly-mcp-workflow-board.md)） |
-| `compute_admin/` | 本机服务器配置、作业账本、授权核对，`slurm.py` 执行固定 Slurm over SSH 传输并由 `slurm_scripts.py` 维护远端 POSIX shell 脚本 |
+| `compute_admin/` | 本机服务器配置、作业账本（含向后兼容 `reassignments` 谱系表）、跨站改派（[ADR 0033](adr/0033-slurm-cross-site-reassignment.md)）、授权核对，`slurm.py` 执行固定 Slurm over SSH 传输并由 `slurm_scripts.py` 维护远端 POSIX shell 脚本 |
 | `interfaces/compute_settings.py` | 本机服务器设置窗口，复用站点配置模型及只读预检 |
 
 目录前缀为 `src/dft_workbench/`。`__main__.py`/pyproject 的 console entry 指向 CLI；包顶层导出 Workbench。`starter.py` 是受信本地初始化流程，不是插件/模型工具。`knowledge/` 是人工资料输入，`skills/` 是研究方法，`scripts/` 是开发/交付/显式本地维护；这些层不参与插件动态发现。

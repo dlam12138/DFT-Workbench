@@ -69,6 +69,18 @@ class JobRecord:
     updated_at: str
 
 
+@dataclass(frozen=True)
+class ReassignmentRecord:
+    new_run_id: str
+    source_run_id: str
+    source_profile_id: str
+    target_profile_id: str
+    source_state: str
+    allow_active_source: bool
+    reason: str | None
+    created_at: str
+
+
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -99,6 +111,26 @@ def _job_from_row(row: sqlite3.Row) -> JobRecord:
         result=_load_json(row["result_json"]),
         last_error_code=row["last_error_code"],
         updated_at=row["updated_at"],
+    )
+
+
+def _has_reassignments_table(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reassignments'"
+    ).fetchone()
+    return row is not None
+
+
+def _reassignment_from_row(row: sqlite3.Row) -> ReassignmentRecord:
+    return ReassignmentRecord(
+        new_run_id=row["new_run_id"],
+        source_run_id=row["source_run_id"],
+        source_profile_id=row["source_profile_id"],
+        target_profile_id=row["target_profile_id"],
+        source_state=row["source_state"],
+        allow_active_source=bool(row["allow_active_source"]),
+        reason=row["reason"],
+        created_at=row["created_at"],
     )
 
 
@@ -140,6 +172,18 @@ class ComputeLedger:
                         last_error_code TEXT,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS reassignments (
+                        new_run_id TEXT PRIMARY KEY,
+                        source_run_id TEXT NOT NULL,
+                        source_profile_id TEXT NOT NULL,
+                        target_profile_id TEXT NOT NULL,
+                        source_state TEXT NOT NULL,
+                        allow_active_source INTEGER NOT NULL,
+                        reason TEXT,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_reassignments_source
+                        ON reassignments (source_run_id, created_at, new_run_id);
                     """
                 )
             finally:
@@ -374,6 +418,94 @@ class ComputeLedger:
             (_dump_json(result), updated_at, run_id),
             run_id,
         )
+
+    def record_reassignment(self, record: ReassignmentRecord) -> None:
+        """Persist one reassignment lineage record atomically."""
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT INTO reassignments (
+                    new_run_id, source_run_id, source_profile_id, target_profile_id,
+                    source_state, allow_active_source, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.new_run_id,
+                    record.source_run_id,
+                    record.source_profile_id,
+                    record.target_profile_id,
+                    record.source_state,
+                    1 if record.allow_active_source else 0,
+                    record.reason,
+                    record.created_at,
+                ),
+            )
+            connection.execute("COMMIT")
+        except sqlite3.IntegrityError:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise WorkbenchError(
+                ErrorCode.OUTPUT_EXISTS, "A reassignment record for this run id already exists."
+            ) from None
+        except sqlite3.Error:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise WorkbenchError(ErrorCode.CONFIG_WRITE_FAILED, "Could not update the compute ledger.") from None
+        finally:
+            connection.close()
+
+    def get_reassignment(self, new_run_id: str) -> ReassignmentRecord | None:
+        if self.read_only and not self.path.is_file():
+            return None
+        try:
+            connection = self._connect()
+            try:
+                if not _has_reassignments_table(connection):
+                    return None
+                row = connection.execute(
+                    """
+                    SELECT new_run_id, source_run_id, source_profile_id, target_profile_id,
+                           source_state, allow_active_source, reason, created_at
+                    FROM reassignments WHERE new_run_id=?
+                    """,
+                    (new_run_id,),
+                ).fetchone()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            raise WorkbenchError(ErrorCode.CONFIG_INVALID, "The local compute ledger is unreadable.") from None
+        return None if row is None else _reassignment_from_row(row)
+
+    def list_reassignments_from(self, source_run_id: str, *, limit: int = 100) -> list[ReassignmentRecord]:
+        if self.read_only and not self.path.is_file():
+            return []
+        try:
+            connection = self._connect()
+            try:
+                if not _has_reassignments_table(connection):
+                    return []
+                rows = connection.execute(
+                    """
+                    SELECT new_run_id, source_run_id, source_profile_id, target_profile_id,
+                           source_state, allow_active_source, reason, created_at
+                    FROM reassignments
+                    WHERE source_run_id=?
+                    ORDER BY created_at ASC, new_run_id ASC
+                    LIMIT ?
+                    """,
+                    (source_run_id, limit),
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            raise WorkbenchError(ErrorCode.CONFIG_INVALID, "The local compute ledger is unreadable.") from None
+        return [_reassignment_from_row(row) for row in rows]
 
     def _update_job(self, statement: str, parameters: tuple[Any, ...], run_id: str) -> JobRecord:
         """Apply one conditional update and return the committed row.

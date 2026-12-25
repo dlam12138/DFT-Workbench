@@ -519,6 +519,135 @@ def test_task_name_guards_and_link_compute_run(config: Config, tmp_path: Path) -
     assert any(item["task_name"] == "linked-run-task" for item in listed["tasks"])
 
 
+def test_link_compute_run_allows_multiple_runs_in_fetched_state(config: Config, tmp_path: Path) -> None:
+    compute_env = tmp_path / "compute-multi"
+    compute_env.mkdir()
+    compute_config, _home, _output = _make_environment(compute_env)
+    fake = FakeAdapter(files=_complete_files(RESULT_FILES), submit_receipt={"job_id": "12345", "cluster": None})
+    _artifact1, compute_service = _terminal_run(compute_config, fake, run_id=RUN_ID)
+    compute_service.fetch(RUN_ID)
+
+    run_id_2 = "fedcba9876543210fedcba9876543210"
+    fake.submit_receipt = {"job_id": "12346", "cluster": None}
+    _terminal_run(compute_config, fake, run_id=run_id_2)
+    compute_service.fetch(run_id_2)
+
+    paths = _init_layout(compute_config, compute_env)
+    spec = RelaxToStaticSpec(
+        workspace_id=WORKSPACE_ID,
+        task_name="multi-link-task",
+        relax_path="relax",
+        static_path="static",
+    )
+    prepare_workflow(compute_config, spec=spec)
+
+    # 1. draft -> fetched (run 1)
+    linked1 = link_compute_run(
+        compute_config,
+        workspace_id=WORKSPACE_ID,
+        task_name="multi-link-task",
+        run_id=RUN_ID,
+        compute_service=compute_service,
+    )
+    assert linked1["state"] == WorkflowState.fetched.value
+    assert [item["run_id"] for item in linked1["linked_compute_runs"]] == [RUN_ID]
+    v1 = verify_workflow_task(compute_config, WORKSPACE_ID, "multi-link-task")
+    assert v1["verified"] is True
+    assert v1["events_verified"] == 2
+
+    # 2. fetched -> fetched (run 2)
+    linked2 = link_compute_run(
+        compute_config,
+        workspace_id=WORKSPACE_ID,
+        task_name="multi-link-task",
+        run_id=run_id_2,
+        compute_service=compute_service,
+    )
+    assert linked2["state"] == WorkflowState.fetched.value
+    assert [item["run_id"] for item in linked2["linked_compute_runs"]] == [RUN_ID, run_id_2]
+    v2 = verify_workflow_task(compute_config, WORKSPACE_ID, "multi-link-task")
+    assert v2["verified"] is True
+    assert v2["events_verified"] == 3
+
+    # 3. re-linking run 1 is idempotent
+    linked_dup = link_compute_run(
+        compute_config,
+        workspace_id=WORKSPACE_ID,
+        task_name="multi-link-task",
+        run_id=RUN_ID,
+        compute_service=compute_service,
+    )
+    assert [item["run_id"] for item in linked_dup["linked_compute_runs"]] == [RUN_ID, run_id_2]
+    v_dup = verify_workflow_task(compute_config, WORKSPACE_ID, "multi-link-task")
+    assert v_dup["events_verified"] == 3
+
+    # 4. pending_approval stays blocked
+    prepare_workflow(
+        compute_config,
+        spec=RelaxToStaticSpec(
+            workspace_id=WORKSPACE_ID,
+            task_name="gated-task",
+            relax_path="relax",
+            static_path="static",
+            require_approval=True,
+        ),
+    )
+    with pytest.raises(WorkbenchError) as exc_gated:
+        link_compute_run(
+            compute_config,
+            workspace_id=WORKSPACE_ID,
+            task_name="gated-task",
+            run_id=RUN_ID,
+            compute_service=compute_service,
+        )
+    assert exc_gated.value.code == ErrorCode.WORKFLOW_STATE_INVALID
+
+    # 5. rejected and archived terminal states stay blocked
+    reject_workflow(compute_config, workspace_id=WORKSPACE_ID, task_name="gated-task", reason="Test rejection.")
+    with pytest.raises(WorkbenchError) as exc_rej:
+        link_compute_run(
+            compute_config,
+            workspace_id=WORKSPACE_ID,
+            task_name="gated-task",
+            run_id=RUN_ID,
+            compute_service=compute_service,
+        )
+    assert exc_rej.value.code == ErrorCode.WORKFLOW_STATE_INVALID
+
+    compute_config.set_enabled_plugins(["vasp"])
+    inbox = Path(paths["inbox_path"])
+    _make_calc(inbox, "relax", static=False, report=True, electronic_converged=True, ionic_converged=True)
+    _make_calc(inbox, "static", static=True, report=True, electronic_converged=True, ionic_converged=True)
+    archived_spec = RelaxToStaticSpec(
+        workspace_id=WORKSPACE_ID,
+        task_name="archived-task",
+        relax_path="relax",
+        static_path="static",
+    )
+    prepare_workflow(compute_config, spec=archived_spec)
+    ran = run_workflow(compute_config, workspace_id=WORKSPACE_ID, task_name="archived-task")
+    if ran["state"] == WorkflowState.pending_review.value:
+        for gate in ran["pending_gates"]:
+            review_workflow(
+                compute_config,
+                workspace_id=WORKSPACE_ID,
+                task_name="archived-task",
+                gate=JudgmentGate(gate),
+                decision=ReviewDecision.approved,
+                note="Cleared for test archive.",
+            )
+    assert read_workflow_state(compute_config, WORKSPACE_ID, "archived-task").state == WorkflowState.archived
+    with pytest.raises(WorkbenchError) as exc_arch:
+        link_compute_run(
+            compute_config,
+            workspace_id=WORKSPACE_ID,
+            task_name="archived-task",
+            run_id=RUN_ID,
+            compute_service=compute_service,
+        )
+    assert exc_arch.value.code == ErrorCode.WORKFLOW_STATE_INVALID
+
+
 @pytest.mark.subprocess
 def test_workflow_cli_end_to_end_subprocess(tmp_path: Path) -> None:
     home = tmp_path / "home"

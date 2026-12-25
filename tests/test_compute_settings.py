@@ -271,3 +271,64 @@ def test_cli_settings_uses_selected_home(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(compute_settings, "open_compute_settings", lambda config: opened.append(config.home))
     assert cli.main(["--home", str(tmp_path), "--config", str(tmp_path / "config.toml"), "compute", "settings"]) == 0
     assert opened == [tmp_path]
+
+
+@pytest.mark.parametrize("stack_value,expected_stack", [("102400", 102400), ("unlimited", "unlimited")])
+def test_native_form_saves_and_reloads_runtime_adaptation(
+    tmp_path: Path,
+    tk_root,
+    stack_value: str,
+    expected_stack: int | str,
+) -> None:
+    from tkinter import Toplevel
+
+    from dft_workbench.interfaces import compute_settings
+
+    root = Toplevel(tk_root)
+    try:
+        root.withdraw()
+        app = compute_settings._ComputeSettings(root, Config.load(home=tmp_path, config_path=tmp_path / "config.toml"))
+        for key, value in {**_profile_values(tmp_path), "profile_id": "site"}.items():
+            app.variables[key].set(value)
+        app.variables["mpi_launcher"].set("mpirun")
+        app.variables["env_setup_script"].set("/opt/intel/oneapi/setvars.sh")
+        app.variables["stack_limit"].set(stack_value)
+        app.variables["accounting_mode"].set("scontrol_marker")
+        app.save_button.invoke()
+        saved = load_compute_config(tmp_path).profiles["site"]
+        assert saved.mpi_launcher == "mpirun"
+        assert saved.env_setup_script == "/opt/intel/oneapi/setvars.sh"
+        assert saved.stack_limit == expected_stack
+        assert saved.accounting_mode == "scontrol_marker"
+
+        app._reload()
+        assert app.variables["mpi_launcher"].get() == "mpirun"
+        assert app.variables["env_setup_script"].get() == "/opt/intel/oneapi/setvars.sh"
+        assert app.variables["stack_limit"].get() == stack_value
+        assert app.variables["accounting_mode"].get() == "scontrol_marker"
+
+        # Invalid stack_limit and env_setup_script report field errors without overwriting saved config.
+        app.variables["stack_limit"].set("bad")
+        app.save_button.invoke()
+        assert "unlimited" in app.status.cget("text")
+        assert load_compute_config(tmp_path).profiles["site"].stack_limit == expected_stack
+
+        app.variables["stack_limit"].set(stack_value)
+        app.variables["env_setup_script"].set("relative/setvars.sh")
+        app.save_button.invoke()
+        assert "绝对路径" in app.status.cget("text")
+        assert load_compute_config(tmp_path).profiles["site"].env_setup_script == "/opt/intel/oneapi/setvars.sh"
+
+        # Reverting dropdowns back to defaults persists cleanly.
+        app.variables["env_setup_script"].set("")
+        app.variables["stack_limit"].set("")
+        app.variables["mpi_launcher"].set("srun")
+        app.variables["accounting_mode"].set("sacct")
+        app.save_button.invoke()
+        reverted = load_compute_config(tmp_path).profiles["site"]
+        assert reverted.mpi_launcher == "srun"
+        assert reverted.env_setup_script is None
+        assert reverted.stack_limit is None
+        assert reverted.accounting_mode == "sacct"
+    finally:
+        root.destroy()

@@ -50,6 +50,10 @@ dftw compute settings
 | `timeout_seconds`, `max_result_mib` | 每次 SSH 操作的超时和单个作业的取回总量上限。每个文件最多 512 MiB |
 | `input_sets` | 给已准备的输入目录起别名。该目录位于服务器，提供 `INCAR`、`POSCAR`、`KPOINTS` 和有权使用的 `POTCAR` |
 | `potcar_libraries` | 可选（[ADR 0029](adr/0029-controlled-derived-input-generation.md)）：给站端 PAW 势库根目录起别名（最多 32 个），目录内按 `<alias>/POTCAR` 存放，须与 `remote_run_root` 物理分离 |
+| `mpi_launcher` | 可选（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）：`srun`（默认）或 `mpirun`。Intel MPI 等无法走 `srun` PMI/PMIx 的站点设为 `mpirun` |
+| `env_setup_script` | 可选（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）：服务器上的环境初始化脚本绝对 POSIX 路径（如 `/opt/intel/oneapi/setvars.sh`，无空格），脚本将在 `set +u` 且 `unset SETVARS_COMPLETED` 下加载后恢复 `set -u` |
+| `stack_limit` | 可选（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）：进程栈软限制，留空沿用站点默认，可填 `"unlimited"` 或 `8192`–`67108864` 的整数 KiB（例如 `102400`） |
+| `accounting_mode` | 可选（[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)）：`sacct`（默认）或 `scontrol_marker`。关闭 `slurmdbd` 记账的站点设为 `scontrol_marker` |
 
 使用站点提供的主机公钥核对 known_hosts，非默认端口对应条目使用 `[host]:port`。本机使用 OpenSSH 公钥认证，登录节点和计算节点应能访问配置中的作业根与输入。站点提供兼容的 `sbatch`、`squeue`、`sacct`、`srun`、Bash 和 `sha256sum`。作业结束需要可查询的 Slurm 记账记录。VASP 所需的 MPI、模块和动态库由站点的启动环境提供。[OpenSSH 配置手册](https://man.openbsd.org/ssh_config.5) · [Slurm MPI 指南](https://slurm.schedmd.com/mpi_guide.html)
 
@@ -73,9 +77,13 @@ dftw --json compute check example static
 | `run_root` | 作业根是真实目录，登录账户可以进入且具有写权限 |
 | `input_dir`、`INCAR`、`POSCAR`、`KPOINTS`、`POTCAR` | 输入目录可进入且为真实路径，四个文件均为可读普通文件。只检查文件类型和权限，输入目录检查失败时文件项为 `skipped` |
 | `vasp_executable`、`bash` | 配置的 VASP 程序和 `/bin/bash` 在登录节点均可执行 |
-| `sha256sum`、`sbatch`、`srun` | 登录环境可找到这些命令 |
+| `env_setup_script` | 仅在配置了 `env_setup_script` 时出现；脚本为可读的普通非符号链接文件 |
+| `sha256sum`、`sbatch`、`srun` / `mpirun` | 登录环境可找到这些命令；`mpi_launcher="mpirun"` 时检查 `mpirun`（有 `env_setup_script` 时在加载该脚本后探测） |
 | `partition_up` | `sinfo` 报告配置的分区处于 `up` |
-| `queue_query`、`accounting_query` | `squeue` 和 `sacct` 对当前登录用户的本集群查询成功返回，作业列表可以为空 |
+| `queue_query`、`accounting_query` / `scontrol` | `squeue` 对当前登录用户的本集群查询成功返回；默认 `accounting_mode="sacct"` 检查 `sacct`，`accounting_mode="scontrol_marker"` 检查 `scontrol` 可用 |
+
+> [!NOTE]
+> `accounting_mode="scontrol_marker"` 适用于关闭 `slurmdbd` 记账的站点：生成的作业脚本在执行 VASP 后原子写入 `dftw.exit` 退出标记；`sync` 先查 `squeue`，再查 `scontrol show job -o`（记录仍在 `MinJobAge` 内时核对身份与终态，若与 `dftw.exit` 矛盾则判 `ambiguous`），记录被清除后仅采信通过严格格式和身份校验的 `dftw.exit`。若作业被 `OOM`/`TIMEOUT`/`CANCELLED` 强杀且超过 `MinJobAge` 后无标记，状态保持 `unknown` 待人工核实。[ADR 0031](adr/0031-slurm-site-runtime-adaptation.md)
 
 检查过程只查询路径、权限和 Slurm。作业批准和提交仍按第 3 节执行。账户与分区的提交权限、实际资源额度、写盘、计算节点的挂载及 VASP/MPI 环境需要用获批的现场作业验证。[Slurm 分区](https://slurm.schedmd.com/sinfo.html) · [队列](https://slurm.schedmd.com/squeue.html) · [记账](https://slurm.schedmd.com/sacct.html)
 
@@ -138,7 +146,28 @@ dftw compute watch RUN_ID_A RUN_ID_B --fetch
 
 1. **提交前核对站点和资源。** 按计算需要选择时限和资源。在支持的站点，可通过 `sbatch --test-only` 校验脚本并获取当时估时。该选项只做预检。[Slurm 提交手册](https://slurm.schedmd.com/sbatch.html#OPT_test-only)
 2. **排队时按原因复查。** 遵循站点的查询频率要求。短测试可以在可调度满 2 小时后查看原因，满 24 小时后复核是否继续等候。`Priority` 可核对当前分区和优先级，站点支持时可用 `sprio --jobs=JOB_ID` 查看优先级构成。`Resources` 或配额原因可复核资源请求和站点额度。依赖、预留或暂停原因应先核对对应条件。[排队原因](https://slurm.schedmd.com/job_reason_codes.html) · [优先级查询](https://slurm.schedmd.com/sprio.html) · [查询频率](https://slurm.schedmd.com/squeue.html#SECTION_PERFORMANCE)
-3. **换站前确认原作业已终止。** 先用原回执核对终态，遇到记录缺失或站点记账不可用时保留待核实状态。确认后核对新站输入、程序版本和资源，再为新作业准备并批准计划。Workbench 取回仍以匹配的 Slurm 记账终态为准。[批准与取回契约](adr/0013-vasp-compute-jobs.md)
+3. **换站前确认原作业已终止。** 先用原回执核对终态，遇到记录缺失或站点记账不可用时保留待核实状态。确认后核对新站输入、程序版本和资源，再使用 `dftw compute reassign` 为新作业准备计划并重新批准。Workbench 取回仍以匹配的 Slurm 记账终态为准。[批准与取回契约](adr/0013-vasp-compute-jobs.md)
+
+### 跨站改派与本地谱系（ADR 0033）
+
+需要把未提交、已失败（例如 `TIMEOUT`/`NODE_FAIL`）或经人工确认需迁移的作业改派到另一站点（或同站调整资源重试）时，使用受信本机 CLI `dftw compute reassign`。命令只生成全新 `run_id` 的**未批准**计划并写入本地 `reassignments` 谱系，**绝不自动提交、绝不自动 `scancel`，也不修改或删除原计划与账本行**：
+
+```bash
+# 标准计划（schema 1.0–3.0）：默认离线重绑定到目标站点，可覆盖资源与 result_set，可选 --check-site
+dftw compute reassign SOURCE_RUN_ID --to-profile site_b --input-set static_b \
+  --walltime-min 120 --result-set dos --reason "queue timeout on site_a" --check-site
+
+# 派生输入计划（schema 4.0）：重新核验归档 INCAR/POSCAR/KPOINTS 与零本地 POTCAR，可选 --check-potcar
+dftw compute reassign SOURCE_RUN_ID --to-profile site_b --potcar-library paw_pbe_b \
+  --check-potcar --reason "migrate to site_b"
+
+# 接着按正常流程人工审阅并批准新作业
+dftw compute approve NEW_RUN_ID
+```
+
+- **源状态门禁**：`planned`、`approved`、`failed` 默认允许；`submitting`、`submitted`、`queued`、`running`、`unknown` 默认拒绝，仅在显式加 `--allow-active-source` 时放行并输出告警（原作业不会被自动取消，须自行核实或取消以免双跑）；`completed` 始终拒绝。同站未提交且参数、`config_digest` 均未变化的无操作重复改派会被拒绝。
+- **可选远端预检**：默认完全离线；传入 `--check-site` 或 `--check-potcar`（仅 schema `4.0`）时复用既有只读预检，任一项失败则中止且不创建新计划或账本行。源回执含 `potcar_metadata` 时，跨站 `titel` 或 `sha256` 差异会给出非阻断提示告警。
+- **隐私与谱系**：`--reason`（≤ 200 个可打印字符）仅保存在本机私有 `compute_jobs.sqlite3`、受信 CLI 返回及 `approve` 预览 stderr，绝不写入 `plan.json` 或模型可见的 `compute_jobs.status`。源计划与当前 `compute.toml` 解耦，即使原站点已移除或修改仍可改派到有效目标站点。[ADR 0033](adr/0033-slurm-cross-site-reassignment.md)
 
 ## 4. 取回结果并检查收敛
 

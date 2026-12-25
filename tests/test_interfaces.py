@@ -721,9 +721,10 @@ def _mcp_tool_payload(dftw_home: Path, name: str, arguments: dict) -> dict:
 def test_tool_lists_expose_stage_handoff_and_band_result_set(dftw_home: Path) -> None:
     config = Config.load(home=dftw_home)
     default_python_tools = Workbench(config).list_tools()
-    assert len(default_python_tools) == 23
+    assert len(default_python_tools) == 24
     assert "vasp_check_stage_handoff" in {tool["name"] for tool in default_python_tools}
     assert "vasp_read_ionic_frames" in {tool["name"] for tool in default_python_tools}
+    assert "vasp_read_neb" in {tool["name"] for tool in default_python_tools}
     assert "data_export_export_extxyz" in {tool["name"] for tool in default_python_tools}
 
     config.set_enabled_plugins(["vasp", "data_export", "compute_jobs"])
@@ -964,7 +965,8 @@ def test_mcp_handshake_list_and_call(dftw_home: Path) -> None:
         assert "vasp_read_ionic_frames" in names
         assert "data_export_export_table" in names
         assert "data_export_export_extxyz" in names
-        assert len(names) == 23
+        assert "vasp_read_neb" in names
+        assert len(names) == 24
         assert not any(name.startswith("electronic_structure_") for name in names)
 
         proc.stdin.write(
@@ -1030,7 +1032,8 @@ def test_mcp_tool_list_follows_enabled_plugins(dftw_home: Path) -> None:
         proc.stdin.flush()
         names = {tool["name"] for tool in _read_message(proc)["result"]["tools"]}
         assert "vasp_read_ionic_frames" in names
-        assert len(names) == 18
+        assert "vasp_read_neb" in names
+        assert len(names) == 19
         assert "vasp_read_bader" in names
         assert "vasp_read_xdatcar" in names
         assert "vasp_read_vibrations" in names
@@ -1080,6 +1083,7 @@ def test_bader_tools_through_all_three_entries(
     assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
 
 
+
 @pytest.mark.subprocess
 @pytest.mark.parametrize("command,selection,expected_status", [
     ("vasp.read_xdatcar", {"end_frame": 3, "stride": 2, "site_indices": [2], "limit": 1}, "ok"),
@@ -1104,6 +1108,7 @@ def test_trajectory_tools_through_all_three_entries(
     mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
     assert not mcp["isError"]
     assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
 
 
 @pytest.mark.subprocess
@@ -1142,6 +1147,7 @@ def test_vibration_tools_through_all_three_entries(
     mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
     assert not mcp["isError"]
     assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
 
 
 @pytest.mark.subprocess
@@ -1197,6 +1203,87 @@ def test_static_chemistry_through_all_three_entries(
 
 
 @pytest.mark.subprocess
+def test_adr0032_tools_through_all_three_entries(dftw_home: Path, tmp_path: Path) -> None:
+    from static_fixtures import adsorption_fixture, static_case
+    from vibration_fixtures import modes_text
+
+    root = tmp_path / "adr0032"
+    root.mkdir()
+    adsorption_fixture(root)
+    static_case(root, "candidate", ["Si", "Si", "H"], -13.0, shift=0.04)
+    static_case(root, "final", ["Si", "Si", "H"], -14.2, shift=0.1)
+
+    # Minimal 2-endpoint + 1-image NEB directory matching ads/candidate/final geometries.
+    neb = root / "neb"
+    neb.mkdir()
+    (neb / "INCAR").write_text("IMAGES = 1\nLCLIMB = .TRUE.\nEDIFFG = -0.05\n", encoding="utf-8")
+    for idx, (src, energy) in enumerate([("ads", -14.0), ("candidate", -13.0), ("final", -14.2)]):
+        img = neb / f"{idx:02d}"
+        img.mkdir()
+        (img / "POSCAR").write_text((root / src / "POSCAR").read_text(encoding="utf-8"), encoding="utf-8")
+        if idx == 1:
+            (img / "CONTCAR").write_text((root / src / "POSCAR").read_text(encoding="utf-8"), encoding="utf-8")
+        out = (
+            " vasp.6.5.0\n NIONS = 3\n"
+            " aborting loop because EDIFF is reached\n"
+            " FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n"
+            f" free  energy   TOTEN  = {energy - 0.002:.8f} eV\n"
+            f" energy  without entropy= {energy + 0.002:.8f}  energy(sigma->0) = {energy:.8f}\n"
+            " NEB: tangent force, max. force 0.010000 0.020000\n"
+            " reached required accuracy - stopping structural energy minimisation\n"
+            " General timing and accounting informations for this job:\n"
+        )
+        (img / "OUTCAR").write_text(out, encoding="utf-8")
+
+    # Matching vibration dir for H2 reference in free_energy test.
+    gas_dir = root / "gas_vib"
+    gas_dir.mkdir()
+    (gas_dir / "POSCAR").write_text((root / "gas" / "POSCAR").read_text(encoding="utf-8"), encoding="utf-8")
+    (gas_dir / "OUTCAR").write_text(modes_text(), encoding="utf-8")
+
+    config = Config.load(home=dftw_home)
+    config.set_enabled_plugins(["vasp", "catalysis", "thermodynamics"])
+    WorkspaceRegistry(config).add(name="project", path=root, workspace_id="project")
+
+    cases = [
+        ("vasp.read_neb", {"workspace_id": "project", "calculation_path": "neb"}, "partial"),
+        ("vasp.audit_static_terms", {
+            "workspace_id": "project", "calculation_paths": ["ads", "clean", "gas"],
+            "roles": ["periodic", "periodic", "isolated"], "protocol": "catalysis-static-pbe-v2",
+        }, "partial"),
+        ("thermodynamics.harmonic", {
+            "workspace_id": "project", "calculation_path": "gas_vib",
+            "temperature_k": 300.0, "translation_modes": [4, 5, 6],
+            "low_frequency_cutoff_cm_inverse": 100.0,
+        }, "partial"),
+        ("catalysis.barrier", {
+            "workspace_id": "project", "initial_path": "ads", "transition_path": "candidate",
+            "final_path": "final", "neb_path": "neb",
+        }, "partial"),
+        ("catalysis.free_energy", {
+            "workspace_id": "project", "calculation_paths": ["ads", "clean", "gas"],
+            "roles": ["periodic", "periodic", "isolated"], "coefficients": [2, -2, -1],
+            "temperature_k": 298.15, "thermal_models": ["none", "none", "ideal_gas"],
+            "vibration_paths": [None, None, "gas_vib"],
+            "excluded_modes_specs": ["", "", "2,3,4,5,6"],
+            "pressures_pa": [None, None, 100000.0],
+            "geometries": [None, None, "linear"],
+            "symmetry_numbers": [None, None, 2],
+            "electronic_degeneracies": [None, None, 1],
+            "low_frequency_cutoff_cm_inverse": 100.0,
+        }, "partial"),
+    ]
+    for command, args, expected_status in cases:
+        expected = Workbench(config).call_dict(command, **args)
+        assert expected["status"] == expected_status, (command, expected)
+        completed = _run_dftw(dftw_home, "--json", "call", command, "--params", json.dumps(args))
+        assert completed.returncode == 0, completed.stderr
+        mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
+        assert not mcp["isError"]
+        assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
+
+@pytest.mark.subprocess
 @pytest.mark.parametrize("command,selection", [
     ("vasp.read_structure", {"source": "CONTCAR", "limit": 1}),
     ("structure_analysis.distance", {"site_a": 1, "site_b": 2}),
@@ -1226,6 +1313,7 @@ def test_structure_tools_through_all_three_entries(
     mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
     assert not mcp["isError"]
     assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
 
 
 @pytest.mark.subprocess
@@ -2588,6 +2676,7 @@ def test_qe_through_all_three_entries(
     mcp = _mcp_tool_result(dftw_home, command.replace(".", "_"), json.dumps(args))
     assert not mcp["isError"]
     assert expected == json.loads(completed.stdout) == mcp["structuredContent"] == json.loads(mcp["content"][0]["text"])
+
     assert "private-source-do-not-echo" not in completed.stdout + completed.stderr + json.dumps(mcp)
 
 

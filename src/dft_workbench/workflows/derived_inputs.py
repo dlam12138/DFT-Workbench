@@ -809,7 +809,7 @@ def _verify_case_semantics(
     if slurm_meta is not None:
         if "run.sh" not in file_bytes:
             raise ValueError("Missing run.sh for declared slurm_preview.")
-        for forbidden_key in ("host", "user", "known_hosts", "identity_file", "vasp_executable"):
+        for forbidden_key in ("host", "user", "known_hosts", "identity_file", "vasp_executable", "env_setup_script"):
             if forbidden_key in slurm_meta:
                 raise ValueError(f"Forbidden field {forbidden_key} present in slurm_preview manifest.")
         headers = _parse_slurm_preview_bytes(file_bytes["run.sh"])

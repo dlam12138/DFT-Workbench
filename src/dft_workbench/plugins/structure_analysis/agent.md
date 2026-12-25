@@ -27,6 +27,12 @@ Both require reliable element labels. Site numbers follow file order, starting a
   Optionally specify `pair` for two site indices to track their separation. Check file order,
   frame spacing and boundary crossings. Minimum images may miss large steps. Unwrapped
   mean squared displacement stops at the first cell change or tied step direction.
+  For explicit restarts, pass 2–16 distinct `segment_paths` (cannot combine with non-root
+  `calculation_path`); segments are checked for identical full ordered species and linked as
+  `trajectory-2`, with optional `seam_overlap_tolerance_a` (default `0.0001` A) and
+  `deduplicate_overlap=true` (drops only verified `overlap_duplicate` boundary frames).
+  Set `check_site_exchange=true` to compare every consecutive saved step and endpoints with
+  exact like-element assignment (`site_exchange_check`).
   No time step, diffusion coefficient or convergence is inferred.
 
 - Use `structure_analysis.bader_sites` only if the source structure, length unit

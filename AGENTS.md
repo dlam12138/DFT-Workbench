@@ -25,8 +25,8 @@
 | `src/dft_workbench/plugins/qe/` | 独立的 Quantum ESPRESSO PWSCF 文本读取、收敛与力 | [使用说明](src/dft_workbench/plugins/qe/agent.md) 与 [ADR 0022](docs/adr/0022-qe-pwscf.md) |
 | `src/dft_workbench/plugins/vasp/` | P0 文件、收敛证据、序列与可比性 | [VASP AGENTS](docs/agents/vasp/AGENTS.md) |
 | `src/dft_workbench/plugins/structure_analysis/` | 周期几何、松弛约束、XDATCAR 轨迹与 ACF 位点核查 | [结构使用说明](src/dft_workbench/plugins/structure_analysis/agent.md) 与 [ADR 0017](docs/adr/0017-structure-analysis.md)、[ADR 0020](docs/adr/0020-xdatcar.md)、[ADR 0021](docs/adr/0021-bader-tables.md) |
-| `src/dft_workbench/plugins/thermodynamics/` | OUTCAR 模式的谐振与理想气体热力学校正 | [热力学说明](src/dft_workbench/plugins/thermodynamics/agent.md) 与 [ADR 0019](docs/adr/0019-vibration-thermochemistry.md) |
-| `src/dft_workbench/plugins/catalysis/` | 吸附能、表面反应配平与候选能垒 | [催化使用说明](src/dft_workbench/plugins/catalysis/agent.md) 与 [ADR 0018](docs/adr/0018-static-chemistry.md) |
+| `src/dft_workbench/plugins/thermodynamics/` | OUTCAR 模式的谐振与理想气体热力学校正（含低频熵底） | [热力学说明](src/dft_workbench/plugins/thermodynamics/agent.md) 与 [ADR 0019](docs/adr/0019-vibration-thermochemistry.md)、[ADR 0032](docs/adr/0032-catalysis-ts-spin-free-energy.md) |
+| `src/dft_workbench/plugins/catalysis/` | 吸附能、表面反应配平、CI-NEB/鞍点联动与反应自由能 | [催化使用说明](src/dft_workbench/plugins/catalysis/agent.md) 与 [ADR 0018](docs/adr/0018-static-chemistry.md)、[ADR 0032](docs/adr/0032-catalysis-ts-spin-free-energy.md) |
 | `src/dft_workbench/plugins/electronic_structure/` | VASP 公共页上的 DOS/PDOS、能带/带隙和 d 带中心分析 | [Electronic structure AGENTS](docs/agents/electronic_structure/AGENTS.md) |
 | `src/dft_workbench/plugins/data_export/` | 消费 VASP、分析和 QE 公共页，CSV/JSON、manifest、回读 | [Export AGENTS](docs/agents/data_export/AGENTS.md) |
 | `src/dft_workbench/plugins/sumo/` | 固定 worker、六操作/旧五图、产物验证 | [Sumo AGENTS](docs/agents/sumo/AGENTS.md) |

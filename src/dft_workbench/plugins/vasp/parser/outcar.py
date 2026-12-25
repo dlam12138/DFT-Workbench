@@ -83,7 +83,8 @@ _NELM_RE = re.compile(r"^[ \t-]*aborting\s+loop\s+because\s+NELM\s+was\s+reached
 _FORCE_STRESS_INVALID = "stress and forces are not correct"
 _IONIC_REPORT_RE = re.compile(
     r"^[ \t]*(?:NSW[ \t]*=[ \t]*([+-]?[0-9]{1,10})[ \t]+number of steps for IOM\b"
-    r"|IBRION[ \t]*=[ \t]*([+-]?[0-9]{1,10})[ \t]+ionic relax:)",
+    r"|IBRION[ \t]*=[ \t]*([+-]?[0-9]{1,10})[ \t]+ionic relax:"
+    r"|IVDW[ \t]*=[ \t]*([+-]?[0-9]{1,6})[ \t]+specifies the selected vdW correction\b)",
     re.IGNORECASE | re.ASCII,
 )
 _ZVAL_LINE_RE = re.compile(r"^[ \t]*ZVAL[ \t]*=[ \t]*(.*)$", re.IGNORECASE)
@@ -146,7 +147,12 @@ class OutcarIonicSettings:
         report = _IONIC_REPORT_RE.match(line)
         if report is None:
             return
-        name, value = ("NSW", int(report[1])) if report[1] is not None else ("IBRION", int(report[2]))
+        if report[1] is not None:
+            name, value = "NSW", int(report[1])
+        elif report[2] is not None:
+            name, value = "IBRION", int(report[2])
+        else:
+            name, value = "IVDW", int(report[3])
         if name in self.parameters and self.parameters[name] != value:
             self.conflicts.add(name)
         self.parameters[name] = value

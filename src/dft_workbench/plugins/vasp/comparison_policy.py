@@ -89,6 +89,7 @@ class _ComparisonAccumulator:
     energy_quantity: str
     scan_protocol: str | None
     static_terms: bool
+    static_protocol: str
     all_indices: tuple[int, ...]
     pairs: list[tuple[int, int]]
     conflicts: list[dict[str, Any]] = field(default_factory=list)
@@ -197,6 +198,7 @@ def _check_versions(acc: _ComparisonAccumulator) -> list[tuple[str, str | None]]
 
 
 def _check_structure_and_base_parameters(acc: _ComparisonAccumulator) -> None:
+    v2 = acc.static_terms and acc.static_protocol == "catalysis-static-pbe-v2"
     acc.pairwise_field(
         "composition",
         lambda record, _index: ((_structure(record) or {}).get("formula"), bool((_structure(record) or {}).get("formula"))),
@@ -230,7 +232,11 @@ def _check_structure_and_base_parameters(acc: _ComparisonAccumulator) -> None:
                 f"parameter.{key}",
                 lambda record, _index, parameter_key=key: _parameter(record, parameter_key),
                 message=f"{key} differs.",
-                allowed=(acc.purpose == "encut_convergence" and key == "ENCUT") or (acc.static_terms and key == "NELECT"),
+                allowed=(
+                    (acc.purpose == "encut_convergence" and key == "ENCUT")
+                    or (acc.static_terms and key == "NELECT")
+                    or (v2 and key in {"NUPDOWN", "ISMEAR", "ALGO"})
+                ),
                 required=True,
             )
             for index, record in enumerate(acc.records):
@@ -458,18 +464,24 @@ def _check_smearing_sigma(acc: _ComparisonAccumulator, version_states: list[tupl
             acc.add_check("applicability.SIGMA", "not_applicable", (acc.all_indices[index],), parent="ISMEAR", value=ismear, version=version)
         else:
             sigma_required_indices.append(index)
+    v2 = acc.static_terms and acc.static_protocol == "catalysis-static-pbe-v2"
     acc.pairwise_field(
         "parameter.SIGMA",
         lambda record, _index: _parameter(record, "SIGMA"),
         message="SIGMA differs for a supported smearing branch.",
+        allowed=v2,
         required=True,
         record_indices=sigma_required_indices,
     )
 
 
 def _check_unsupported_and_source_conflicts(acc: _ComparisonAccumulator, version_states: list[tuple[str, str | None]]) -> None:
+    v2 = acc.static_terms and acc.static_protocol == "catalysis-static-pbe-v2"
+    v2_managed = {"IVDW", "LDIPOL", "IDIPOL", "MAGMOM"} if v2 else set()
     for index, record in enumerate(acc.records):
         for key in UNSUPPORTED_ACTIVE_FIELDS:
+            if key in v2_managed:
+                continue
             value, available = _parameter(record, key)
             if available and value is not None:
                 version_state, version = version_states[index]
@@ -768,11 +780,18 @@ def evaluate_comparison(
     )
 
 
-def evaluate_term_settings(records: list[dict[str, Any]], energy_quantity: str) -> dict[str, Any]:
+def evaluate_term_settings(
+    records: list[dict[str, Any]],
+    energy_quantity: str,
+    *,
+    protocol: str = "neutral-static-pbe-v1",
+) -> dict[str, Any]:
     """Run common checks only. Term roles, neutral cells and shared elements are audited separately."""
     if energy_quantity not in ENERGY_QUANTITIES:
         raise ValueError("unsupported energy quantity")
-    return _evaluate(records, purpose="static_terms", energy_quantity=energy_quantity)
+    if protocol not in {"neutral-static-pbe-v1", "catalysis-static-pbe-v2"}:
+        raise ValueError("unsupported static term protocol")
+    return _evaluate(records, purpose="static_terms", energy_quantity=energy_quantity, static_protocol=protocol)
 
 
 def _evaluate(
@@ -781,6 +800,7 @@ def _evaluate(
     purpose: str,
     energy_quantity: str,
     scan_protocol: str | None = None,
+    static_protocol: str = "neutral-static-pbe-v1",
     execution_bound_potential_identities: list[str | None] | None = None,
 ) -> dict[str, Any]:
     all_indices = tuple(
@@ -793,6 +813,7 @@ def _evaluate(
         energy_quantity=energy_quantity,
         scan_protocol=scan_protocol,
         static_terms=purpose == "static_terms",
+        static_protocol=static_protocol,
         all_indices=all_indices,
         pairs=list(itertools.combinations(range(len(records)), 2)),
     )

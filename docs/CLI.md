@@ -164,6 +164,12 @@ dftw --json call structure_analysis.trajectory --params '{"workspace_id":"projec
 `step.rms_A` 是相对上一保存帧的均方根位移，`pair.distance_A` 是当前帧的配对距离。
 检查晶胞变化、周期方向和采样密度。薄层若需忽略第三方向的周期性，传 `periodic_axes="ab"`。
 `trajectory_sequence` 表示编号发生重复或回退，应选择单个连续计算归档。
+显式衔接多段重启目录或核验中间帧原子交换时，使用以下可选参数（不推断时间步或扩散系数，见 [ADR 0034](adr/0034-trajectory-restart-linking-and-exchange-verification.md)）：
+
+```powershell
+dftw --json call structure_analysis.trajectory --params '{"workspace_id":"project","segment_paths":["md-part1","md-part2"],"deduplicate_overlap":true,"check_site_exchange":true,"periodic_axes":"abc"}'
+```
+
 [参数](API.md#轨迹检查) · [计算定义](DATA_SCHEMA.md#轨迹检查)
 
 ## 离子帧读取
@@ -217,10 +223,16 @@ dftw plugins enable catalysis
 dftw --json call catalysis.adsorption_energy --params '{"workspace_id":"catalyst-project","adsorbed_path":"H-on-slab","clean_path":"clean","reference_path":"H2","reference_kind":"half_diatomic","adsorbate_count":1}'
 dftw --json call catalysis.reaction_energy --params '{"workspace_id":"catalyst-project","calculation_paths":["H-on-slab","clean","H2"],"roles":["periodic","periodic","isolated"],"coefficients":[2,-2,-1]}'
 dftw --json call catalysis.barrier --params '{"workspace_id":"catalyst-project","initial_path":"initial","transition_path":"candidate","final_path":"final"}'
+dftw --json call vasp.read_neb --params '{"workspace_id":"catalyst-project","calculation_path":"neb"}'
+dftw --json call catalysis.barrier --params '{"workspace_id":"catalyst-project","initial_path":"initial","transition_path":"candidate","final_path":"final","protocol":"catalysis-static-pbe-v2","neb_path":"neb","vibration_path":"ts-vib"}'
+dftw plugins enable thermodynamics
+dftw --json call catalysis.free_energy --params '{"workspace_id":"catalyst-project","calculation_paths":["H-on-slab","clean","H2"],"roles":["periodic","periodic","isolated"],"coefficients":[2,-2,-1],"temperature_k":298.15,"thermal_models":["harmonic","none","ideal_gas"],"vibration_paths":["ads-vib",null,"gas-H2"],"excluded_modes_specs":["","","2,3,4,5,6"],"pressures_pa":[null,null,100000],"geometries":[null,null,"linear"],"symmetry_numbers":[null,null,2],"electronic_degeneracies":[null,null,1],"protocol":"catalysis-static-pbe-v2","low_frequency_cutoff_cm_inverse":100}'
 ```
 
 第二个计算示例使用整条反应 2* + H₂ → 2H*，反应能是上述单个 H 吸附能的两倍。
-候选能垒另需三个结构的独立静态计算。三个分析命令内部都会执行一次完整审计。
+候选能垒另需三个结构的独立静态计算；如需联动鞍点验证与磁性/色散/偶极审计，显式指定
+`protocol="catalysis-static-pbe-v2"` 及 `neb_path`/`vibration_path`。`catalysis.free_energy`
+按需调用 `thermodynamics` 合成反应自由能（`low_frequency_cutoff_cm_inverse` 仅作用于正实频熵项）。
 
 查看 `audit.conflicts`、`audit.unknowns` 和 `chemistry_conflicts`。例如 `geometry.periodic_cell`
 表示需核对周期晶胞，`method.default_pbe` 表示证据不足以确认支持的 PBE 分支。
@@ -365,6 +377,7 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 | `dftw compute check PROFILE [INPUT_SET]` | 经 SSH 检查站点、分区、队列和记账。可加输入集合别名检查站端输入 |
 | `dftw compute check-potcar PROFILE LIBRARY --alias ALIAS [...]` | 只读检查站端 `potcar_libraries` 别名，仅返回 `sha256`/`enmax`/`titel`/`vrhfin` 元数据（绝不回传 `POTCAR` 正文） |
 | `dftw compute prepare-derived WORKSPACE --task TASK --profile PROFILE --potcar-library LIBRARY --nodes N --mpi-ranks R --threads-per-rank T --memory-mib-per-node M --walltime-min W [--result-set basic|dos|band] [--case-id ID ...]` | 从已归档且核验通过的 `derived_inputs` 工序批量生成 schema `4.0` 计算计划（提交时在站端装配 `POTCAR`） |
+| `dftw compute reassign SOURCE_RUN_ID --to-profile TARGET [--input-set SET | --potcar-library LIB] [--nodes N --mpi-ranks R --threads-per-rank T --memory-mib-per-node M --walltime-min W] [--result-set basic|dos|band] [--reason TEXT] [--check-site] [--check-potcar] [--allow-active-source]` | 从冻结源计划生成全新未批准的目标站点计划与本地谱系（不自动提交或取消原作业，[ADR 0033](adr/0033-slurm-cross-site-reassignment.md)） |
 | `dftw call compute_jobs.prepare --params JSON` | 使用已启用的 `compute_jobs` 插件离线生成脚本和计划；`result_set=basic` 为 7 个基础文件，`dos` 增加 `DOSCAR`，`band` 增加 `EIGENVAL` 和 `PROCAR`（schema 3.0） |
 | `dftw compute approve RUN_ID` | 在本机终端审阅并批准具体作业 |
 | `dftw compute submit RUN_ID` | 使用已批准的计划提交 Slurm 作业 |
@@ -377,7 +390,7 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 
 `compute check` 退出码 `0` 表示所有检查通过，`1` 表示已收到检查结果且至少一项失败，`2` 表示参数、配置、连接或响应错误。使用 `dftw --json compute check PROFILE [INPUT_SET]` 时，JSON 包含 `ok`、`profile_id`、`input_set_id` 和逐项 `checks`，也可能返回标准 CLI 错误对象。省略输入集合时，`input_set_id` 为 `null`，结果仅包含九项站点检查。详细流程见 [Slurm 作业工作流](COMPUTE_JOBS.md)。
 
-`dftw --json compute sync RUN_ID` 在匹配到 `PENDING` 队列记录时附带 `queue`。用于回读已保存状态的 `compute_jobs.status` 仅返回账本字段。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测) · [长时间排队处置](COMPUTE_JOBS.md#长时间排队)
+`dftw --json compute sync RUN_ID` 在匹配到 `PENDING` 队列记录时附带 `queue`。用于回读已保存状态的 `compute_jobs.status` 仅返回账本字段与脱敏后的改派谱系（`reassigned_from` / `reassigned_to`，不含私有 `reason`）。[队列字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测) · [长时间排队处置](COMPUTE_JOBS.md#长时间排队)
 
 `watch` 的轮询间隔至少为 60 秒，跟踪窗口为 1 至 10080 分钟。同一命令中的作业号必须互不相同。单作业返回一个跟踪摘要，多作业返回按参数排序的 `runs`。每个作业的查询和取回各自处理错误与重试。`outcome` 区分确认终态、窗口到期和跟踪错误。全部作业已确认终态或等到窗口到期时返回 0。有跟踪或取回错误时返回 2，Ctrl+C 返回 130。`--json` 在结束时向 stdout 写一个对象，排队提醒和重试提示实时写 stderr。[跟踪结果字段](DATA_SCHEMA.md#vasp-作业与-slurm-观测)
 

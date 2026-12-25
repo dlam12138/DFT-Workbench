@@ -12,4 +12,11 @@ _ELEMENT_SYMBOLS = frozenset(
     "Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og"
     .split()
 )
+TRANSITION_METAL_SYMBOLS = frozenset(
+    "Sc Ti V Cr Mn Fe Co Ni Cu Zn "
+    "Y Zr Nb Mo Tc Ru Rh Pd Ag Cd "
+    "La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu "
+    "Hf Ta W Re Os Ir Pt Au Hg"
+    .split()
+)
 _ELEMENT_RE = re.compile(r"[A-Z][a-z]?")

@@ -9,7 +9,7 @@ from ...core.context import PluginContext
 from ...core.errors import ErrorCode, WorkbenchError
 from ...core.models import ResultEnvelope, Status
 from ...core.registry import CommandRegistry
-from .partition import gas_terms, harmonic_terms
+from .partition import CM_INV_TO_EV, gas_terms, harmonic_entropy, harmonic_terms
 from .source import read_modes
 
 _MIN_PROJECTION = 0.99
@@ -44,6 +44,7 @@ def _rigid_evidence(
 def _evaluate(context: PluginContext, params: dict, *, gas: bool) -> ResultEnvelope:
     command = "thermodynamics.ideal_gas" if gas else "thermodynamics.harmonic"
     temperature = params["temperature_k"]
+    cutoff_cm = params.get("low_frequency_cutoff_cm_inverse")
     rigid = params["rigid_modes"] if gas else params.get("translation_modes", [])
     coordinate = params.get("reaction_coordinate")
     geometry = params.get("geometry")
@@ -73,6 +74,19 @@ def _evaluate(context: PluginContext, params: dict, *, gas: bool) -> ResultEnvel
         reasons.append("imaginary_modes_remaining")
     if any(row["energy_meV"] * 0.001 <= 0 for row in kept):
         reasons.append("zero_modes_remaining")
+    clamped = (
+        [
+            {
+                "mode_index": row["mode_index"],
+                "wavenumber_cm_inverse": row["wavenumber_cm_inverse"],
+                "replaced_with_cm_inverse": cutoff_cm,
+            }
+            for row in kept
+            if row["kind"] == "real" and row["energy_meV"] > 0 and row["wavenumber_cm_inverse"] < cutoff_cm
+        ]
+        if cutoff_cm is not None
+        else []
+    )
     data = {
         "model": "ideal-gas-rrho-1" if gas else "harmonic-1",
         "temperature_K": temperature,
@@ -96,6 +110,10 @@ def _evaluate(context: PluginContext, params: dict, *, gas: bool) -> ResultEnvel
         "unresolved_mode_indices": [
             row["mode_index"] for row in kept if row["kind"] == "imaginary" or row["energy_meV"] == 0
         ],
+        "low_frequency_cutoff_cm_inverse": cutoff_cm,
+        "low_frequency_treatment": "truhlar_entropy_floor" if cutoff_cm is not None else "pure_harmonic",
+        "clamped_low_frequency_modes": clamped,
+        "unclamped_vibrational_entropy_eV_per_K": None,
         "transition_state_verified": False,
         "vibrations": None,
         "ideal_gas": None,
@@ -120,8 +138,17 @@ def _evaluate(context: PluginContext, params: dict, *, gas: bool) -> ResultEnvel
             command=command, status=Status.UNKNOWN, data=data,
             warnings=[*warnings, "Thermal corrections withheld. Inspect blocking_reasons and the reported OUTCAR modes."],
         )
-    vibrations = harmonic_terms([r["energy_meV"] * 0.001 for r in kept], temperature)
+    quanta_eV = [r["energy_meV"] * 0.001 for r in kept]
+    floor_eV = cutoff_cm * CM_INV_TO_EV if cutoff_cm is not None else None
+    vibrations = harmonic_terms(quanta_eV, temperature, entropy_floor_eV=floor_eV)
     data["vibrations"] = vibrations
+    if cutoff_cm is not None:
+        data["unclamped_vibrational_entropy_eV_per_K"] = harmonic_entropy(quanta_eV, temperature)
+        if clamped:
+            warnings.append(
+                f"Truhlar entropy floor raised {len(clamped)} real mode(s) below {cutoff_cm} cm^-1 "
+                "for vibrational entropy only; ZPE, internal energy and heat capacity remain unclamped."
+            )
     warnings.append(
         "Corrections use the reported modes. Independently check electronic convergence, geometry and the Hessian."
     )

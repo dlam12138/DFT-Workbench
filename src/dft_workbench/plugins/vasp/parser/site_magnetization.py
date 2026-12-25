@@ -110,7 +110,7 @@ class _SiteGroup:
         return [list(values) for values in zip(*(table.moments for table in self.tables), strict=True)]
 
 
-def read_site_magnetization(reader: BoundedLineReader) -> tuple[list[list[float]], dict[str, float] | None]:
+def _scan_site_magnetization(reader: BoundedLineReader) -> tuple[_SiteGroup, bool, dict[str, float] | None]:
     nions = None
     spinor = False
     angles = None
@@ -142,4 +142,20 @@ def read_site_magnetization(reader: BoundedLineReader) -> tuple[list[list[float]
             else:
                 spinor |= _SPINOR_MODE_RE.match(line) is not None
                 group.consume(line, reader)
+    return group, spinor, group_angles
+
+
+def read_site_magnetization(reader: BoundedLineReader) -> tuple[list[list[float]], dict[str, float] | None]:
+    group, spinor, group_angles = _scan_site_magnetization(reader)
     return group.vectors(spinor), group_angles
+
+
+def read_collinear_site_magnetization(reader: BoundedLineReader) -> tuple[str, list[float] | None]:
+    group, spinor, _ = _scan_site_magnetization(reader)
+    if group.error_reason is not None:
+        return "corrupted", None
+    if spinor or not group.tables:
+        return "absent", None
+    if len(group.tables) == 1 and group.tables[0].complete:
+        return "ok", list(group.tables[0].moments)
+    return "corrupted", None
