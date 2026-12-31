@@ -281,3 +281,100 @@ def test_neb_never_probes_prohibited_files_and_rejects_symlinks_and_toctou(
         sym = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
         assert sym.errors
         assert sym.data is None
+
+
+def _vtst42_outcar(energy: float, *, max_atom_line: str = "0.016659    0.003829", prev_max_atom_line: str | None = None) -> str:
+    lines = [
+        " vasp.6.4.3 19Mar24 (build Aug 04 2025 15:36:24) complex",
+        " NIONS = 2",
+        " VTST: version 4.2, (11/09/24)",
+        " aborting loop because EDIFF is reached",
+        " POSITION                                       TOTAL-FORCE (eV/Angst)",
+        " -----------------------------------------------------------------------------------",
+        "      1.00000      1.00000      1.00000         0.000000      0.000000      0.000000",
+        "      1.50000      1.00000      1.00000        -0.614960     -0.541660      0.234830",
+        " -----------------------------------------------------------------------------------",
+        " FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)",
+        f" free  energy   TOTEN  =      {energy - 0.002:.8f} eV",
+        f" energy  without entropy=    {energy + 0.002:.8f}  energy(sigma->0) =    {energy:.8f}",
+    ]
+    if prev_max_atom_line is not None:
+        lines.append(f"  FORCES: max atom, RMS     {prev_max_atom_line}")
+    lines.extend([
+        " NEB: forces: par spring, perp REAL, dneb     0.004547    0.035216    0.000000",
+        " NEB: distance to prev, next image, angle between     0.744909    0.744000  128.764517",
+        " NEB: projections on to tangent (spring, REAL)    -0.004547   -0.069937",
+        f"  FORCES: max atom, RMS     {max_atom_line}",
+        " OPT: skip step - force has converged",
+        " reached required accuracy - stopping structural energy minimisation",
+        " General timing and accounting informations for this job:",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def test_vtst_42_forces_max_atom_rms_format_and_version_comma(bench: tuple[Workbench, Path]) -> None:
+    wb, root = bench
+    neb = _build_neb(
+        root,
+        [-10.0, -9.6, -9.0, -9.8, -10.5],
+        incar="IMAGES = 3\nSPRING = -5\nLCLIMB = .TRUE.\nICHAIN = 0\nEDIFFG = -0.1\n",
+    )
+    for idx, energy in enumerate([-10.0, -9.6, -9.0, -9.8, -10.5]):
+        (neb / f"{idx:02d}" / "OUTCAR").write_text(_vtst42_outcar(energy), encoding="utf-8")
+
+    res = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
+    assert res.status.value == "partial", res.errors
+    data = res.data
+    assert data["vtst_version"] == "4.2"
+    assert data["all_intermediate_images_converged"] is True
+    for idx in (1, 2, 3):
+        img = data["images"][idx]
+        assert img["effective_max_force_source"] == "vtst_neb"
+        assert img["effective_max_force_eV_per_A"] == pytest.approx(0.016659)
+        assert img["neb_forces"]["neb_max_force_eV_per_A"] == pytest.approx(0.016659)
+        assert img["force_converged"] is True
+
+    # Exceeding EDIFFG via VTST FORCES summary fails convergence honestly.
+    (neb / "02" / "OUTCAR").write_text(
+        _vtst42_outcar(-9.0, max_atom_line="0.250000    0.050000"),
+        encoding="utf-8",
+    )
+    high_force = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
+    assert high_force.status.value == "unknown"
+    assert high_force.data["images"][2]["force_converged"] is False
+    assert high_force.data["all_intermediate_images_converged"] is False
+
+    # Corrupted final FORCES summary must never reuse an earlier ionic step's force.
+    (neb / "02" / "OUTCAR").write_text(
+        _vtst42_outcar(-9.0, prev_max_atom_line="0.010000    0.002000", max_atom_line="****    0.010000"),
+        encoding="utf-8",
+    )
+    corrupted = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
+    assert corrupted.status.value == "unknown"
+    assert corrupted.data["images"][2]["effective_max_force_source"] == "total_force"
+    assert corrupted.data["images"][2]["effective_max_force_eV_per_A"] > 0.1
+    assert corrupted.data["images"][2]["force_converged"] is False
+    assert corrupted.data["all_intermediate_images_converged"] is False
+
+
+def test_neb_oszicar_e168_printed_resolution_allows_rounding_and_rejects_bad_digit(
+    bench: tuple[Workbench, Path],
+) -> None:
+    wb, root = bench
+    energies = [-1199.20682649, -1198.80682649, -1198.40682649, -1198.80682649, -1199.20682649]
+    neb = _build_neb(root, energies)
+    oszicar_tokens = ["-.11992068E+04", "-.11988068E+04", "-.11984068E+04", "-.11988068E+04", "-.11992068E+04"]
+    for idx, token in enumerate(oszicar_tokens):
+        (neb / f"{idx:02d}" / "OSZICAR").write_text(
+            f" 1 F= {token} E0= {token} d E = 0.0\n",
+            encoding="utf-8",
+        )
+
+    ok_res = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
+    assert ok_res.status.value == "partial", ok_res.data
+    assert not any(c["code"] == "neb.energy_source_conflict" for c in ok_res.data["conflicts"])
+
+    (neb / "02" / "OSZICAR").write_text(" 1 F= -.11984069E+04 E0= -.11984069E+04 d E = 0.0\n", encoding="utf-8")
+    bad_res = wb.call(_READ_NEB, workspace_id="test", calculation_path="neb")
+    assert bad_res.status.value == "unknown"
+    assert any(c["code"] == "neb.energy_source_conflict" and c["image_indices"] == [2] for c in bad_res.data["conflicts"])

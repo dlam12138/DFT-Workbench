@@ -159,7 +159,7 @@ Comparison version evidence requires OUTCAR and also records an available parsed
 `allowed_variations`、`unknowns`、`conflicts`、`failed_inputs`、`coverage` 和适用时的
 `scan_points`。目录按请求顺序记录；规范路径重复会以 `ARGUMENT_INVALID` 拒绝，读取失败仍占据请求组并且不能由可读子集代替。
 
-`parameter_evidence.<tag>` 分开记录 `incar_request` 与 `xml_reported`，其中包含是否可用、值、受守卫的相对文件路径/角色/SHA256、证据类型、单位、读取状态和 policy version。`comparison_value` 在 XML 值存在时优先选择 XML，否则选择 INCAR；`source_agreement` 独立报告 `agree`、`conflict`、`single_source` 或 `unknown`，因此来源优先级不会掩盖冲突。`energy_evidence` retains the selected source and additionally stores every finite observation from OUTCAR, OSZICAR and vasprun.xml with source identity and step/count alignment. 文件哈希用于来源追溯，不能证明 POTCAR 执行身份；POTCAR 仍仅读取 TITEL/ENMAX 元数据。
+`parameter_evidence.<tag>` 分开记录 `incar_request` 与 `xml_reported`，其中包含是否可用、值、受守卫的相对文件路径/角色/SHA256、证据类型、单位、读取状态和 policy version。`comparison_value` 在 XML 值存在时优先选择 XML，否则选择 INCAR；唯一例外是 `LREAL`：当 `INCAR` 为 `Auto`/`A`/`On`/`O` 且 XML `<parameters>` 将其折叠为布尔 `true` 时，二者判为单向 `agree`，同时 `comparison_value` 保留 `INCAR` 原值，以免跨计算混淆 `Auto`、`On` 与 `.TRUE.`（`Auto`↔`A`、`On`↔`O` 对称相等，而 `Auto` 与 `On` 或 `true` 仍判冲突）。`source_agreement` 独立报告 `agree`、`conflict`、`single_source` 或 `unknown`，因此来源优先级不会掩盖冲突。`energy_evidence` retains the selected source and additionally stores every finite observation from OUTCAR, OSZICAR and vasprun.xml with source identity and step/count alignment. 文件哈希用于来源追溯，不能证明 POTCAR 执行身份；POTCAR 仍仅读取 TITEL/ENMAX 元数据。
 
 `present` 表示解析后的来源是否含该字段，`available` 表示是否取得可用值。
 只有 `read_status=parsed` 且具备来源路径和哈希时，缺项才可用于判断参数未出现。
@@ -172,7 +172,7 @@ Comparison version evidence requires OUTCAR and also records an available parsed
 
 Applicability boundaries: LDAU methods 1/2/4 only are reviewed with the original ordered `LDAUL`/`LDAUU`/`LDAUJ` arrays and an ordered mapping from contiguous structure species groups to fully parsed TITEL element labels. Reversed, missing, duplicate same-element, ambiguous or unparseable mappings remain unknown. Each child array is validated and compared independently; an invalid sibling does not suppress conflicts among other valid records. Method 3 (linear response) and other/invalid values are policy unknown, with arrays retained and no U-J reduction. `ISPIN` is compared only in proven collinear pairs; noncollinear source evidence remains visible and its reviewed ISPIN=2/MAGMOM/LNONCOLLINEAR legality check is separate. `SIGMA` is not applicable only for version-bound `ISMEAR=-4/-5`; unreviewed ISMEAR modes remain unknown. Only exact `ICHARG` integers 0/1/2 are treated as supported self-consistent modes; 10/11/12 are fixed-charge blockers for scientific energy purposes (descriptive in `settings_audit`) and others are unknown.
 
-Energy observations are compared only for the same quantity and demonstrably aligned final records. A difference above 1e-5 eV (zero relative tolerance) is an engineering consistency limitation for rounded text sources, not a physical or convergence threshold; different definitions or steps are never called physical conflicts. `vasprun_final_energy_eV` is separate and never substitutes for a selected quantity. ENCUT scan points use the policy `comparison_value` and expose source agreement; failed rows have no fabricated value. If an independent unknown accompanies a blocker, the comparison is `not_comparable` and the envelope is `partial`.
+Energy observations are compared only for the same quantity and demonstrably aligned final records. A difference above 1e-5 eV (zero relative tolerance) is an engineering consistency limitation for rounded text sources, not a physical or convergence threshold; `OUTCAR` vs `vasprun.xml` always enforces 1e-5 eV, while pairs involving an `OSZICAR` observation with a valid finite scientific token of at least 8 significant digits (`E16.8`) record `printed_resolution_eV` and apply `effective_tolerance_eV = max(1e-5, 0.5 * printed_resolution_eV + 1e-8)` on each `alignment.comparisons[]` row (coarser tokens omit `printed_resolution_eV` and keep 1e-5 eV). Different definitions or steps are never called physical conflicts. `vasprun_final_energy_eV` is separate and never substitutes for a selected quantity. ENCUT scan points use the policy `comparison_value` and expose source agreement; failed rows have no fabricated value. If an independent unknown accompanies a blocker, the comparison is `not_comparable` and the envelope is `partial`.
 
 `energy_evidence.<quantity>.alignment.selected_record_matches_final` 独立记录选值是否有同来源末步记录支撑。已核对相符为 true，未能将已选值绑定到末步为 false，缺少选值时为 null。末步损坏且仍有其他有效记录的来源记为 `invalid_final_record`，仅有无效观测时保留 `nonfinite_only`。已核对的来源差异保留 `contradictory`，即使选值缺乏末步支撑。
 
@@ -182,7 +182,7 @@ OUTCAR 依迭代行、能量汇总标题及重新开始的能量标签顺序识�
 另含 `ionic_step_index`、`ionic_step_count` 和 `ionic_step_sequence_complete`。
 来源对齐检查同时保留各侧标签数和离子步数，物理步的末步序号及完整序列用于判定能量是否可对齐。
 
-当前比较策略为 `vasp-comparison-r1.9`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
+当前比较策略为 `vasp-comparison-r1.10`。`kmesh` 是 `KPOINTS` 中三个正整数细分数，`kmesh_convergence` 要求规则 Γ 网格、零点数声明和零偏移。`kmesh_source` 为 `KPOINTS` 或 null。网格和晶格 `scan_points[].axis_source` 在有来源身份时包含 `role`、工作区相对 `path` 及 `sha256`。晶格记录沿用比较时选取的结构。来源缺失时为 null。固定的 Γ 或 Monkhorst-Pack
 网格保留从 `KPOINTS` 核验的偏移。偏移无法核验时，`kpts_shift` 为 null，固定采样签名为未知。
 
 ### 能量定义
@@ -541,8 +541,8 @@ SCF 阈值。缺失时键可缺省。每轮保存独立快照。k 点数不代�
 `vasp.read_neb` 读取根 `INCAR`（必需整数 `IMAGES` 1–32）、可选根 `KPOINTS` 及 `00`..`{N+1:02d}` 下白名单文件
 `POSCAR`/`CONTCAR`/`OUTCAR`/`OSZICAR`（强制拒绝符号链接、硬链接、256 MiB 组合超限及读前后 TOCTOU 变更，零接触
 `POTCAR`/`WAVECAR`/`CHG`/`CHGCAR`/`LOCPOT`）。输出累积 MIC 反应坐标、各图像收敛/版本/能量/OSZICAR 交叉核对、
-VTST 与原生 `CHAIN + TOTAL` 受力（按 `vtst_neb > chain_total > total_force` 选取 `effective_max_force_eV_per_A`）及
-`ISPIN=2` 相邻图像总磁矩突变 `spin_jumps`。`vasp.read_neb` 自身 `transition_state_verified` 恒为 `false`。
+VTST（含 `NEB: tangent force, max. force` 与 VTST 4.2 `FORCES: max atom, RMS` 投影力行，版本 token 自动去除尾部 `,;`）与原生 `CHAIN + TOTAL` 受力（按 `vtst_neb > chain_total > total_force` 选取 `effective_max_force_eV_per_A`）及
+`OSZICAR` `E16.8` 打印分辨率交叉核对和 `ISPIN=2` 相邻图像总磁矩突变 `spin_jumps`。`vasp.read_neb` 自身 `transition_state_verified` 恒为 `false`。
 
 ### 化学计量与能量定义
 
@@ -1022,19 +1022,19 @@ search 返回 `partial`，并提示这类证据对请求的 `target_version` 仍
 
 位于 `<security.output_root>/user-workspace/<workspace_id>/runs/<task>/`，详见 [WORKFLOWS](WORKFLOWS.md) 与 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)：
 
-- **`workflow_state.json`**：`schema_version`（`1.0`）、`workbench_version`、`workspace_id`、`task_name`、`recipe_name`（`relax_to_static|electronic_bundle|derived_inputs`）、`recipe_version`（`1.0`）、`spec_sha256`、`require_approval`、`state`（`draft|pending_approval|approved|running|fetched|pending_review|archived|failed|rejected`）、`execution_status`（`not_started|ok|partial|unknown|failed`）、`visual_reviewed`、`pending_gates[]`（`visual_review|diagnosis|input_review`）、`steps[]`、`manifest_relative_path`、`manifest_sha256`、`exported_manifests[]`、`sumo_manifests[]`、`derived_bundle_manifest`（可选，仅 `derived_inputs`）、`linked_compute_runs[]`、`approval`、`reviews[]`、`created_at`、`updated_at`、`last_event_seq`、`last_event_sha256`。
+- **`workflow_state.json`**：`schema_version`（`1.0`）、`workbench_version`、`workspace_id`、`task_name`、`recipe_name`（`relax_to_static|electronic_bundle|derived_inputs`）、`recipe_version`（`1.0`；`derived_inputs` 支持 `1.0` 或默认 `1.1`）、`spec_sha256`、`require_approval`、`state`（`draft|pending_approval|approved|running|fetched|pending_review|archived|failed|rejected`）、`execution_status`（`not_started|ok|partial|unknown|failed`）、`visual_reviewed`、`pending_gates[]`（`visual_review|diagnosis|input_review`）、`steps[]`、`manifest_relative_path`、`manifest_sha256`、`exported_manifests[]`、`sumo_manifests[]`、`derived_bundle_manifest`（可选，仅 `derived_inputs`）、`linked_compute_runs[]`、`approval`、`reviews[]`、`created_at`、`updated_at`、`last_event_seq`、`last_event_sha256`。
 - **`events.jsonl`**：单行 append-only 记录，包含连续 `seq`、`ts`、`event_type`、`actor_kind`（`engine|trusted_local_cli|trusted_local_human`）、`from_state`、`to_state`、`spec_sha256`、可选步骤/工位/审阅摘要、`prev_event_sha256` 与 `event_sha256`（对除该字段外规范紧凑 JSON 的 SHA-256）。
 - **`recipe/manifest.json`**：声明 `schema_version`、`recipe_name`、`recipe_version`、`spec_sha256`、`summary_sha256`、`execution_status`、`pending_gates[]`、`files[]`（`spec.json`、各步骤 JSON、`summary.json` 的精确大小与 SHA-256）及关联的 `exported_manifests[]`、`sumo_manifests[]`。
 
 新增稳定错误码：`WORKFLOW_NOT_FOUND`、`WORKFLOW_STATE_INVALID`、`WORKFLOW_APPROVAL_REQUIRED`（归入 `INVALID_ERROR_CODES`）以及 `WORKFLOW_VERIFICATION_FAILED`（`status=error`）。
 
-## 受控派生输入清单（ADR 0029 增量 1）
+## 受控派生输入清单（ADR 0029 & ADR 0035）
 
-位于 `runs/<task>/recipe/derived_inputs/`，详见 [ADR 0029](adr/0029-controlled-derived-input-generation.md)：
+位于 `runs/<task>/recipe/derived_inputs/`，详见 [ADR 0029](adr/0029-controlled-derived-input-generation.md) 与 [ADR 0035](adr/0035-derived-inputs-catalysis-freq-and-chaining.md)：
 
-- **`<case_id>/input_manifest.json`（`derived-input-1.0`）**：记录 `spec_sha256`、`case_id`、`calculation_type`（`static|relax|cell_relax|dos`）、`scan_mode`（`single|encut|kmesh|lattice`）、`scan_value`、`lattice_scale`、`source_structure`（原文件角色、大小与 SHA-256）、`potcar_binding`（强制 `potcar_file_present=false`、`potcar_aliases`、`species_order`、`ordered_potcar_sequence`）、`poscar`、`parameters[]`（每项含 `key`/`value`/`formatted`/`source`/`rationale`）、`kpoints`、`slurm_preview`（可选，仅含 `profile_id`/`partition`/`preview_run_id`/`resources`/`script_sha256`）、`advisories[]`、`files[]`（大小与 SHA-256）及 `created_at`。
-- **`bundle_manifest.json`（`derived-input-bundle-1.0`）**：记录 `spec_sha256`、`calculation_type`、`scan_mode`、`case_count`、`potcar_file_present=false`、`potcar_aliases`、`advisories[]` 与全部 `cases[]` 的 manifest 路径、大小及 SHA-256。
-- **`verify_workflow_task` 语义校验**：除字节哈希外，拒绝任何 symlink/junction 与任何 `POTCAR` 文件（大小写无关），并独立重解析 `POSCAR`、`INCAR`、`KPOINTS` 及可选 `run.sh` 核对清单一致性；`derived_inputs` 归档必须存在绑定当前 `recipe/manifest.json` 的 `input_review` 批准记录。
+- **`<case_id>/input_manifest.json`（`derived-input-1.0`）**：记录 `spec_sha256`、`case_id`、`calculation_type`（`static|relax|cell_relax|dos|freq`）、`scan_mode`（`single|encut|kmesh|lattice`）、`scan_value`、`lattice_scale`、`source_structure`（原文件角色、大小与 SHA-256）、可选脱敏 `source_compute_run`（仅在指定 `source_run_id` 时写入：`run_id`/`profile_id`/`schema_version`/`plan_sha256`/`manifest_sha256`/`source_file_name`/`source_file_sha256`/`convergence`/`converged`/`require_source_converged`，严禁 `host`/`user`/`known_hosts`/`identity_file`/`result_dir`/`plan_dir`/`manifest_path`/`remote_run_root`）、`potcar_binding`（强制 `potcar_file_present=false`、`potcar_aliases`、`species_order`、`ordered_potcar_sequence`）、`poscar`、`parameters[]`（每项含 `key`/`value`/`formatted`/`source`/`rationale`；`v1.1` 支持 `IVDW=10`、`LDIPOL`/`IDIPOL`/`DIPOL`、`MAGMOM` RLE、`NUPDOWN` 及 `freq` 的 `IBRION=5`/`NSW=1`/`NFREE`/`POTIM`/`ISYM=0`）、`kpoints`、`slurm_preview`（可选，仅含 `profile_id`/`partition`/`preview_run_id`/`resources`/`script_sha256`）、`advisories[]`、`files[]`（大小与 SHA-256）及 `created_at`。
+- **`bundle_manifest.json`（`derived-input-bundle-1.0`）**：记录 `spec_sha256`、`calculation_type`、`scan_mode`、`case_count`、`potcar_file_present=false`、`potcar_aliases`、可选脱敏 `source_compute_run`、`advisories[]` 与全部 `cases[]` 的 manifest 路径、大小及 SHA-256。
+- **`verify_workflow_task` 语义校验**：除字节哈希外，拒绝任何 symlink/junction 与任何 `POTCAR` 文件（大小写无关），独立重解析 `POSCAR`、`INCAR`（含 `MAGMOM` RLE 展开与原子数/数值核对）、`KPOINTS` 及可选 `run.sh` 核对清单一致性，并检查 `source_compute_run` 禁用字段与摘要绑定；`derived_inputs` 归档必须存在绑定当前 `recipe/manifest.json` 的 `input_review` 批准记录。
 
 ## 只读任务板投影（`workflow_board`，ADR 0030）
 

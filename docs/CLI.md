@@ -406,11 +406,11 @@ dftw --home $dftwHome knowledge unlock --reason "stale after crash" --older-than
 
 ## 确定性科研工序与任务看板
 
-受信本机 `dftw workflow` 管理版本化复合工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、事前审批、判断工位审阅、哈希链任务看板与独立回读核验；不注册为 MCP 模型工具。详见 [WORKFLOWS](WORKFLOWS.md)、[ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](adr/0029-controlled-derived-input-generation.md)。
+受信本机 `dftw workflow` 管理版本化复合工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、事前审批、判断工位审阅、哈希链任务看板与独立回读核验；不注册为 MCP 模型工具。详见 [WORKFLOWS](WORKFLOWS.md)、[ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)、[ADR 0029](adr/0029-controlled-derived-input-generation.md) 与 [ADR 0035](adr/0035-derived-inputs-catalysis-freq-and-chaining.md)。
 
 ```powershell
 dftw --json workflow prepare <workspace_id> --task <task> --recipe relax_to_static --relax-path relax --static-path static --require-approval
-dftw --json workflow prepare <workspace_id> --task <task> --recipe derived_inputs --source-path <dir> --calc-type static|relax|cell_relax|dos --scan-mode single|encut|kmesh|lattice --potcar-alias EL=ALIAS [...]
+dftw --json workflow prepare <workspace_id> --task <task> --recipe derived_inputs [--source-path <dir> | --source-run-id <RUN_ID> [--allow-unconverged-source]] --calc-type static|relax|cell_relax|dos|freq --scan-mode single|encut|kmesh|lattice --potcar-alias EL=ALIAS [--ivdw 10|11|12|202] [--magmom ...] [--nupdown ...] [--ldipol --idipol 1..4 [--dipol x,y,z]] [--nfree 2|4 --potim 0.015] [...]
 dftw --json workflow approve <workspace_id> --task <task> --spec-sha256 <SPEC_SHA256>
 dftw --json workflow run <workspace_id> --task <task> [--resume]
 dftw --json workflow review <workspace_id> --task <task> --gate diagnosis|visual_review|input_review --decision approved|approved_with_caveats|rejected --note "<summary>"

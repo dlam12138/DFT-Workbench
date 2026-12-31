@@ -4,6 +4,13 @@ All notable changes to DFT Workbench are documented here. The project follows Se
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-31
+
+- Fix `vasp.read_neb` compatibility for VTST 4.2 `OUTCAR` logs (`FORCES: max atom, RMS` projection force summary and trailing version punctuation cleanup; malformed rows reset force values to `null`), and record live-cluster and public NOMAD archive acceptance closure for ADR 0032, ADR 0033, and ADR 0034.
+- Update `comparison_evidence.py` / `energy_evidence.py` (`vasp-comparison-r1.10`) so `INCAR` `LREAL` requests `Auto`/`A`/`On`/`O` agree directionally with `vasprun.xml` `<parameters>` boolean `true` while keeping the `INCAR` value in `comparison_value`, and apply `effective_tolerance_eV = max(1e-5, 0.5 * printed_resolution_eV + 1e-8)` only for pairs involving 8-significant-digit scientific `OSZICAR` `E16.8` tokens (`OUTCAR` vs `vasprun.xml` stays strictly `1e-5 eV`).
+- Add ADR 0035 `derived_inputs` `v1.1` (backward-compatible with `v1.0`; keeping 12 built-in plugins, 59 public tools, 24 default, 3 starter, and 37 wheel non-`.py` runtime resources): `calculation_type="freq"` finite-difference vibrations (`IBRION=5`, `NSW=1`, `NFREE=2|4`, `POTIM`, `ISYM=0`, all-frozen rejection, `freq_*` advisories), catalysis tags (`IVDW=10`, `LDIPOL`/`IDIPOL`/`DIPOL`, `MAGMOM` RLE bound to `atom_count`, `NUPDOWN`), and controlled `source_run_id` upstream fetched-run chaining (pure local verification, allowlisted staging, convergence gate, redacted `source_compute_run`, TOCTOU re-check).
+- Use a well-formed empty `<modeling/>\n` placeholder for `vasprun.xml` in `tests/compute_jobs_fixtures.py` (`_complete_files`), eliminating `pymatgen` malformed-XML warnings across closed-loop compute and workflow test suites.
+
 ## [0.5.1] - 2026-12-25
 
 - Add ADR 0031 Slurm site runtime adaptation in trusted local `compute.toml` (`mpi_launcher`, `env_setup_script`, `stack_limit`, `accounting_mode="scontrol_marker"` with atomic `dftw.exit` marker recovery and `scontrol` fallback), plus two fixes discovered during live Slurm closed-loop verification: allow `fetched -> fetched` self-loop in `workflows/policy.py` for linking multiple runs, and update `comparison_evidence.py` (`vasp-comparison-r1.9`) to accept omitted `INCAR` `LHFCALC` paired with bound XML `LHFCALC=false`.

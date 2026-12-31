@@ -27,14 +27,15 @@ from .board import (
     validate_task_name,
 )
 from .derived_inputs import (
+    _verify_compute_source_summary,
     generate_derived_inputs_bundle,
+    read_source_structure_from_compute_run,
     read_source_structure_via_runtime,
 )
 from .models import (
     RECIPE_DERIVED_INPUTS,
     RECIPE_ELECTRONIC_BUNDLE,
     RECIPE_RELAX_TO_STATIC,
-    RECIPE_VERSIONS,
     WORKFLOW_SCHEMA_VERSION,
     ActorKind,
     DerivedInputsSpec,
@@ -140,15 +141,24 @@ def _required_plugins_for_spec(spec: WorkflowSpec) -> list[str]:
 def _build_steps(spec: WorkflowSpec, layout_paths: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
     source_ws = spec.effective_source_workspace_id()
     if isinstance(spec, DerivedInputsSpec):
+        step1_params: dict[str, Any] = (
+            {
+                "source_run_id": spec.source_run_id,
+                "source": spec.source_structure,
+                "require_source_converged": spec.require_source_converged,
+            }
+            if spec.source_run_id is not None
+            else {
+                "workspace_id": source_ws,
+                "calculation_path": spec.source_calculation_path,
+                "source": spec.source_structure,
+            }
+        )
         return [
             (
                 "read_source_structure",
                 "vasp.read_structure",
-                {
-                    "workspace_id": source_ws,
-                    "calculation_path": spec.source_calculation_path,
-                    "source": spec.source_structure,
-                },
+                step1_params,
             ),
             (
                 "generate_derived_inputs",
@@ -444,7 +454,10 @@ def prepare_workflow(config: Config, *, spec: WorkflowSpec) -> dict[str, Any]:
     validate_workspace_id(spec.workspace_id)
     validate_task_name(spec.task_name)
     _output_root, task_dir, layout_paths = task_directory(config, spec.workspace_id, spec.task_name)
-    WorkspaceRegistry(config).get(spec.effective_source_workspace_id())
+    if isinstance(spec, DerivedInputsSpec) and spec.source_run_id is not None:
+        _verify_compute_source_summary(config, spec.source_run_id, spec.source_structure)
+    else:
+        WorkspaceRegistry(config).get(spec.effective_source_workspace_id())
 
     spec_dict = spec.model_dump(mode="json")
     spec_bytes = canonical_json_bytes(spec_dict)
@@ -483,7 +496,7 @@ def prepare_workflow(config: Config, *, spec: WorkflowSpec) -> dict[str, Any]:
         workspace_id=spec.workspace_id,
         task_name=spec.task_name,
         recipe_name=spec.recipe_name,
-        recipe_version=RECIPE_VERSIONS[spec.recipe_name],
+        recipe_version=spec.recipe_version,
         spec_sha256=spec_sha256,
         require_approval=spec.require_approval,
         state=initial_state,
@@ -627,7 +640,10 @@ def _run_derived_inputs(
         )
     else:
         try:
-            structure = read_source_structure_via_runtime(active_runtime, frozen_spec)
+            if frozen_spec.source_run_id is not None:
+                structure = read_source_structure_from_compute_run(config, frozen_spec)
+            else:
+                structure = read_source_structure_via_runtime(active_runtime, frozen_spec)
         except WorkbenchError as exc:
             err_payload = {
                 "status": "invalid" if exc.code != ErrorCode.INTERNAL_ERROR else "error",

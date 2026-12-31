@@ -11,8 +11,9 @@ from .comparison_policy import (
     POLICY_VERSION,
     SUPPORTED_VASP_VERSIONS,
     UNSUPPORTED_ACTIVE_FIELDS,
+    _canonical_lreal_mode,
     _ordered_potential_type_count,
-    parameter_values_equal,
+    parameter_source_agrees,
 )
 from .energy_evidence import finite_energy
 from .parser.outcar import is_safe_version_token
@@ -173,12 +174,22 @@ def build_parameter_evidence(
         incar_side = parameter_source_entry(key, "INCAR", incar_parameters, "input_request")
         xml_side = parameter_source_entry(key, "vasprun.xml", xml_parameters, "xml_reported_parameter")
         if incar_side["available"] and xml_side["available"]:
-            agreement = "agree" if parameter_values_equal(key, incar_side["value"], xml_side["value"]) else "conflict"
+            agreement = "agree" if parameter_source_agrees(key, incar_side["value"], xml_side["value"]) else "conflict"
         elif incar_side["available"] or xml_side["available"]:
             agreement = "single_source"
         else:
             agreement = "unknown"
-        selected = xml_side if xml_side["available"] else incar_side
+        if (
+            key == "LREAL"
+            and agreement == "agree"
+            and incar_side["available"]
+            and xml_side["available"]
+            and xml_side["value"] is True
+            and _canonical_lreal_mode(incar_side["value"]) in {"Auto", "On"}
+        ):
+            selected = incar_side
+        else:
+            selected = xml_side if xml_side["available"] else incar_side
         parameter_evidence[key] = {
             "unit": unit_by_field.get(key),
             "applicability": (

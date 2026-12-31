@@ -56,7 +56,7 @@ flowchart LR
 | `core/workspace.py` | Workspace 注册表和只读路径解析 |
 | `core/process.py`、`core/_posix_guardian.py` | 跨平台进程 containment：Windows `WindowsJob`（`KILL_ON_JOB_CLOSE`）与 POSIX `PosixProcessGroup`（`start_new_session=True` + stdlib guardian 与 `killpg` 回收），由 MCP 与 MinerU adapter 共用 |
 | `workspace_layout/` | `configuration.py` 管理布局和注册，`collection.py` 核对与组织归档，`paths.py` 检查路径，`publication.py` 管理 Windows 句柄 / POSIX `dir_fd` (`O_NOFOLLOW`) 引脚固定与无覆盖发布 |
-| `workflows/` | 受信本机确定性科研工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、研究任务看板（`workflow_state.json` + 哈希链 `events.jsonl` + 不可变 `recipe/`）与统一审批闸 Policy Seam（经 `Runtime.call` 调度，零插件静态依赖）。见 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md) 与 [ADR 0029](adr/0029-controlled-derived-input-generation.md) |
+| `workflows/` | 受信本机确定性科研工序（`relax_to_static`、`electronic_bundle`、`derived_inputs`）、研究任务看板（`workflow_state.json` + 哈希链 `events.jsonl` + 不可变 `recipe/`）与统一审批闸 Policy Seam（经 `Runtime.call` 调度，零插件静态依赖）。见 [ADR 0028](adr/0028-engineered-workflows-and-policy-seam.md)、[ADR 0029](adr/0029-controlled-derived-input-generation.md) 与 [ADR 0035](adr/0035-derived-inputs-catalysis-freq-and-chaining.md) |
 | `setup_admin.py` | 受信本机冷启动组件诊断与 Sumo 设置引导服务 |
 | `core/security.py` | 路径边界、symlink/junction、大小和输出保护 |
 | `core/pagination.py` | 为限定规模的数据表生成带来源与选择身份的整行页。只深复制最终页，使调用方的嵌套字典和列表与上游缓存隔离 |

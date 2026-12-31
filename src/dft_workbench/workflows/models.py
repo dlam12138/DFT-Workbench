@@ -19,7 +19,7 @@ RECIPE_DERIVED_INPUTS = "derived_inputs"
 RECIPE_VERSIONS: dict[str, str] = {
     RECIPE_RELAX_TO_STATIC: "1.0",
     RECIPE_ELECTRONIC_BUNDLE: "1.0",
-    RECIPE_DERIVED_INPUTS: "1.0",
+    RECIPE_DERIVED_INPUTS: "1.1",
 }
 
 _ELEMENT_SYMBOLS: frozenset[str] = frozenset(
@@ -339,18 +339,20 @@ def _check_kgrid(grid: list[int], label: str) -> list[int]:
 
 
 class DerivedInputsSpec(BaseModel):
-    """Typed specification for controlled offline VASP derived input generation (ADR 0029)."""
+    """Typed specification for controlled offline VASP derived input generation (ADR 0029, ADR 0035)."""
 
     model_config = ConfigDict(extra="forbid")
 
     recipe_name: Literal["derived_inputs"] = RECIPE_DERIVED_INPUTS
-    recipe_version: Literal["1.0"] = "1.0"
+    recipe_version: Literal["1.0", "1.1"] = "1.1"
     workspace_id: str
     task_name: str
     source_workspace_id: str | None = None
     source_calculation_path: str = "."
     source_structure: Literal["POSCAR", "CONTCAR"] = "POSCAR"
-    calculation_type: Literal["static", "relax", "cell_relax", "dos"] = "static"
+    source_run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    require_source_converged: bool = Field(default=True, strict=True)
+    calculation_type: Literal["static", "relax", "cell_relax", "dos", "freq"] = "static"
     scan_mode: Literal["single", "encut", "kmesh", "lattice"] = "single"
     potcar_aliases: dict[str, str]
     encut_ev: float | None = None
@@ -364,16 +366,23 @@ class DerivedInputsSpec(BaseModel):
     ismear: Literal[-5, -1, 0, 1, 2] = 0
     sigma: float | None = None
     ispin: Literal[1, 2] = 1
+    magmom: list[float] | None = None
+    nupdown: float | None = None
     nelm: int = Field(default=120, ge=10, le=500, strict=True)
     prec: Literal["Normal", "Accurate"] = "Accurate"
     lreal: Literal["False", "Auto"] = "False"
     algo: Literal["Normal", "Fast", "All", "Damped"] = "Normal"
     gga: Literal["PE", "RP", "PS"] | None = "PE"
-    ivdw: Literal[11, 12, 202] | None = None
+    ivdw: Literal[10, 11, 12, 202] | None = None
+    ldipol: bool | None = Field(default=None, strict=True)
+    idipol: Literal[1, 2, 3, 4] | None = None
+    dipol: list[float] | None = None
     nsw: int | None = None
-    ibrion: Literal[-1, 1, 2] | None = None
+    ibrion: Literal[-1, 1, 2, 5] | None = None
     isif: Literal[2, 3] | None = None
     ediffg: float | None = None
+    nfree: Literal[2, 4] | None = None
+    potim: float | None = None
     lorbit: Literal[10, 11] | None = None
     nedos: int | None = None
     lwave: bool = Field(default=False, strict=True)
@@ -421,12 +430,59 @@ class DerivedInputsSpec(BaseModel):
             cleaned[element] = alias
         return dict(sorted(cleaned.items()))
 
-    @field_validator("ismear", "ispin", "ivdw", "nsw", "ibrion", "isif", "lorbit", "nedos", "ncore", mode="before")
+    @field_validator("ismear", "ispin", "ivdw", "idipol", "nsw", "ibrion", "isif", "nfree", "lorbit", "nedos", "ncore", mode="before")
     @classmethod
     def _check_int_not_bool(cls, value: Any, info: Any) -> Any:
         if value is None:
             return None
         return _reject_bool_int(value, str(info.field_name))
+
+    @field_validator("potim")
+    @classmethod
+    def _check_potim(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        number = _require_finite(value, "potim")
+        if not 0.001 <= number <= 0.1:
+            raise ValueError("potim must be within [0.001, 0.1].")
+        return 0.0 if number == 0.0 else number
+
+    @field_validator("dipol")
+    @classmethod
+    def _check_dipol(cls, value: list[float] | None) -> list[float] | None:
+        if value is None:
+            return None
+        if len(value) != 3:
+            raise ValueError("dipol must contain exactly 3 numbers.")
+        parsed = [_require_finite(item, "dipol") for item in value]
+        if any(not 0.0 <= item <= 1.0 for item in parsed):
+            raise ValueError("dipol entries must be within [0.0, 1.0].")
+        return [0.0 if item == 0.0 else item for item in parsed]
+
+    @field_validator("magmom")
+    @classmethod
+    def _check_magmom(cls, value: list[float] | None) -> list[float] | None:
+        if value is None:
+            return None
+        if not 1 <= len(value) <= 4096:
+            raise ValueError("magmom must contain 1..4096 entries.")
+        parsed = [_require_finite(item, "magmom") for item in value]
+        if any(not -20.0 <= item <= 20.0 for item in parsed):
+            raise ValueError("magmom entries must be within [-20.0, 20.0].")
+        return [0.0 if item == 0.0 else item for item in parsed]
+
+    @field_validator("nupdown")
+    @classmethod
+    def _check_nupdown(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        number = _require_finite(value, "nupdown")
+        if number == -1.0:
+            return -1.0
+        rounded = float(round(number))
+        if number < 0.0 or rounded > 100.0 or abs(number - rounded) > 1e-8:
+            raise ValueError("nupdown must be -1.0 or a non-negative integer within [0, 100].")
+        return 0.0 if rounded == 0.0 else rounded
 
     @field_validator("encut_ev")
     @classmethod
@@ -572,6 +628,25 @@ class DerivedInputsSpec(BaseModel):
 
     @model_validator(mode="after")
     def _check_cross_fields(self) -> DerivedInputsSpec:
+        # Legacy v1.0 guard: forbid v1.1-only fields on frozen v1.0 specs.
+        if self.recipe_version == "1.0":
+            v11_violations = (
+                self.calculation_type == "freq"
+                or self.ivdw == 10
+                or self.ibrion == 5
+                or self.nfree is not None
+                or self.potim is not None
+                or self.ldipol is not None
+                or self.idipol is not None
+                or self.dipol is not None
+                or self.magmom is not None
+                or self.nupdown is not None
+                or self.source_run_id is not None
+                or self.require_source_converged is False
+            )
+            if v11_violations:
+                raise ValueError("v1.1 derived_inputs features require recipe_version='1.1'.")
+
         # Scan mode cross checks
         if self.scan_mode == "encut":
             if self.encut_ev is not None or self.encut_values_ev is None:
@@ -595,24 +670,59 @@ class DerivedInputsSpec(BaseModel):
         if self.ismear == -5 and self.sigma is not None:
             raise ValueError("sigma cannot be set when ismear=-5.")
 
-        # Calculation type cross checks
-        if self.calculation_type in {"static", "dos"}:
-            if self.nsw not in {None, 0}:
-                raise ValueError(f"nsw must be omitted or 0 for calculation_type={self.calculation_type!r}.")
-            if self.ibrion not in {None, -1}:
-                raise ValueError(f"ibrion must be omitted or -1 for calculation_type={self.calculation_type!r}.")
-            if self.isif is not None:
-                raise ValueError(f"isif cannot be set for calculation_type={self.calculation_type!r}.")
-            if self.ediffg is not None:
-                raise ValueError(f"ediffg cannot be set for calculation_type={self.calculation_type!r}.")
+        # Dipole correction cross checks
+        if self.ldipol is True:
+            if self.idipol is None:
+                raise ValueError("ldipol=True requires idipol in {1, 2, 3, 4}.")
         else:
-            if self.nsw is not None and self.nsw < 1:
-                raise ValueError(f"nsw must be >= 1 for calculation_type={self.calculation_type!r}.")
-            if self.ibrion == -1:
-                raise ValueError(f"ibrion=-1 is not allowed for calculation_type={self.calculation_type!r}.")
-            expected_isif = 2 if self.calculation_type == "relax" else 3
-            if self.isif is not None and self.isif != expected_isif:
-                raise ValueError(f"isif must be {expected_isif} for calculation_type={self.calculation_type!r}.")
+            if self.idipol is not None or self.dipol is not None:
+                raise ValueError("idipol and dipol require ldipol=True.")
+
+        # Collinear spin cross checks
+        if self.ispin != 2 and (self.magmom is not None or self.nupdown is not None):
+            raise ValueError("magmom and nupdown require ispin=2.")
+
+        # Source run chaining cross checks
+        if self.source_run_id is not None:
+            if self.source_workspace_id is not None or self.source_calculation_path != ".":
+                raise ValueError("source_run_id cannot be combined with source_workspace_id or source_calculation_path.")
+        elif not self.require_source_converged:
+            raise ValueError("require_source_converged=False is only valid with source_run_id.")
+
+        # Calculation type cross checks
+        if self.calculation_type == "freq":
+            if self.scan_mode != "single":
+                raise ValueError("calculation_type='freq' requires scan_mode='single'.")
+            if self.ibrion not in {None, 5}:
+                raise ValueError("ibrion must be omitted or 5 for calculation_type='freq'.")
+            if self.nsw not in {None, 1}:
+                raise ValueError("nsw must be omitted or 1 for calculation_type='freq'.")
+            if self.isif is not None:
+                raise ValueError("isif cannot be set for calculation_type='freq'.")
+            if self.ediffg is not None:
+                raise ValueError("ediffg cannot be set for calculation_type='freq'.")
+        else:
+            if self.nfree is not None or self.potim is not None:
+                raise ValueError("nfree and potim are only valid for calculation_type='freq'.")
+            if self.ibrion == 5:
+                raise ValueError("ibrion=5 is only valid for calculation_type='freq'.")
+            if self.calculation_type in {"static", "dos"}:
+                if self.nsw not in {None, 0}:
+                    raise ValueError(f"nsw must be omitted or 0 for calculation_type={self.calculation_type!r}.")
+                if self.ibrion not in {None, -1}:
+                    raise ValueError(f"ibrion must be omitted or -1 for calculation_type={self.calculation_type!r}.")
+                if self.isif is not None:
+                    raise ValueError(f"isif cannot be set for calculation_type={self.calculation_type!r}.")
+                if self.ediffg is not None:
+                    raise ValueError(f"ediffg cannot be set for calculation_type={self.calculation_type!r}.")
+            else:
+                if self.nsw is not None and self.nsw < 1:
+                    raise ValueError(f"nsw must be >= 1 for calculation_type={self.calculation_type!r}.")
+                if self.ibrion == -1:
+                    raise ValueError(f"ibrion=-1 is not allowed for calculation_type={self.calculation_type!r}.")
+                expected_isif = 2 if self.calculation_type == "relax" else 3
+                if self.isif is not None and self.isif != expected_isif:
+                    raise ValueError(f"isif must be {expected_isif} for calculation_type={self.calculation_type!r}.")
 
         # Optional Slurm preview pairing
         if (self.compute_profile_id is None) != (self.compute_resources is None):

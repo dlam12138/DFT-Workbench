@@ -315,11 +315,17 @@ is ignored in that branch. Incomplete version evidence leaves legality unknown.
 observation for each of the three energy definitions from OUTCAR, OSZICAR and
 vasprun.xml, with guarded source identity and record/step alignment. The existing
 source priority remains OUTCAR, then OSZICAR, then vasprun.xml for the same energy
-definition. Only aligned final records of the same definition are compared; a
-difference beyond the 1e-5 eV text-source consistency tolerance adds an unknown
-limitation, while differing steps or unproven alignment are not called physical
+definition. Only aligned final records of the same definition are compared; a difference
+beyond the 1e-5 eV text-source consistency tolerance adds an unknown limitation
+(pairs involving an 8-significant-digit scientific `OSZICAR` `E16.8` token apply
+`effective_tolerance_eV = max(1e-5, 0.5 * printed_resolution_eV + 1e-8)`, while
+`OUTCAR` vs `vasprun.xml` stays strictly 1e-5 eV and coarser tokens never widen
+tolerance). Differing steps or unproven alignment are not called physical
 conflicts. `vasprun_final_energy_eV` is a separate definition. ENCUT scan points
 use the same XML-first `comparison_value` as policy and retain source agreement.
+For `LREAL`, `INCAR` requests `Auto`/`A`/`On`/`O` agree directionally with
+`vasprun.xml` `<parameters>` boolean `true`, while `comparison_value` selects
+`INCAR` so `Auto`, `On`, and `.TRUE.` remain distinct across calculations.
 For each energy definition, `alignment.selected_record_matches_final` reports
 whether the selected value is backed by the final record of its source. OUTCAR
 recognizes iteration and energy-summary headers as well as later groups where
@@ -378,7 +384,7 @@ reported as unknown. [VASP KPOINTS](https://vasp.at/wiki/KPOINTS#Regular_k-point
 `vasp.read_neb`（默认加载）只读检查 `00`..`{N+1:02d}` 目录下的 VASP 或 VTST CI-NEB 计算
 （根 `INCAR` 必需 `IMAGES` 1–32、可选根 `KPOINTS`，各子目录白名单限 `POSCAR`/`CONTCAR`/`OUTCAR`/`OSZICAR`；
 严禁接触 `POTCAR`/`WAVECAR`/`CHG`/`CHGCAR`/`LOCPOT`）。接受 `workspace_id`、`calculation_path`（默认 `.`）、
-`energy_quantity` 与 `magnetization_jump_threshold_mub`。自身 `transition_state_verified` 恒为 `false`。
+`energy_quantity` 与 `magnetization_jump_threshold_mub`。支持 VTST 4.2 `FORCES: max atom, RMS` 投影力行（版本尾标点自动清理）及 `OSZICAR` `E16.8` 打印分辨率交叉核对。自身 `transition_state_verified` 恒为 `false`。
 
 启用 `catalysis` 后，四个命令复用静态审计并支持 `protocol` 与 `magnetization_jump_threshold_mub`。
 

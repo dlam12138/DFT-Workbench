@@ -473,7 +473,7 @@ def test_runtime_accepts_default_pbe_xc_projection_when_lhfcalc_omitted_in_incar
         ],
     )
 
-    assert result.data["policy_version"] == "vasp-comparison-r1.9"
+    assert result.data["policy_version"] == "vasp-comparison-r1.10"
     assert result.data["conflicts"] == []
     checks = {(item["code"], item["status"]) for item in result.data["checks"]}
     unknowns = codes(result.data["unknowns"])
@@ -537,3 +537,136 @@ def test_runtime_rejects_omitted_lhfcalc_xc_projection_without_bound_evidence(
     assert "unsupported_parameter.XC_C" in unknowns
     if case in {"incar_hybrid_conflict", "incar_invalid_lhfcalc"}:
         assert "source_disagreement.LHFCALC" in codes(result.data["conflicts"])
+
+
+@pytest.mark.parametrize(
+    ("lreal_a", "lreal_b"),
+    [
+        ("Auto", "Auto"),
+        ("Auto", "A"),
+        ("auto", "AUTO"),
+        ("On", "On"),
+        ("On", "O"),
+    ],
+)
+def test_runtime_lreal_auto_on_xml_true_projection_preserves_incar_mode(
+    config: Config, tmp_path: Path, monkeypatch, lreal_a: str, lreal_b: str,
+) -> None:
+    root = tmp_path / "calculations"
+    for name, value in (("calc-a", lreal_a), ("calc-b", lreal_b)):
+        calc = write_calc(root, name)
+        incar_text = (calc / "INCAR").read_text(encoding="utf-8").replace("LREAL = .FALSE.", f"LREAL = {value}")
+        (calc / "INCAR").write_text(incar_text, encoding="utf-8")
+
+    result = compare(config, root, monkeypatch, {"calc-a": {"LREAL": True}, "calc-b": {"LREAL": True}})
+
+    assert "source_disagreement.LREAL" not in codes(result.data["conflicts"])
+    assert "parameter.LREAL" not in codes(result.data["conflicts"])
+    ev_a = result.data["calculations"][0]["parameter_evidence"]["LREAL"]
+    assert ev_a["source_agreement"] == "agree"
+    assert ev_a["xml_reported"]["value"] is True
+    assert ev_a["comparison_value"]["selected_source"] == "INCAR"
+
+
+@pytest.mark.parametrize(
+    ("lreal_a", "xml_a", "lreal_b", "xml_b", "expected_conflict"),
+    [
+        ("Auto", False, "Auto", False, "source_disagreement.LREAL"),
+        (".FALSE.", True, ".FALSE.", True, "source_disagreement.LREAL"),
+        ("Bogus", True, "Bogus", True, "source_disagreement.LREAL"),
+        ("Auto", True, "On", True, "parameter.LREAL"),
+        ("Auto", True, ".TRUE.", True, "parameter.LREAL"),
+        ("Auto", True, None, True, "parameter.LREAL"),
+    ],
+)
+def test_runtime_lreal_projection_fails_closed_on_conflicts_and_mode_mismatches(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch,
+    lreal_a: str,
+    xml_a: bool,
+    lreal_b: str | None,
+    xml_b: bool,
+    expected_conflict: str,
+) -> None:
+    root = tmp_path / "calculations"
+    for name, value in (("calc-a", lreal_a), ("calc-b", lreal_b)):
+        calc = write_calc(root, name)
+        lines = [line for line in (calc / "INCAR").read_text(encoding="utf-8").splitlines() if not line.startswith("LREAL")]
+        if value is not None:
+            lines.append(f"LREAL = {value}")
+        (calc / "INCAR").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    result = compare(config, root, monkeypatch, {"calc-a": {"LREAL": xml_a}, "calc-b": {"LREAL": xml_b}})
+
+    assert expected_conflict in codes(result.data["conflicts"])
+    if expected_conflict == "parameter.LREAL":
+        assert "source_disagreement.LREAL" not in codes(result.data["conflicts"])
+
+
+@pytest.mark.parametrize(
+    ("oszicar_e0", "xml_e0", "expected_status", "expected_oszi_tol", "expected_res"),
+    [
+        ("-.11992068E+04", -1199.20682649, "aligned_agree", 5.001e-5, 1e-4),
+        ("-.11992069E+04", -1199.20682649, "contradictory", 5.001e-5, 1e-4),
+        ("-1.2E+03", -1199.20682649, "contradictory", 1e-5, None),
+        ("-1.199207E+03", -1199.20682649, "contradictory", 1e-5, None),
+        ("-.11992068E+04", -1199.20680649, "contradictory", 5.001e-5, 1e-4),
+    ],
+)
+def test_oszicar_e168_printed_resolution_keeps_outcar_xml_strict(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch,
+    oszicar_e0: str,
+    xml_e0: float,
+    expected_status: str,
+    expected_oszi_tol: float,
+    expected_res: float | None,
+) -> None:
+    root = tmp_path / "calculations"
+    outcar_e = -1199.20682649
+    for name in ("calc-a", "calc-b"):
+        calc = write_calc(root, name, include_outcar_step_header=True)
+        outcar_text = (calc / "OUTCAR").read_text(encoding="utf-8").replace("-10.00000000", f"{outcar_e:.8f}")
+        (calc / "OUTCAR").write_text(outcar_text, encoding="utf-8")
+        (calc / "OSZICAR").write_text(
+            f" 1 F= -.11992068E+04 E0= {oszicar_e0} d E =-.304326E-01\n",
+            encoding="utf-8",
+        )
+
+    result = compare(
+        config,
+        root,
+        monkeypatch,
+        {"calc-a": {}, "calc-b": {}},
+        xml_ionic_steps=[
+            {
+                "ionic_step": 1,
+                "free_energy_TOTEN_eV": outcar_e,
+                "energy_without_entropy_eV": outcar_e,
+                "energy_sigma_to_zero_eV": xml_e0,
+            }
+        ],
+    )
+
+    evidence = result.data["calculations"][0]["energy_evidence"]["energy_sigma_to_zero_eV"]
+    alignment = evidence["alignment"]
+    assert alignment["tolerance_eV"] == pytest.approx(1e-5)
+    assert alignment["status"] == expected_status
+
+    oszi_obs = [obs for obs in evidence["observations"] if obs["role"] == "OSZICAR"][0]
+    if expected_res is None:
+        assert "printed_resolution_eV" not in oszi_obs
+    else:
+        assert oszi_obs["printed_resolution_eV"] == pytest.approx(expected_res)
+
+    by_pair = {(row["left_source"], row["right_source"]): row for row in alignment["comparisons"]}
+    outcar_xml = by_pair[("OUTCAR", "vasprun.xml")]
+    assert outcar_xml["effective_tolerance_eV"] == pytest.approx(1e-5)
+    if xml_e0 != outcar_e:
+        assert outcar_xml["relation"] == "contradictory"
+    else:
+        assert outcar_xml["relation"] == "aligned_agree"
+    assert by_pair[("OUTCAR", "OSZICAR")]["effective_tolerance_eV"] == pytest.approx(expected_oszi_tol)
+    assert by_pair[("OSZICAR", "vasprun.xml")]["effective_tolerance_eV"] == pytest.approx(expected_oszi_tol)

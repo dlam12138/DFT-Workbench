@@ -60,13 +60,13 @@
 4. **跨平台本机宿主支持（Windows / Linux / macOS）** *（[ADR 0026](adr/0026-cross-platform-local-host.md) 于 `0.5.0.dev0` 实施）*
    - 已落地并验证 POSIX 进程组与 `_posix_guardian.py` 父存活守护回收、`fcntl.flock` 文件锁、`rename_directory_no_replace`（Linux `renameat2` / macOS `renamex_np`）、POSIX `dir_fd` (`O_NOFOLLOW`) 无替换发布及 `BoundInput` 统一深度限制。
    - 已恢复 Linux/macOS 默认 home 目录、POSIX 符号链接/权限测试、`install-skills.sh`，以及通用 `py3-none-any` 构建与三平台 `requirements-smoke.lock`。
-   - Windows x64、WSL2 Ubuntu-24.04 Linux x86_64 与 macOS arm64 已完成本地验证；托管 `.github/workflows/posix-ci.yml` 的 `macos-15` runner 运行及 Python 版本范围放宽仍待后续确认。
+   - Windows x64、WSL2 Ubuntu-24.04 Linux x86_64 与 macOS arm64 已完成本地验证，托管 `.github/workflows/posix-ci.yml` 的 `macos-15` runner 亦已在 `v0.5.0`/`v0.5.1` 公开 CI 中验证（当前证据见 [P0_STATUS](P0_STATUS.md)）；Python 版本范围放宽仍待后续确认。
 5. **扩大 VASP 版本与真实体系科学回归**
    - `v0.3.0` 纳入 VASP `6.4.0`–`6.4.3` 版本门禁并回读真实共线自旋与表面算例。[验收范围](P0_STATUS.md#v030-收口验收)
    - 后续评估 `6.3.x`、`5.4.4`、选择性动力学及吸附/催化 slab，以及 SOC/非共线、HSE06 和跨目录 Sumo 联图的真实算例。
 6. **受控派生输入生成与多步科研工作流** *（已立项 [ADR 0029](adr/0029-controlled-derived-input-generation.md)，严守原目录只读与双闸人工审批）*
    - **增量 1 已完成（2026-12-23）**：复用受信本机 `src/dft_workbench/workflows/` 与 `dftw workflow` 新增 `derived_inputs` v1.0 配方（零新增插件/MCP 写工具），在 `runs/<task>/recipe/derived_inputs/` 下离线生成类型化、可审阅的 `POSCAR`/`INCAR`/`KPOINTS`、可选 Slurm `run.sh` 预览与 `input_manifest.json`/`bundle_manifest.json`（含逐参数 `source`/`rationale` 与 `potcar_aliases`，本地永不生成或读取 `POTCAR`），强制生成前 `pending_approval` 与生成后 `input_review` 双闸及独立语义篡改校验。
-   - **增量 2 已完成（2026-12-23）**：已实现 `compute.toml` 站端 `potcar_libraries` 映射、远端只读 `dftw compute check-potcar`（仅回传 `sha256`/`enmax`/`titel`/`vrhfin` 元数据）、远端提交时按序拼接 `POTCAR`（单次 `awk` 拆包 + 四份 `sha256sum` 校验），以及 `ComputePlan` / `ResultManifest` schema `4.0` 与 `dftw compute prepare-derived`（衔接 `approve`/`submit`/`fetch`/`analyze-scan`/`verify-scan-report`/`workflow link-run`）；真实远程 Slurm 集群与真实 PAW 势库联调待独立环境验证。
+   - **增量 2 已完成（2026-12-23）**：已实现 `compute.toml` 站端 `potcar_libraries` 映射、远端只读 `dftw compute check-potcar`（仅回传 `sha256`/`enmax`/`titel`/`vrhfin` 元数据）、远端提交时按序拼接 `POTCAR`（单次 `awk` 拆包 + 四份 `sha256sum` 校验），以及 `ComputePlan` / `ResultManifest` schema `4.0` 与 `dftw compute prepare-derived`（衔接 `approve`/`submit`/`fetch`/`analyze-scan`/`verify-scan-report`/`workflow link-run`）；后续真实 Slurm 站点联调已记录于 [P0_STATUS](P0_STATUS.md)。
 7. **核心科研分析插件（延续 [PROJECT_SPEC](../PROJECT_SPEC.md) §8 规划）**
    - `catalysis`：中性非磁性 PBE 静态表面反应、吸附参考和候选能垒见 [CLI](CLI.md#静态能量与催化分析)。继续验证真实配对的洁净表面、吸附态和参考分子，再评估自旋、色散、偶极修正与过渡态验证。
    - `thermodynamics` 首版支持[零点能、振动熵和分子理想气体校正](CLI.md#振动与热力学)。已验证[短输出下的分子条件校正](P0_STATUS.md#v040-收口与公开归档复验)。后续补齐含运行质量汇总的分子和过渡态，评估低频处理、固体全布里渊区积分以及与静态参考态的绑定。
@@ -96,7 +96,7 @@
 
 ### 阶段 D（0.5.0.dev0 校准与催化/MLIP 聚焦，2026-12-21 记录）
 
-*背景基线（本轮仅做规划记录，不涉及代码、ADR、协议或公开仓库变更）：相较早期 `v0.2.x` 快照，跨平台本地宿主支持已通过 [ADR 0026](adr/0026-cross-platform-local-host.md) 在 `0.5.0.dev0` 落地（已完成 Windows x64 与 WSL2 Linux x86_64 验证，`.github/workflows/posix-ci.yml` 的 `macos-15` 实机验证仍待后续完成）；`vasp.read_bader`、`vasp.read_vibrations`、`vasp.read_xdatcar` 以及 `catalysis`、`thermodynamics`、`structure_analysis` 初始工具已合入 `main`（当前共 11 个插件、53 个公开工具，详细验收状态仍以 [P0_STATUS](P0_STATUS.md) 为准）。*
+*背景基线（本轮仅做规划记录，不涉及代码、ADR、协议或公开仓库变更）：相较早期 `v0.2.x` 快照，跨平台本地宿主支持已通过 [ADR 0026](adr/0026-cross-platform-local-host.md) 在 `0.5.0.dev0` 落地（当次仅完成 Windows x64 与 WSL2 Linux x86_64 验证，`.github/workflows/posix-ci.yml` 的 `macos-15` 实机验证随后已在 `v0.5.0`/`v0.5.1` 补齐，详见 [P0_STATUS](P0_STATUS.md)）；`vasp.read_bader`、`vasp.read_vibrations`、`vasp.read_xdatcar` 以及 `catalysis`、`thermodynamics`、`structure_analysis` 初始工具已合入 `main`（当前共 11 个插件、53 个公开工具，详细验收状态仍以 [P0_STATUS](P0_STATUS.md) 为准）。*
 
 #### 四项关键校准
 

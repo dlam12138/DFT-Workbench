@@ -235,4 +235,7 @@ def _terminal_run(
 
 
 def _complete_files(result_files: tuple[str, ...] = RESULT_FILES) -> dict[str, bytes]:
-    return {name: f"{name}-fixture\n".encode() * 3 for name in result_files}
+    return {
+        name: b"<modeling/>\n" if name == "vasprun.xml" else f"{name}-fixture\n".encode() * 3
+        for name in result_files
+    }

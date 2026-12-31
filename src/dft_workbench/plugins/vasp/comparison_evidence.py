@@ -11,7 +11,7 @@ from typing import Any
 from .elements import _ELEMENT_SYMBOLS
 from .parser.outcar import is_safe_version_token
 
-POLICY_VERSION = "vasp-comparison-r1.9"
+POLICY_VERSION = "vasp-comparison-r1.10"
 SCAN_PURPOSES = ("encut_convergence", "lattice_scan", "kmesh_convergence")
 PURPOSES = ("settings_audit", *SCAN_PURPOSES, "energy_ranking")
 ENERGY_QUANTITIES = (
@@ -79,11 +79,43 @@ def values_equal(left: Any, right: Any, tolerance: float = PARAMETER_TOLERANCE) 
     return type(left) is type(right) and left == right
 
 
+def _canonical_lreal_mode(value: Any) -> bool | str | None:
+    """Return canonical LREAL mode (bool, 'Auto', or 'On'), or None if unrecognized."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        norm = value.strip().casefold()
+        if norm in {"auto", "a"}:
+            return "Auto"
+        if norm in {"on", "o"}:
+            return "On"
+    return None
+
+
 def parameter_values_equal(key: str, left: Any, right: Any, tolerance: float = PARAMETER_TOLERANCE) -> bool:
-    """Compare parameters while preserving only the verified PREC XML abbreviation."""
+    """Compare parameters while preserving verified PREC and LREAL canonical aliases."""
     if key == "PREC" and ((left == "Accurate" and right == "Accura") or (left == "Accura" and right == "Accurate")):
         return True
+    if key == "LREAL":
+        left_mode = _canonical_lreal_mode(left)
+        right_mode = _canonical_lreal_mode(right)
+        if left_mode is not None and right_mode is not None:
+            return type(left_mode) is type(right_mode) and left_mode == right_mode
     return values_equal(left, right, tolerance)
+
+
+def parameter_source_agrees(
+    key: str,
+    incar_value: Any,
+    xml_value: Any,
+    tolerance: float = PARAMETER_TOLERANCE,
+) -> bool:
+    """Check directional INCAR-request vs XML-reported parameter agreement."""
+    if parameter_values_equal(key, incar_value, xml_value, tolerance):
+        return True
+    if key == "LREAL" and xml_value is True and _canonical_lreal_mode(incar_value) in {"Auto", "On"}:
+        return True
+    return False
 
 
 def _parameter(record: Mapping[str, Any], key: str) -> tuple[Any, bool]:

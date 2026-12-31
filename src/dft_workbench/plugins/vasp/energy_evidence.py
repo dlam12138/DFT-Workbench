@@ -7,13 +7,23 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .comparison_policy import ENERGY_QUANTITIES, POLICY_VERSION
+from .comparison_policy import ENERGY_QUANTITIES, ENERGY_SOURCE_TOLERANCE_EV, POLICY_VERSION
 
 
 def finite_energy(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
         return None
     return float(value)
+
+
+def _pair_energy_tolerance(left: dict[str, Any], right: dict[str, Any]) -> float:
+    tol = ENERGY_SOURCE_TOLERANCE_EV
+    for obs in (left, right):
+        if obs.get("role") == "OSZICAR":
+            res = finite_energy(obs.get("printed_resolution_eV"))
+            if res is not None and res > 0:
+                tol = max(tol, 0.5 * res + 1e-8)
+    return tol
 
 
 def select_energies(
@@ -179,22 +189,25 @@ def build_energy_evidence(
                     is_final_record = (
                         is_final_record and raw_record.get("output_section_index") == outcar_final_section
                     )
-                observations.append(
-                    {
-                        "quantity": quantity,
-                        "value_eV": value,
-                        "source_file": identity.get("relative_path"),
-                        "role": source_name,
-                        "sha256": identity.get("sha256"),
-                        "evidence_kind": "reported_energy",
-                        "record_ordinal": ordinal,
-                        "record_count": record_count,
-                        "ionic_step_index": step_index,
-                        "ionic_step_count": step_count,
-                        "ionic_step_sequence_complete": step_sequence_complete,
-                        "is_final_record": is_final_record,
-                    }
-                )
+                obs_entry: dict[str, Any] = {
+                    "quantity": quantity,
+                    "value_eV": value,
+                    "source_file": identity.get("relative_path"),
+                    "role": source_name,
+                    "sha256": identity.get("sha256"),
+                    "evidence_kind": "reported_energy",
+                    "record_ordinal": ordinal,
+                    "record_count": record_count,
+                    "ionic_step_index": step_index,
+                    "ionic_step_count": step_count,
+                    "ionic_step_sequence_complete": step_sequence_complete,
+                    "is_final_record": is_final_record,
+                }
+                if source_name == "OSZICAR":
+                    printed_res = finite_energy(raw_record.get("printed_resolution_eV"))
+                    if printed_res is not None and printed_res > 0:
+                        obs_entry["printed_resolution_eV"] = printed_res
+                observations.append(obs_entry)
             if files[source_name] is None:
                 state = "missing"
             elif parsed is None:
@@ -297,15 +310,19 @@ def build_energy_evidence(
             ):
                 relation = "unresolved"
                 delta = None
+                pair_tol: float | None = None
             elif left_step != right_step or left_step_count != right_step_count:
                 relation = "different_final_step"
                 delta = None
+                pair_tol = None
             elif not aligned:
                 relation = "unresolved"
                 delta = None
+                pair_tol = None
             else:
                 delta = abs(left["value_eV"] - right["value_eV"])
-                relation = "aligned_agree" if delta <= 1e-5 else "contradictory"
+                pair_tol = _pair_energy_tolerance(left, right)
+                relation = "aligned_agree" if delta <= pair_tol else "contradictory"
             comparisons.append(
                 {
                     "left_source": left["role"],
@@ -318,6 +335,7 @@ def build_energy_evidence(
                     "right_ionic_step_count": right_step_count,
                     "relation": relation,
                     "delta_eV": delta,
+                    "effective_tolerance_eV": pair_tol,
                 }
             )
         relations = {item["relation"] for item in comparisons}
@@ -362,7 +380,7 @@ def build_energy_evidence(
                 "status": alignment_status,
                 "reason": alignment_reason,
                 "selected_record_matches_final": selection_matches_final,
-                "tolerance_eV": 1e-5,
+                "tolerance_eV": ENERGY_SOURCE_TOLERANCE_EV,
                 "relative_tolerance": 0,
                 "comparisons": comparisons,
             },

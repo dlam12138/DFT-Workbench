@@ -103,10 +103,12 @@ def _add_recipe_options(parser: argparse.ArgumentParser, *, required: bool) -> N
         help="Relative input filename for Sumo plotting (repeatable for bandplot)",
     )
 
-    # derived_inputs parameters (ADR 0029)
+    # derived_inputs parameters (ADR 0029, ADR 0035)
     parser.add_argument("--source-path", dest="source_calculation_path", default=".", help="Source structure directory relative to source workspace")
-    parser.add_argument("--source-structure", choices=("POSCAR", "CONTCAR"), default="POSCAR", help="Source structure filename")
-    parser.add_argument("--calc-type", dest="calculation_type", choices=("static", "relax", "cell_relax", "dos"), default="static", help="Derived calculation template")
+    parser.add_argument("--source-structure", choices=("POSCAR", "CONTCAR"), default=None, help="Source structure filename (defaults to CONTCAR with --source-run-id, else POSCAR)")
+    parser.add_argument("--source-run-id", dest="source_run_id", help="Upstream verified local Slurm compute run ID (32 hex chars)")
+    parser.add_argument("--allow-unconverged-source", action="store_true", default=False, help="Allow chaining from an unconverged upstream run (emits advisory + diagnosis gate)")
+    parser.add_argument("--calc-type", dest="calculation_type", choices=("static", "relax", "cell_relax", "dos", "freq"), default="static", help="Derived calculation template")
     parser.add_argument("--scan-mode", choices=("single", "encut", "kmesh", "lattice"), default="single", help="Derived parameter scan mode")
     parser.add_argument("--potcar-alias", dest="potcar_aliases", action="append", help="Element to site POTCAR alias mapping ELEMENT=ALIAS (repeatable)")
     parser.add_argument("--encut", dest="encut_ev", type=float, help="Plane-wave cutoff ENCUT in eV")
@@ -120,16 +122,23 @@ def _add_recipe_options(parser: argparse.ArgumentParser, *, required: bool) -> N
     parser.add_argument("--ismear", type=int, choices=(-5, -1, 0, 1, 2), help="Brillouin-zone smearing ISMEAR")
     parser.add_argument("--sigma", type=float, help="Smearing width SIGMA in eV")
     parser.add_argument("--ispin", type=int, choices=(1, 2), help="Spin polarization ISPIN")
+    parser.add_argument("--magmom", dest="magmom_raw", help="Per-site initial MAGMOM values (comma/space-separated floats or N*val RLE)")
+    parser.add_argument("--nupdown", type=float, help="Spin difference NUPDOWN (-1 or non-negative integer)")
     parser.add_argument("--nelm", type=int, help="Maximum SCF iterations NELM")
     parser.add_argument("--prec", choices=("Normal", "Accurate"), help="Precision mode PREC")
     parser.add_argument("--lreal", choices=("False", "Auto"), help="Projection mode LREAL")
     parser.add_argument("--algo", choices=("Normal", "Fast", "All", "Damped"), help="Electronic minimization ALGO")
     parser.add_argument("--gga", choices=("PE", "RP", "PS"), help="Semilocal functional GGA")
-    parser.add_argument("--ivdw", type=int, choices=(11, 12, 202), help="Dispersion correction IVDW")
+    parser.add_argument("--ivdw", type=int, choices=(10, 11, 12, 202), help="Dispersion correction IVDW")
+    parser.add_argument("--ldipol", action=argparse.BooleanOptionalAction, default=None, help="Enable/disable electrostatic dipole correction LDIPOL")
+    parser.add_argument("--idipol", type=int, choices=(1, 2, 3, 4), help="Dipole correction axis IDIPOL")
+    parser.add_argument("--dipol", dest="dipol_raw", help="Comma-separated 3-component fractional DIPOL center")
     parser.add_argument("--nsw", type=int, help="Maximum ionic steps NSW")
-    parser.add_argument("--ibrion", type=int, choices=(-1, 1, 2), help="Ionic algorithm IBRION")
+    parser.add_argument("--ibrion", type=int, choices=(-1, 1, 2, 5), help="Ionic algorithm IBRION")
     parser.add_argument("--isif", type=int, choices=(2, 3), help="Relaxation degrees of freedom ISIF")
     parser.add_argument("--ediffg", type=float, help="Ionic convergence threshold EDIFFG")
+    parser.add_argument("--nfree", type=int, choices=(2, 4), help="Finite-difference displacement count NFREE for freq")
+    parser.add_argument("--potim", type=float, help="Finite-difference displacement step POTIM (Angstrom) for freq")
     parser.add_argument("--lorbit", type=int, choices=(10, 11), help="Projection output mode LORBIT")
     parser.add_argument("--nedos", type=int, help="DOS energy grid count NEDOS")
     parser.add_argument("--lwave", action="store_true", default=None, help="Set LWAVE = .TRUE.")
@@ -242,6 +251,37 @@ def _parse_float_csv(raw: str | None, label: str) -> list[float] | None:
         raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"{label} contains a non-numeric value.") from None
 
 
+def _parse_magmom_arg(raw: str | None) -> list[float] | None:
+    if raw is None:
+        return None
+    import re
+
+    tokens = [item for item in raw.replace(",", " ").split() if item]
+    if not tokens:
+        raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "--magmom must contain numeric or N*val entries.")
+    expanded: list[float] = []
+    for token in tokens:
+        if "*" in token:
+            parts = token.split("*")
+            if len(parts) != 2 or re.fullmatch(r"[0-9]+", parts[0]) is None:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"Malformed --magmom RLE token: {token!r}.")
+            count = int(parts[0])
+            if not 1 <= count <= 4096:
+                raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "--magmom RLE count must be within [1, 4096].")
+            val_raw = parts[1]
+        else:
+            count = 1
+            val_raw = token
+        try:
+            val = float(val_raw)
+        except ValueError:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, f"--magmom contains a non-numeric value: {val_raw!r}.") from None
+        if len(expanded) + count > 4096:
+            raise WorkbenchError(ErrorCode.ARGUMENT_INVALID, "--magmom exceeds maximum length of 4096.")
+        expanded.extend([val] * count)
+    return expanded
+
+
 def _parse_kgrid_arg(raw: str, label: str) -> list[int]:
     sep = "x" if "x" in raw.lower() else ","
     parts = [item.strip() for item in raw.lower().split(sep) if item.strip()]
@@ -279,12 +319,16 @@ def _spec_from_args(args: argparse.Namespace) -> RelaxToStaticSpec | ElectronicB
                     memory_mib_per_node=args.memory_mib_per_node,
                     walltime_min=args.walltime_min,
                 )
+            source_structure = args.source_structure
+            if source_structure is None:
+                source_structure = "CONTCAR" if args.source_run_id is not None else "POSCAR"
             kwargs: dict[str, Any] = {
                 "workspace_id": args.workspace_id,
                 "task_name": args.task_name,
                 "source_workspace_id": args.source_workspace_id,
                 "source_calculation_path": args.source_calculation_path,
-                "source_structure": args.source_structure,
+                "source_structure": source_structure,
+                "source_run_id": args.source_run_id,
                 "calculation_type": args.calculation_type,
                 "scan_mode": args.scan_mode,
                 "potcar_aliases": _parse_potcar_aliases(args.potcar_aliases),
@@ -302,23 +346,34 @@ def _spec_from_args(args: argparse.Namespace) -> RelaxToStaticSpec | ElectronicB
                 "compute_resources": compute_resources,
                 "rationale_note": args.rationale_note,
             }
+            if args.allow_unconverged_source:
+                kwargs["require_source_converged"] = False
             if args.kmesh_shift_raw is not None:
                 kwargs["kmesh_shift"] = _parse_float_csv(args.kmesh_shift_raw, "--kmesh-shift")
+            if args.dipol_raw is not None:
+                kwargs["dipol"] = _parse_float_csv(args.dipol_raw, "--dipol")
+            if args.magmom_raw is not None:
+                kwargs["magmom"] = _parse_magmom_arg(args.magmom_raw)
             for name in (
                 "ediff",
                 "ismear",
                 "sigma",
                 "ispin",
+                "nupdown",
                 "nelm",
                 "prec",
                 "lreal",
                 "algo",
                 "gga",
                 "ivdw",
+                "ldipol",
+                "idipol",
                 "nsw",
                 "ibrion",
                 "isif",
                 "ediffg",
+                "nfree",
+                "potim",
                 "lorbit",
                 "nedos",
                 "lwave",

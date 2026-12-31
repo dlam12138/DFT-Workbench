@@ -41,6 +41,11 @@ _VTST_TANGENT_MAX_RE = re.compile(
     rf"^[ \t]*NEB:[ \t]*tangent force,[ \t]*max\.[ \t]*force[ \t]+({_FLOAT})[ \t]+({_FLOAT})",
     re.IGNORECASE,
 )
+_VTST_FORCES_SUMMARY_PREFIX_RE = re.compile(r"^[ \t]*FORCES:[ \t]*max atom,[ \t]*RMS\b", re.IGNORECASE)
+_VTST_FORCES_SUMMARY_RE = re.compile(
+    rf"^[ \t]*FORCES:[ \t]*max atom,[ \t]*RMS[ \t]+({_FLOAT})[ \t]+({_FLOAT})",
+    re.IGNORECASE,
+)
 _NATIVE_TANGENT_RE = re.compile(rf"^[ \t]*tangential force[ \t]*\(eV/A\)[ \t]+({_FLOAT})", re.IGNORECASE)
 _NATIVE_DIST_RE = re.compile(
     rf"^[ \t]*left and right image[ \t]+({_FLOAT})[ \t]+({_FLOAT})[ \t]+Angstrom", re.IGNORECASE
@@ -88,6 +93,7 @@ def _parse_neb_outcar_extras(outcar_path: Path, nions: int | None) -> dict[str, 
     lines = text.split("\n")
 
     vtst_version: str | None = None
+    vtst_neb_seen = False
     spring_proj: float | None = None
     real_proj: float | None = None
     dist_prev: float | None = None
@@ -98,6 +104,8 @@ def _parse_neb_outcar_extras(outcar_path: Path, nions: int | None) -> dict[str, 
     force_dneb: float | None = None
     tangent_force: float | None = None
     neb_max_force: float | None = None
+    vtst_max_atom_force: float | None = None
+    vtst_rms_force: float | None = None
     chain_max_force: float | None = None
     chain_rms_force: float | None = None
     chain_corrupted = False
@@ -109,22 +117,33 @@ def _parse_neb_outcar_extras(outcar_path: Path, nions: int | None) -> dict[str, 
         low = line.lower()
         if "vtst:" in low:
             if m := _VTST_VERSION_RE.match(line):
-                tok = m.group(1)[:64]
+                tok = m.group(1).rstrip(",;")[:64]
                 if tok and all(32 <= ord(c) < 127 for c in tok):
                     vtst_version = tok
         if "neb:" in low:
             if m := _VTST_PROJ_RE.match(line):
+                vtst_neb_seen = True
                 spring_proj, real_proj = _float_safe(m.group(1)), _float_safe(m.group(2))
             elif m := _VTST_DIST_RE.match(line):
+                vtst_neb_seen = True
                 dist_prev, dist_next, angle_deg = (
                     _float_safe(m.group(1)), _float_safe(m.group(2)), _float_safe(m.group(3))
                 )
             elif m := _VTST_FORCES_RE.match(line):
+                vtst_neb_seen = True
                 force_par_spring, force_perp_real, force_dneb = (
                     _float_safe(m.group(1)), _float_safe(m.group(2)), _float_safe(m.group(3))
                 )
             elif m := _VTST_TANGENT_MAX_RE.match(line):
+                vtst_neb_seen = True
                 tangent_force, neb_max_force = _float_safe(m.group(1)), _float_safe(m.group(2))
+        elif "forces:" in low and _VTST_FORCES_SUMMARY_PREFIX_RE.match(line):
+            if m := _VTST_FORCES_SUMMARY_RE.match(line):
+                vtst_max_atom_force = _float_safe(m.group(1))
+                vtst_rms_force = _float_safe(m.group(2))
+            else:
+                vtst_max_atom_force = None
+                vtst_rms_force = None
         elif "tangential force" in low:
             if m := _NATIVE_TANGENT_RE.match(line):
                 tangent_force = _float_safe(m.group(1))
@@ -178,6 +197,7 @@ def _parse_neb_outcar_extras(outcar_path: Path, nions: int | None) -> dict[str, 
 
     return {
         "vtst_version": vtst_version,
+        "vtst_neb_seen": vtst_neb_seen,
         "tangent_projection_spring": spring_proj,
         "tangent_projection_real": real_proj,
         "dist_prev_A": dist_prev,
@@ -188,6 +208,8 @@ def _parse_neb_outcar_extras(outcar_path: Path, nions: int | None) -> dict[str, 
         "force_dneb_eV_per_A": force_dneb,
         "tangent_force_eV_per_A": tangent_force,
         "neb_max_force_eV_per_A": neb_max_force,
+        "vtst_max_atom_force_eV_per_A": vtst_max_atom_force,
+        "vtst_rms_force_eV_per_A": vtst_rms_force,
         "chain_max_force_eV_per_A": chain_max_force,
         "chain_rms_force_eV_per_A": chain_rms_force,
         "chain_corrupted": chain_corrupted,
@@ -209,17 +231,19 @@ def _geometries_agree(ref: dict[str, Any], other: dict[str, Any]) -> bool:
     return values_equal(ref["lattice"], other["lattice"], LATTICE_TOLERANCE_ANGSTROM)
 
 
-def _oszicar_energy(oszicar: dict[str, Any], quantity: str) -> float | None:
+def _oszicar_energy(oszicar: dict[str, Any], quantity: str) -> tuple[float | None, float | None]:
     records = (oszicar.get("energy_records") or {}).get(quantity) or []
     if records:
         val = records[-1].get("value_eV")
+        raw_res = records[-1].get("printed_resolution_eV")
+        res = float(raw_res) if _finite_number(raw_res) and float(raw_res) > 0 else None
         if _finite_number(val):
-            return float(val)
+            return float(val), res
     steps = oszicar.get("ionic_steps") or []
     if not steps:
-        return None
+        return None, None
     val = steps[-1].get(quantity)
-    return float(val) if _finite_number(val) else None
+    return (float(val), None) if _finite_number(val) else (None, None)
 
 
 def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
@@ -392,6 +416,7 @@ def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
         extras: dict[str, Any] = {}
         eff_max_force: float | None = None
         eff_force_source: str | None = None
+        reported_neb_max_force: float | None = None
         force_converged: bool | None = None
 
         if outcar_path is not None:
@@ -415,6 +440,7 @@ def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
             mag_raw = (parsed_out.get("magnetization") or {}).get("total_magnetization_muB")
             total_mag = float(mag_raw) if _finite_number(mag_raw) else None
             extras = _parse_neb_outcar_extras(outcar_path, parsed_out.get("nions"))
+            reported_neb_max_force = extras.get("neb_max_force_eV_per_A")
             if extras["vtst_version"] and vtst_version_seen is None:
                 vtst_version_seen = extras["vtst_version"]
             if extras["chain_corrupted"]:
@@ -422,6 +448,14 @@ def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
             if _finite_number(extras["neb_max_force_eV_per_A"]):
                 eff_max_force = float(extras["neb_max_force_eV_per_A"])
                 eff_force_source = "vtst_neb"
+            elif (
+                (extras["vtst_version"] is not None or extras["vtst_neb_seen"])
+                and _finite_number(extras["vtst_max_atom_force_eV_per_A"])
+            ):
+                eff_max_force = float(extras["vtst_max_atom_force_eV_per_A"])
+                eff_force_source = "vtst_neb"
+                if reported_neb_max_force is None:
+                    reported_neb_max_force = eff_max_force
             elif not extras["chain_corrupted"] and _finite_number(extras["chain_max_force_eV_per_A"]):
                 eff_max_force = float(extras["chain_max_force_eV_per_A"])
                 eff_force_source = "chain_total"
@@ -442,9 +476,10 @@ def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
                 add_unknown("neb.oszicar_unreadable", [idx])
             else:
                 if quantity != "energy_without_entropy_eV":
-                    osz_e = _oszicar_energy(oszicar, quantity)
+                    osz_e, osz_res = _oszicar_energy(oszicar, quantity)
                     if osz_e is not None and energy_val is not None:
-                        if abs(osz_e - energy_val) > _ENERGY_TOL_EV:
+                        tol = max(_ENERGY_TOL_EV, 0.5 * osz_res + 1e-8) if osz_res is not None else _ENERGY_TOL_EV
+                        if abs(osz_e - energy_val) > tol:
                             add_conflict("neb.energy_source_conflict", [idx])
                     elif energy_val is None and osz_e is not None:
                         energy_val = osz_e
@@ -482,7 +517,7 @@ def read_neb(context: PluginContext, params: dict[str, Any]) -> ResultEnvelope:
             "outcar_warning_count": len(outcar_warnings),
             "neb_forces": {
                 "tangent_force_eV_per_A": extras.get("tangent_force_eV_per_A"),
-                "neb_max_force_eV_per_A": extras.get("neb_max_force_eV_per_A"),
+                "neb_max_force_eV_per_A": reported_neb_max_force,
                 "chain_max_force_eV_per_A": extras.get("chain_max_force_eV_per_A"),
                 "chain_rms_force_eV_per_A": extras.get("chain_rms_force_eV_per_A"),
                 "par_spring_eV_per_A": extras.get("force_par_spring_eV_per_A"),

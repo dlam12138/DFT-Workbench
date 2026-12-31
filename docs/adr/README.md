@@ -38,5 +38,6 @@ ADR 记录决定及其范围；当前产品实现/验收仍只看 [P0_STATUS](..
 | [0032](0032-catalysis-ts-spin-free-energy.md) | 催化静态协议 v2、CI-NEB 路径读取、鞍点联动与反应自由能 ΔG | Accepted；扩展 `0018`/`0019`，新增 `vasp.read_neb` 与 `catalysis.free_energy`、opt-in `catalysis-static-pbe-v2`（`ISPIN=2`/`IVDW`/偶极与磁矩突变审计）及 Truhlar 低频熵底；总插件 12 / 工具 59 / 默认 24 / starter 3 |
 | [0033](0033-slurm-cross-site-reassignment.md) | Slurm 跨站改派（`dftw compute reassign`） | Accepted；受信本机 CLI 专属，零新增插件/MCP 工具/SSH 脚本，支持 schema `1.0`–`4.0`、源状态门禁、可选只读 `--check-site`/`--check-potcar` 预检、向后兼容 `ReassignmentLineage` 与 SQLite `reassignments` 表及 `compute_jobs.status` 脱敏谱系投影；保持总插件 12 / 工具 59 / 默认 24 / starter 3 |
 | [0034](0034-trajectory-restart-linking-and-exchange-verification.md) | 显式多段 `XDATCAR` 重启衔接与中间帧原子交换核验 | Accepted；扩展 `0020`/`0025`，仅在既有 `structure_analysis.trajectory` 上新增 4 个 opt-in 参数（`trajectory-2`、接缝分类/受控去重、`check_site_exchange` 六档判定），明确裁剪时间推断与扩散拟合；保持总插件 12 / 工具 59 / 默认 24 / starter 3 |
+| [0035](0035-derived-inputs-catalysis-freq-and-chaining.md) | 受控派生输入 v1.1：催化标签、`freq` 与上游已取回作业串联 | Accepted；扩展 `0029`/`0032`，在受信本机 `derived_inputs` 新增 `IVDW=10`、偶极修正、`MAGMOM`/`NUPDOWN`、`freq` 有限差分振动与 `source_run_id` 上游收敛串联（兼容 `1.0`）；保持总插件 12 / 工具 59 / 默认 24 / starter 3 |
 
 追加决定用下一个空闲编号，避免多人/Agent 同时占号。写明状态（Proposed/Accepted/Superseded/Deprecated 或其明确中文）、日期、背景、决定、备选、理由、后果、替代关系。修订或替代现有决定时保留旧文和指向新决定的说明，不重写历史；普通 Bug、临时测试结果不建 ADR。

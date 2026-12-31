@@ -579,3 +579,75 @@ def test_catalysis_free_energy_activation_barrier_and_geometry_mismatch(env: tup
     assert mismatch.status.value == "unknown"
     assert "vibration_geometry_mismatch" in mismatch.data["chemistry_conflicts"]
     assert mismatch.data["reaction_free_energy_eV"] is None
+
+
+def test_v2_large_slab_lreal_auto_and_oszicar_e168_round_trip(env: tuple[Workbench, Path]) -> None:
+    wb, root = env
+    slab_a = _v2_case(
+        root,
+        "slab_a",
+        ["Si", "Si"],
+        -1199.20682649,
+        request={"IVDW": 12, "LREAL": "Auto"},
+        report={"LREAL": True},
+        ivdw_outcar=12,
+    )
+    slab_b = _v2_case(
+        root,
+        "slab_b",
+        ["Si", "Si"],
+        -1198.53755300,
+        shift=0.1,
+        request={"IVDW": 12, "LREAL": "Auto"},
+        report={"LREAL": True},
+        ivdw_outcar=12,
+    )
+    slab_on = _v2_case(
+        root,
+        "slab_on",
+        ["Si", "Si"],
+        -1198.53755300,
+        shift=0.1,
+        request={"IVDW": 12, "LREAL": "On"},
+        report={"LREAL": True},
+        ivdw_outcar=12,
+    )
+    (slab_a / "OSZICAR").write_text(" 1 F= -.11992088E+04 E0= -.11992068E+04 d E =-.30E-01\n", encoding="utf-8")
+    (slab_b / "OSZICAR").write_text(" 1 F= -.11985396E+04 E0= -.11985376E+04 d E =-.25E-01\n", encoding="utf-8")
+    (slab_on / "OSZICAR").write_text(" 1 F= -.11985396E+04 E0= -.11985376E+04 d E =-.25E-01\n", encoding="utf-8")
+
+    audit = wb.call(
+        AUDIT,
+        workspace_id="test",
+        calculation_paths=["slab_a", "slab_b"],
+        roles=["periodic", "periodic"],
+        protocol=V2,
+    )
+    assert audit.status.value == "partial", audit.data
+    assert audit.data["protocol_status"] == "conditional"
+    assert audit.data["conflicts"] == []
+    assert audit.data["unknowns"] == []
+    assert audit.data["comparison_policy"] == "vasp-comparison-r1.10"
+    assert all(term["energy_alignment"] == "aligned_agree" for term in audit.data["terms"])
+
+    rxn = wb.call(
+        "catalysis.reaction_energy",
+        workspace_id="test",
+        calculation_paths=["slab_a", "slab_b"],
+        roles=["periodic", "periodic"],
+        coefficients=[-1, 1],
+        protocol=V2,
+    )
+    assert rxn.status.value == "partial", rxn.data
+    assert rxn.data["reaction_energy_eV"] == pytest.approx(-1198.53755300 - (-1199.20682649), abs=1e-12)
+
+    conflict = wb.call(
+        AUDIT,
+        workspace_id="test",
+        calculation_paths=["slab_a", "slab_on"],
+        roles=["periodic", "periodic"],
+        protocol=V2,
+    )
+    assert conflict.data["protocol_status"] == "inconsistent"
+    assert any(item["code"] == "parameter.LREAL" for item in conflict.data["conflicts"])
+    assert not any(item["code"] == "source_disagreement.LREAL" for item in conflict.data["conflicts"])

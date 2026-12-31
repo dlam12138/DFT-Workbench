@@ -12,6 +12,7 @@ _IONIC_RE = re.compile(r"^\s*(\d+)\s+F=\s*([-+0-9.Ee]+)\s+E0=\s*([-+0-9.Ee]+)\s+
 _SCF_RE = re.compile(r"^\s*(?:DAV|RMM|DIA|CG|DMP|EDD|SDA|BSE|CGA|LDIAG):\s*(\d+)\s+([-+0-9.Ee]+)")
 _IONIC_ENERGY_MARKER_RE = re.compile(r"^\s*(\d+)\s+F\s*=\s*(\S*)")
 _E0_MARKER_RE = re.compile(r"\bE0\s*=\s*(\S*)")
+_SCIENTIFIC_NUMBER_RE = re.compile(r"^[+-]?(?:(\d*)\.(\d+)|(\d+))[eE]([+-]?\d+)$")
 
 
 def _is_access_denied(error: OSError) -> bool:
@@ -28,6 +29,25 @@ def _finite_token(token: str | None) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return value if value is not None and math.isfinite(value) else None
+
+
+def _oszicar_printed_resolution(token: str | None) -> float | None:
+    """Return ULP resolution for valid finite E16.8-like scientific tokens (>= 8 sig figs)."""
+    if token is None or _finite_token(token) is None:
+        return None
+    match = _SCIENTIFIC_NUMBER_RE.fullmatch(token.strip())
+    if match is None:
+        return None
+    int_part = match.group(1) or match.group(3) or ""
+    frac_part = match.group(2) or ""
+    exponent = int(match.group(4))
+    if abs(exponent) > 300:
+        return None
+    sig_digits = (int_part + frac_part).lstrip("0")
+    if len(sig_digits) < 8:
+        return None
+    res = 10.0 ** (exponent - len(frac_part))
+    return res if math.isfinite(res) and res > 0 else None
 
 
 def parse_oszicar(path: Path) -> dict[str, Any]:
@@ -69,17 +89,27 @@ def parse_oszicar(path: Path) -> dict[str, Any]:
         if energy_marker:
             ionic_step = int(energy_marker.group(1))
             sigma_marker = _E0_MARKER_RE.search(line)
-            free_marker_val = _finite_token(energy_marker.group(2))
-            sigma_marker_val = _finite_token(sigma_marker.group(1) if sigma_marker else None)
+            energy_marker_token = energy_marker.group(2)
+            sigma_marker_token = sigma_marker.group(1) if sigma_marker else None
+            free_marker_val = _finite_token(energy_marker_token)
+            sigma_marker_val = _finite_token(sigma_marker_token)
+            free_res = _oszicar_printed_resolution(energy_marker_token) if free_marker_val is not None else None
+            sigma_res = _oszicar_printed_resolution(sigma_marker_token) if sigma_marker_val is not None else None
             if free_marker_val is None or (sigma_marker is not None and sigma_marker_val is None):
                 nonfinite_energy_seen = True
             energy_records["free_energy_TOTEN_eV"].append(
-                {"ionic_step": ionic_step, "value_eV": free_marker_val, "legacy_selected": False}
+                {
+                    "ionic_step": ionic_step,
+                    "value_eV": free_marker_val,
+                    "printed_resolution_eV": free_res,
+                    "legacy_selected": False,
+                }
             )
             energy_records["energy_sigma_to_zero_eV"].append(
                 {
                     "ionic_step": ionic_step,
                     "value_eV": sigma_marker_val,
+                    "printed_resolution_eV": sigma_res,
                     "legacy_selected": False,
                 }
             )

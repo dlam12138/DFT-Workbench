@@ -14,16 +14,20 @@ import math
 import os
 import re
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..compute_admin.config import load_compute_config, profile_or_error
-from ..compute_admin.paths import is_link_like, reject_link_chain
+from ..compute_admin.paths import is_link_like, reject_link_chain, staging_root
 from ..compute_admin.plans import PlanResources, render_script, validate_resources
+from ..compute_admin.scan import _copy_verified
+from ..compute_admin.service import ComputeService
 from ..core.config import Config
 from ..core.errors import ErrorCode, WorkbenchError
 from ..core.runtime import WORKBENCH_VERSION, Runtime
-from ..core.security import safe_relative_path
+from ..core.security import resolve_within, safe_relative_path, sha256_file
+from ..core.workspace import Workspace, WorkspaceRegistry
 from ..workspace_layout.paths import _validate_output_path
 from ..workspace_layout.publication import _read_verified_file
 from .board import canonical_json_bytes, publish_recipe_artifact, sha256_bytes, utc_now
@@ -45,6 +49,13 @@ _REL_TOL = 1e-12
 _ABS_TOL = 1e-12
 _DEFAULT_ENCUT_EV = 520.0
 _DEFAULT_KMESH = (4, 4, 4)
+_COMPUTE_SOURCE_WORKSPACE_ID = "derived-compute-source"
+_STAGEABLE_COMPUTE_FILES = frozenset({"POSCAR", "CONTCAR", "OUTCAR", "OSZICAR", "vasprun.xml", "INCAR", "KPOINTS"})
+_FORBIDDEN_SOURCE_RUN_KEYS = frozenset(
+    {"host", "user", "known_hosts", "identity_file", "result_dir", "plan_dir", "manifest_path", "remote_run_root"}
+)
+_REQUIRED_SOURCE_RUN_KEYS = frozenset({"run_id", "plan_sha256", "manifest_sha256", "source_file_sha256", "converged"})
+_MAGMOM_COUNT_RE = re.compile(r"^[0-9]+$")
 
 
 def _lattice_det(matrix: list[list[float]]) -> float:
@@ -113,9 +124,28 @@ def _source_call_params(spec: DerivedInputsSpec, *, offset: int, limit: int, exp
     return params
 
 
-def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec) -> dict[str, Any]:
+def _read_structure_pages(
+    runtime: Runtime,
+    *,
+    workspace_id: str,
+    calculation_path: str,
+    source_structure: str,
+) -> dict[str, Any]:
     """Read and validate the complete source structure exclusively via ``Runtime.call``."""
-    envelope = runtime.call("vasp.read_structure", _source_call_params(spec, offset=0, limit=_READ_PAGE_LIMIT))
+
+    def call_params(*, offset: int, limit: int, expected_id: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "calculation_path": calculation_path,
+            "source": source_structure,
+            "offset": offset,
+            "limit": limit,
+        }
+        if expected_id is not None:
+            params["expected_id"] = expected_id
+        return params
+
+    envelope = runtime.call("vasp.read_structure", call_params(offset=0, limit=_READ_PAGE_LIMIT))
     payload = envelope.to_jsonable()
     status = payload.get("status")
     if status not in {"ok", "partial"}:
@@ -164,7 +194,6 @@ def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec)
     warnings = [str(item) for item in (payload.get("warnings") or []) if isinstance(item, str)]
 
     collected: list[dict[str, Any]] = []
-    offset = 0
     current_data = data
     while True:
         rows = current_data.get("rows")
@@ -178,10 +207,9 @@ def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec)
             break
         if type(next_offset) is not int or next_offset != len(collected):
             raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Source structure pagination cursor is inconsistent.")
-        offset = next_offset
         page_env = runtime.call(
             "vasp.read_structure",
-            _source_call_params(spec, offset=offset, limit=_READ_PAGE_LIMIT, expected_id=dataset_id),
+            call_params(offset=next_offset, limit=_READ_PAGE_LIMIT, expected_id=dataset_id),
         )
         page_payload = page_env.to_jsonable()
         if page_payload.get("status") not in {"ok", "partial"} or not isinstance(page_payload.get("data"), dict):
@@ -231,7 +259,7 @@ def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec)
         "dataset_id": dataset_id,
         "source_file": {
             "relative_path": src_rel,
-            "role": spec.source_structure,
+            "role": source_structure,
             "size_bytes": src_size,
             "sha256": src_sha,
         },
@@ -244,6 +272,133 @@ def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec)
         "sites": sites,
         "warnings": warnings,
     }
+
+
+def read_source_structure_via_runtime(runtime: Runtime, spec: DerivedInputsSpec) -> dict[str, Any]:
+    """Read and validate the complete source structure exclusively via ``Runtime.call``."""
+    return _read_structure_pages(
+        runtime,
+        workspace_id=spec.effective_source_workspace_id(),
+        calculation_path=spec.source_calculation_path,
+        source_structure=spec.source_structure,
+    )
+
+
+def _verify_compute_source_summary(
+    config: Config,
+    run_id: str,
+    source_structure: str,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Verify an upstream local Slurm archive offline and locate its non-empty source structure file."""
+    summary = ComputeService(config).verify_scan_input(run_id)
+    manifest_file = resolve_within(
+        config.security.output_root,
+        summary["manifest_relative_path"],
+        must_be_file=True,
+        max_file_size_bytes=config.security.max_file_size_bytes,
+    )
+    manifest_sha256 = sha256_file(manifest_file)
+    files = summary.get("files") or []
+    src_entry = next((item for item in files if item.get("name") == source_structure), None)
+    if src_entry is None or type(src_entry.get("size_bytes")) is not int or src_entry["size_bytes"] <= 0:
+        raise WorkbenchError(
+            ErrorCode.CALCULATION_INVALID,
+            f"Upstream compute run {run_id} does not contain a non-empty {source_structure}.",
+        )
+    return summary, manifest_sha256, src_entry
+
+
+def _extract_convergence_axis(raw: Any) -> str | None:
+    if isinstance(raw, dict):
+        status = raw.get("status")
+        return status if isinstance(status, str) else None
+    return raw if isinstance(raw, str) else None
+
+
+def read_source_structure_from_compute_run(config: Config, spec: DerivedInputsSpec) -> dict[str, Any]:
+    """Verify, stage, check scientific convergence, and read structure from an upstream fetched Slurm run."""
+    assert spec.source_run_id is not None
+    run_id = spec.source_run_id
+    summary, manifest_sha256, src_entry = _verify_compute_source_summary(config, run_id, spec.source_structure)
+    security = config.security
+    try:
+        with tempfile.TemporaryDirectory(prefix="derived-src-", dir=staging_root(security.output_root)) as scratch:
+            scratch_root = Path(scratch)
+            destination = scratch_root / run_id
+            destination.mkdir()
+            for item in summary["files"]:
+                name = item["name"]
+                if name not in _STAGEABLE_COMPUTE_FILES:
+                    continue
+                src_path = resolve_within(
+                    security.output_root,
+                    f"{summary['result_path']}/{name}",
+                    must_be_file=True,
+                    max_file_size_bytes=security.max_file_size_bytes,
+                )
+                _copy_verified(src_path, destination / name, size=item["size_bytes"], sha256=item["sha256"])
+
+            workspace = Workspace(_COMPUTE_SOURCE_WORKSPACE_ID, "Verified Slurm result", scratch_root, utc_now())
+            scoped_runtime = Runtime(config, workspace_registry=WorkspaceRegistry(config, snapshot=(workspace,)))
+
+            conv_env = scoped_runtime.call(
+                "vasp.check_convergence",
+                {"workspace_id": _COMPUTE_SOURCE_WORKSPACE_ID, "calculation_path": run_id},
+            )
+            conv_payload = conv_env.to_jsonable()
+            conv_data = conv_payload.get("data") if isinstance(conv_payload.get("data"), dict) else {}
+            conv_block = conv_data.get("convergence") if isinstance(conv_data.get("convergence"), dict) else {}
+            electronic = _extract_convergence_axis(conv_block.get("electronic"))
+            ionic = _extract_convergence_axis(conv_block.get("ionic"))
+            completed = _extract_convergence_axis(conv_block.get("completed"))
+            evidence_conflicts = conv_block.get("evidence_conflicts") or []
+            converged = (
+                conv_payload.get("status") in {"ok", "partial"}
+                and electronic == "converged"
+                and ionic in {"converged", "not_applicable"}
+                and completed == "converged"
+                and not evidence_conflicts
+            )
+            if spec.require_source_converged and not converged:
+                raise WorkbenchError(
+                    ErrorCode.WORKFLOW_VERIFICATION_FAILED,
+                    f"Upstream compute run {run_id} is not scientifically converged "
+                    f"(electronic={electronic}, ionic={ionic}, completed={completed}).",
+                )
+
+            structure = _read_structure_pages(
+                scoped_runtime,
+                workspace_id=_COMPUTE_SOURCE_WORKSPACE_ID,
+                calculation_path=run_id,
+                source_structure=spec.source_structure,
+            )
+            if structure["source_file"]["sha256"] != src_entry["sha256"]:
+                raise WorkbenchError(
+                    ErrorCode.CALCULATION_INVALID,
+                    f"Upstream compute run {run_id} {spec.source_structure} digest changed during read.",
+                )
+            structure["source_compute_run"] = {
+                "run_id": run_id,
+                "profile_id": summary.get("profile_id"),
+                "schema_version": summary.get("schema_version"),
+                "plan_sha256": summary.get("plan_sha256"),
+                "manifest_sha256": manifest_sha256,
+                "source_file_name": spec.source_structure,
+                "source_file_sha256": src_entry["sha256"],
+                "convergence": {
+                    "electronic": electronic,
+                    "ionic": ionic,
+                    "completed": completed,
+                },
+                "converged": converged,
+                "require_source_converged": spec.require_source_converged,
+            }
+            return structure
+    except OSError:
+        raise WorkbenchError(
+            ErrorCode.CONFIG_WRITE_FAILED,
+            "Could not stage the upstream compute run archive for derived input generation.",
+        ) from None
 
 
 def validate_potcar_aliases(potcar_aliases: dict[str, str], species_order: list[str]) -> list[str]:
@@ -280,6 +435,51 @@ def _fmt_coord(value: float) -> str:
 def _fmt_incar_float(value: float) -> str:
     normalized = 0.0 if value == 0.0 else float(value)
     return repr(normalized)
+
+
+def _format_magmom_rle(values: list[float]) -> str:
+    """Format initial collinear magnetic moments deterministically using VASP RLE syntax."""
+    runs: list[str] = []
+    idx = 0
+    total = len(values)
+    while idx < total:
+        current = 0.0 if values[idx] == 0.0 else float(values[idx])
+        end = idx + 1
+        while end < total and (0.0 if values[end] == 0.0 else float(values[end])) == current:
+            end += 1
+        count = end - idx
+        formatted = _fmt_incar_float(current)
+        runs.append(f"{count}*{formatted}" if count >= 2 else formatted)
+        idx = end
+    return " ".join(runs)
+
+
+def _parse_magmom_rle(raw: str) -> list[float]:
+    """Expand VASP MAGMOM tokens (plain floats and N*val RLE) with strict bounds."""
+    tokens = raw.split()
+    if not tokens:
+        raise ValueError("MAGMOM must contain at least one entry.")
+    expanded: list[float] = []
+    for token in tokens:
+        if "*" in token:
+            parts = token.split("*")
+            if len(parts) != 2 or _MAGMOM_COUNT_RE.fullmatch(parts[0]) is None:
+                raise ValueError(f"Malformed MAGMOM RLE token: {token!r}.")
+            count = int(parts[0])
+            if not 1 <= count <= _MAX_ATOMS:
+                raise ValueError(f"MAGMOM RLE count out of bounds: {count}.")
+            val_raw = parts[1]
+        else:
+            count = 1
+            val_raw = token
+        val = float(val_raw)
+        if not math.isfinite(val) or not -20.0 <= val <= 20.0:
+            raise ValueError(f"MAGMOM value out of bounds: {val_raw!r}.")
+        val_norm = 0.0 if val == 0.0 else val
+        if len(expanded) + count > _MAX_ATOMS:
+            raise ValueError("Expanded MAGMOM exceeds maximum atom count.")
+        expanded.extend([val_norm] * count)
+    return expanded
 
 
 def render_poscar(structure: dict[str, Any], *, scale: float, case_id: str) -> bytes:
@@ -391,6 +591,29 @@ def build_incar_parameters(spec: DerivedInputsSpec, *, encut_ev: float) -> list[
             "Spin polarization switch (1 non-spin-polarized, 2 collinear spin-polarized).",
         )
     )
+    if spec.ispin == 2:
+        if spec.nupdown is not None:
+            nupdown_norm = 0.0 if spec.nupdown == 0.0 else float(spec.nupdown)
+            params.append(
+                _param_entry(
+                    "NUPDOWN",
+                    nupdown_norm,
+                    str(int(round(nupdown_norm))),
+                    "user_override",
+                    "Fixed difference between spin-up and spin-down electron counts (-1 unconstrained).",
+                )
+            )
+        if spec.magmom is not None:
+            magmom_vals = [0.0 if v == 0.0 else float(v) for v in spec.magmom]
+            params.append(
+                _param_entry(
+                    "MAGMOM",
+                    magmom_vals,
+                    _format_magmom_rle(magmom_vals),
+                    "user_override",
+                    "Explicit per-site initial collinear magnetic moments (mu_B).",
+                )
+            )
     params.append(
         _param_entry(
             "ISMEAR",
@@ -425,10 +648,90 @@ def build_incar_parameters(spec: DerivedInputsSpec, *, encut_ev: float) -> list[
         params.append(
             _param_entry("IVDW", spec.ivdw, str(spec.ivdw), "user_override", "Dispersion correction scheme.")
         )
+    if spec.ldipol is not None:
+        params.append(
+            _param_entry(
+                "LDIPOL",
+                spec.ldipol,
+                ".TRUE." if spec.ldipol else ".FALSE.",
+                "user_override",
+                "Electrostatic dipole correction switch.",
+            )
+        )
+        if spec.ldipol is True:
+            assert spec.idipol is not None
+            params.append(
+                _param_entry(
+                    "IDIPOL",
+                    spec.idipol,
+                    str(spec.idipol),
+                    "user_override",
+                    "Dipole correction axis (1/2/3 slab axis, 4 isolated cell).",
+                )
+            )
+            if spec.dipol is not None:
+                dipol_vals = [0.0 if v == 0.0 else float(v) for v in spec.dipol]
+                params.append(
+                    _param_entry(
+                        "DIPOL",
+                        dipol_vals,
+                        " ".join(_fmt_incar_float(v) for v in dipol_vals),
+                        "user_override",
+                        "Center of mass/charge fractional coordinate for dipole correction.",
+                    )
+                )
 
     if calc in {"static", "dos"}:
         params.append(_param_entry("IBRION", -1, "-1", "user_override" if spec.ibrion is not None else "template", "No ionic updates for static/DOS calculation."))
         params.append(_param_entry("NSW", 0, "0", "user_override" if spec.nsw is not None else "template", "Zero ionic steps for static/DOS calculation."))
+    elif calc == "freq":
+        nfree_val = spec.nfree if spec.nfree is not None else 2
+        potim_val = spec.potim if spec.potim is not None else 0.015
+        params.append(
+            _param_entry(
+                "IBRION",
+                5,
+                "5",
+                "user_override" if spec.ibrion is not None else "template",
+                "Finite-difference Hessian calculation for harmonic vibrational modes.",
+            )
+        )
+        params.append(
+            _param_entry(
+                "NSW",
+                1,
+                "1",
+                "user_override" if spec.nsw is not None else "template",
+                "Single outer step required for VASP finite-difference vibrational displacements.",
+            )
+        )
+        params.append(
+            _param_entry(
+                "NFREE",
+                nfree_val,
+                str(nfree_val),
+                "user_override" if spec.nfree is not None else "template",
+                "Number of displacements per coordinate (2 central, 4 four-point).",
+            )
+        )
+        params.append(
+            _param_entry(
+                "POTIM",
+                potim_val,
+                _fmt_incar_float(potim_val),
+                "user_override" if spec.potim is not None else "template",
+                "Atomic displacement step size in Angstrom for finite differences.",
+            )
+        )
+        params.append(
+            _param_entry(
+                "ISYM",
+                0,
+                "0",
+                "template",
+                "Disable symmetry during finite-difference Hessian displacements.",
+            )
+        )
     else:
         ibrion_val = spec.ibrion if spec.ibrion is not None else 2
         nsw_val = spec.nsw if spec.nsw is not None else 100
@@ -604,14 +907,28 @@ def _scientific_advisories(spec: DerivedInputsSpec, structure: dict[str, Any], c
     warnings: list[str] = []
     if structure.get("source_status") == "partial":
         warnings.append("source_structure_partial: Source structure read returned partial status; verify geometry caveats.")
+    source_run = structure.get("source_compute_run")
+    if isinstance(source_run, dict) and source_run.get("converged") is False:
+        warnings.append(
+            "upstream_run_not_converged_advisory: Upstream compute run did not meet scientific convergence gates."
+        )
     if any(case["encut_ev"] < 300.0 for case in cases):
         warnings.append("low_encut_advisory: ENCUT below 300 eV may under-converge typical PAW datasets.")
-    if spec.ispin == 2:
+    if spec.ispin == 2 and spec.magmom is None:
         warnings.append("spin_polarized_no_magmom_advisory: ISPIN=2 without explicit MAGMOM uses default initial moments.")
     if spec.calculation_type == "cell_relax" and structure["selective_dynamics"]:
         warnings.append("selective_dynamics_with_cell_relax_advisory: Combining ISIF=3 cell relaxation with Selective dynamics requires physical review.")
     if spec.ismear == -5 and any(min(case["kmesh"]) < 4 for case in cases):
         warnings.append("tetrahedron_coarse_kmesh_advisory: ISMEAR=-5 with a coarse k-mesh (<4 along an axis) may be unreliable.")
+    if spec.calculation_type == "freq":
+        if spec.ediff > 1e-7:
+            warnings.append("freq_loose_ediff_advisory: EDIFF looser than 1e-7 eV may introduce noise in finite-difference frequencies.")
+        if spec.lreal == "Auto":
+            warnings.append("freq_lreal_auto_advisory: LREAL=Auto may degrade finite-difference Hessian force accuracy; prefer LREAL=False.")
+        if not structure["selective_dynamics"] and structure["atom_count"] > 12:
+            warnings.append("freq_unfrozen_slab_advisory: Unfrozen large cell (>12 atoms) without Selective dynamics multiplies IBRION=5 displacements.")
+    if spec.ldipol is True and spec.idipol == 4 and any(any(g > 1 for g in case["kmesh"]) for case in cases):
+        warnings.append("dipole_isolated_non_gamma_advisory: IDIPOL=4 is intended for isolated cells with Gamma-only sampling.")
     return warnings
 
 
@@ -788,6 +1105,30 @@ def _verify_case_semantics(
     parsed_incar = _parse_incar_bytes(file_bytes["INCAR"])
     if parsed_incar != expected_incar:
         raise ValueError("INCAR tags/values differ from input manifest.")
+    for item in params:
+        if item.get("key") == "MAGMOM":
+            expected_mag = item.get("value")
+            expanded = _parse_magmom_rle(parsed_incar["MAGMOM"])
+            if (
+                not isinstance(expected_mag, list)
+                or len(expanded) != parsed_poscar["atom_count"]
+                or len(expanded) != len(expected_mag)
+                or not all(math.isclose(a, float(b), rel_tol=_REL_TOL, abs_tol=_ABS_TOL) for a, b in zip(expanded, expected_mag, strict=True))
+            ):
+                raise ValueError("MAGMOM expansion differs from POSCAR atom count or manifest values.")
+
+    # Optional upstream compute run metadata redaction and binding check
+    source_run = manifest.get("source_compute_run")
+    if source_run is not None:
+        if not isinstance(source_run, dict):
+            raise ValueError("source_compute_run must be a mapping.")
+        for forbidden_key in _FORBIDDEN_SOURCE_RUN_KEYS:
+            if forbidden_key in source_run:
+                raise ValueError(f"Forbidden field {forbidden_key} present in source_compute_run manifest.")
+        if not _REQUIRED_SOURCE_RUN_KEYS.issubset(source_run):
+            raise ValueError("source_compute_run is missing required identity fields.")
+        if source_run["source_file_sha256"] != (manifest.get("source_structure") or {}).get("sha256"):
+            raise ValueError("source_compute_run source file digest does not match source_structure.")
 
     # KPOINTS semantic check
     exp_kp = manifest.get("kpoints")
@@ -830,7 +1171,30 @@ def _verify_case_semantics(
         raise ValueError("Unexpected run.sh without slurm_preview metadata.")
 
 
-def _recheck_source_identity(runtime: Runtime, spec: DerivedInputsSpec, structure: dict[str, Any]) -> None:
+def _recheck_source_identity(
+    config: Config,
+    runtime: Runtime,
+    spec: DerivedInputsSpec,
+    structure: dict[str, Any],
+) -> None:
+    if spec.source_run_id is not None:
+        source_run = structure.get("source_compute_run")
+        if not isinstance(source_run, dict):
+            raise WorkbenchError(ErrorCode.CALCULATION_INVALID, "Missing upstream compute run identity.")
+        summary, manifest_sha256, src_entry = _verify_compute_source_summary(
+            config, spec.source_run_id, spec.source_structure
+        )
+        if (
+            manifest_sha256 != source_run.get("manifest_sha256")
+            or summary.get("plan_sha256") != source_run.get("plan_sha256")
+            or src_entry.get("sha256") != structure["source_file"]["sha256"]
+        ):
+            raise WorkbenchError(
+                ErrorCode.CALCULATION_INVALID,
+                "Upstream compute run archive changed before derived inputs could be published.",
+            )
+        return
+
     env = runtime.call("vasp.read_structure", _source_call_params(spec, offset=0, limit=1))
     payload = env.to_jsonable()
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
@@ -860,6 +1224,20 @@ def generate_derived_inputs_bundle(
 ) -> dict[str, Any]:
     """Validate, render, self-verify, and publish all derived input cases under ``recipe/derived_inputs/``."""
     ordered_potcars = validate_potcar_aliases(spec.potcar_aliases, structure["species_order"])
+    if spec.magmom is not None and len(spec.magmom) != structure["atom_count"]:
+        raise WorkbenchError(
+            ErrorCode.ARGUMENT_INVALID,
+            f"magmom length ({len(spec.magmom)}) must match source structure atom_count ({structure['atom_count']}).",
+        )
+    if (
+        spec.calculation_type == "freq"
+        and structure["selective_dynamics"]
+        and not any(any(site["movable"]) for site in structure["sites"])
+    ):
+        raise WorkbenchError(
+            ErrorCode.ARGUMENT_INVALID,
+            "Frequency calculation requires at least one movable atom under Selective dynamics.",
+        )
     cases = _build_scan_cases(spec)
 
     # Pre-validate optional Slurm preview profile and resources before publishing anything.
@@ -870,9 +1248,10 @@ def generate_derived_inputs_bundle(
                 config, spec, case_id=case["case_id"], spec_sha256=spec_sha256
             )
 
-    _recheck_source_identity(runtime, spec, structure)
+    _recheck_source_identity(config, runtime, spec, structure)
     advisories = _scientific_advisories(spec, structure, cases)
     created_at = utc_now()
+    source_run_meta = structure.get("source_compute_run")
 
     published_files: list[dict[str, Any]] = []
     case_entries: list[dict[str, Any]] = []
@@ -956,6 +1335,8 @@ def generate_derived_inputs_bundle(
             ],
             "created_at": created_at,
         }
+        if source_run_meta is not None:
+            input_manifest["source_compute_run"] = dict(source_run_meta)
         try:
             _verify_case_semantics(input_manifest, raw_files)
         except Exception as exc:
@@ -1013,6 +1394,8 @@ def generate_derived_inputs_bundle(
         "cases": case_entries,
         "created_at": created_at,
     }
+    if source_run_meta is not None:
+        bundle_manifest["source_compute_run"] = dict(source_run_meta)
     bundle_bytes = canonical_json_bytes(bundle_manifest)
     b_rel, b_digest = publish_recipe_artifact(
         config,
@@ -1142,6 +1525,17 @@ def verify_derived_inputs_bundle(
         or bundle.get("potcar_file_present") is not False
     ):
         raise WorkbenchError(ErrorCode.WORKFLOW_VERIFICATION_FAILED, "Derived bundle manifest metadata mismatch.")
+    bundle_source_run = bundle.get("source_compute_run")
+    if bundle_source_run is not None:
+        if (
+            not isinstance(bundle_source_run, dict)
+            or any(key in bundle_source_run for key in _FORBIDDEN_SOURCE_RUN_KEYS)
+            or not _REQUIRED_SOURCE_RUN_KEYS.issubset(bundle_source_run)
+        ):
+            raise WorkbenchError(
+                ErrorCode.WORKFLOW_VERIFICATION_FAILED,
+                "Derived bundle source_compute_run metadata is invalid or exposes forbidden fields.",
+            )
     cases = bundle.get("cases")
     if not isinstance(cases, list) or not cases or len(cases) != bundle.get("case_count"):
         raise WorkbenchError(ErrorCode.WORKFLOW_VERIFICATION_FAILED, "Derived bundle manifest case list is invalid.")
@@ -1218,8 +1612,10 @@ __all__ = [
     "DERIVED_BUNDLE_SCHEMA_VERSION",
     "DERIVED_INPUTS_DIR_RELATIVE",
     "DERIVED_INPUT_SCHEMA_VERSION",
+    "_verify_compute_source_summary",
     "build_incar_parameters",
     "generate_derived_inputs_bundle",
+    "read_source_structure_from_compute_run",
     "read_source_structure_via_runtime",
     "render_incar",
     "render_kpoints",
